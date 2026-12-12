@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.OnDemand;
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// A folder with files on demand through the whole service, as the app adds it: Proton's engine and SDK against the
+/// stand-in server, and the real mount. Skipped where FUSE cannot be mounted by a user.
+/// </summary>
+public sealed class OnDemandFolderTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static bool CanMount => File.Exists("/dev/fuse") && MountTable.FindFuse3() is not null && File.Exists(Path.Combine(AppContext.BaseDirectory, "dadrive-mount"));
+
+    public void Dispose() => _drive.Dispose();
+
+    [Fact]
+    public async Task A_folder_added_with_files_on_demand_shows_the_Drive_fetches_what_is_opened_and_keeps_it_when_removed()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "opened.txt"), "opened through the mount");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "left.txt"), "never opened");
+        service.StartUpload(Path.Combine(sources, "opened.txt"), remote);
+        service.StartUpload(Path.Combine(sources, "left.txt"), remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.Done) == 2, "the uploads");
+
+        var shown = _drive.Folder.Combine("Drive");
+        var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        Assert.Equal(shown, added.LocalPath);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "left.txt")), "the folder mounted, with the Drive's files");
+
+        Assert.Equal("never opened".Length, new FileInfo(Path.Combine(shown, "left.txt")).Length);
+        Assert.Equal("opened through the mount", await File.ReadAllTextAsync(Path.Combine(shown, "opened.txt"), Ct));
+
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Empty(_drive.Proton.Unexpected);
+
+        // Removed, keeping what was fetched: the place is an ordinary folder holding it, and nothing else.
+        await service.RemoveFolderAsync(added.Id, Ct, keepFetched: true);
+        Assert.Null(MountTable.TypeAt(shown));
+        Assert.Equal(["opened.txt"], Directory.EnumerateFileSystemEntries(shown).Select(p => Path.GetFileName(p)!).ToArray());
+        Assert.Equal("opened through the mount", await File.ReadAllTextAsync(Path.Combine(shown, "opened.txt"), Ct));
+        await File.WriteAllTextAsync(Path.Combine(shown, "mine now.txt"), "writable", Ct);
+        Assert.False(Directory.Exists(_drive.Paths.OnDemandStoreOf(added.Id)));
+
+        // And the Drive is as it was.
+        Assert.Equal(["left.txt", "opened.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task The_folder_is_kept_in_a_list_of_its_own_and_mounted_again_after_a_restart()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        var shown = _drive.Folder.Combine("Drive");
+        int id;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            id = (await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct)).Id;
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted, "mounted");
+        }
+
+        // Unmounted when the service ended, and no earlier version would ever read it as an ordinary folder.
+        Assert.Null(MountTable.TypeAt(shown));
+        Assert.DoesNotContain("Drive", await File.ReadAllTextAsync(_drive.Paths.FoldersFile, Ct));
+        Assert.Contains(shown.Replace("/", "\\/", StringComparison.Ordinal).Length > 0 ? "Drive" : string.Empty, await File.ReadAllTextAsync(_drive.Paths.OnDemandFoldersFile, Ct));
+        Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(shown, "beside.txt"), "x"));
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.SingleOrDefault(f => f.Id == id)?.OnDemand?.Mount == MountState.Mounted, "mounted again");
+        }
+    }
+}

@@ -1055,7 +1055,7 @@ public sealed partial class DADriveService
     }
 
     private string NotOursFile(int folderId) =>
-        Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "not-ours.json");
+        Path.Combine(EngineStateOf(folderId), "not-ours.json");
 
     /// <summary>
     /// What was found not to be ours in an encrypted sync folder is kept with its engine's own records: an engine that

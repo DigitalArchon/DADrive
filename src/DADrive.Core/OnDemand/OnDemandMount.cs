@@ -72,9 +72,10 @@ public sealed class OnDemandMount : IAsyncDisposable
 
     /// <summary>
     /// Says whether a program may have a file fetched by opening it, and if not why: a refusal is given to the program as
-    /// "permission denied", and nothing is downloaded. Everything is allowed when not set.
+    /// "permission denied", and nothing is downloaded. It may take its time (the brake waits for the user's answer): the
+    /// mount is told meanwhile that the open goes on. Everything is allowed when not set.
     /// </summary>
-    public Func<MountOpen, string?>? Refuse { get; init; }
+    public Func<MountOpen, CancellationToken, Task<string?>>? Refuse { get; init; }
 
     /// <summary>Told of each file fetched for a program, and of each refused: the open, and the refusal (null when fetched).</summary>
     public event Action<MountOpen, string?>? Opened;
@@ -367,7 +368,9 @@ public sealed class OnDemandMount : IAsyncDisposable
         var answer = 0;
         try
         {
-            if (Refuse?.Invoke(open) is { } refusal)
+            // Word goes on while the open waits, for the user's answer as for the engine and the bytes.
+            using var heartbeat = new Timer(_ => _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true }), null, ProgressEvery, ProgressEvery);
+            if (Refuse is { } refuse && await refuse(open, cancel.Token).ConfigureAwait(false) is { } refusal)
             {
                 answer = Errno.Denied;
                 Opened?.Invoke(open, refusal);
@@ -385,8 +388,6 @@ public sealed class OnDemandMount : IAsyncDisposable
                 }
             });
 
-            // Word goes on while the fetch waits for the engine to take it up, as while bytes arrive.
-            using var heartbeat = new Timer(_ => _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true }), null, ProgressEvery, ProgressEvery);
             await _store.FetchAsync(open.Path, inode, progress, cancel.Token).ConfigureAwait(false);
             Opened?.Invoke(open, null);
         }

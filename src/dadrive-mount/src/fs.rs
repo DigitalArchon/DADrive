@@ -29,6 +29,7 @@ use fuser::{
 };
 
 use crate::link::{Answer, Link};
+use crate::readers::{self, Reader};
 use crate::sys;
 
 /// What DA Drive knows of an item (DADrive.Sync.Linux's OnDemandState): `v1`, then words; `p=SIZE:TICKS` while the
@@ -213,9 +214,6 @@ fn gave_up(pid: u32) -> bool {
     pending & ending & !field("SigCgt:") & !field("SigIgn:") != 0
 }
 
-fn program_of(pid: u32) -> String {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|name| name.trim().to_string()).unwrap_or_default()
-}
 
 impl Store {
     pub fn open(store: &Path, link: Arc<Link>) -> io::Result<Store> {
@@ -365,6 +363,12 @@ impl Store {
             Err(e) => return then(Err(e)),
         }
 
+        // Only a program of the user's has a file fetched: a thumbnailer, an indexer or a file manager finding out a
+        // file's type is refused at once, and nothing is downloaded.
+        if readers::classify_thread(req.pid(), flags) != Reader::Program {
+            return then(Err(Errno::EACCES));
+        }
+
         if self.waiting.fetch_add(1, Ordering::AcqRel) >= MOST_WAITING {
             self.waiting.fetch_sub(1, Ordering::AcqRel);
             return then(Err(Errno::EAGAIN));
@@ -429,7 +433,9 @@ impl Store {
             return Err(Errno::ENOENT);
         };
         let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
-        let (id, answers) = self.link.fetch(st.st_ino, &path, pid, &program_of(pid));
+        // The service is told the program's process (a thread's own name can be anything), for its brake and block list.
+        let process = readers::process_of(pid).unwrap_or(pid);
+        let (id, answers) = self.link.fetch(st.st_ino, &path, process, &readers::name_of(process));
         let mut last_word = Instant::now();
         loop {
             match answers.recv_timeout(LOOK_EVERY) {

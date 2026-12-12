@@ -82,12 +82,35 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.AddFolder:
             {
                 var request = Params<FolderRequest>();
-                return Protocol.ToNode(await service.AddFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct));
+                return Protocol.ToNode(request.OnDemand
+                    ? await service.AddOnDemandFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct)
+                    : await service.AddFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct));
             }
 
             case Methods.RemoveFolder:
-                await service.RemoveFolderAsync(Params<FolderIdRequest>().FolderId, ct);
+            {
+                var request = Params<FolderIdRequest>();
+                await service.RemoveFolderAsync(request.FolderId, ct, request.KeepFetched);
                 return null;
+            }
+
+            case Methods.MountAgain:
+                await service.MountAgainAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.SetAvailability:
+            {
+                var request = Params<AvailabilityRequest>();
+                await service.SetAvailabilityAsync(request.Paths, request.Availability, ct);
+                return null;
+            }
+
+            case Methods.AnswerProgram:
+            {
+                var request = Params<ProgramAnswerRequest>();
+                await service.AnswerProgramAsync(request.Program, request.Allow, ct);
+                return null;
+            }
 
             case Methods.SetFolderPaused:
             {

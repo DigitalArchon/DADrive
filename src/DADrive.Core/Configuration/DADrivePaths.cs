@@ -12,6 +12,24 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
 
     public string FoldersFile => Path.Combine(ConfigDirectory, "folders.json");
 
+    /// <summary>
+    /// The folders with files on demand: a list of their own, which no version of DA Drive before them reads. To an earlier
+    /// version such a folder does not exist; in its list, it would be an ordinary folder full of empty files, to upload
+    /// over the Drive's.
+    /// </summary>
+    public string OnDemandFoldersFile => Path.Combine(ConfigDirectory, "ondemand-folders.json");
+
+    /// <summary>
+    /// For each folder with files on demand, by its number: its store ("store", which the engine syncs and the mount
+    /// shows) and its engine's records ("engine"). Not under <see cref="EngineStateDirectory"/>, which an earlier version
+    /// of DA Drive tidies of records it does not know.
+    /// </summary>
+    public string OnDemandDirectory => Path.Combine(DataDirectory, "ondemand");
+
+    public string OnDemandStoreOf(int folderId) => Path.Combine(OnDemandDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "store");
+
+    public string OnDemandEngineOf(int folderId) => Path.Combine(OnDemandDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "engine");
+
     /// <summary>The sync engine's own records, one folder per sync folder.</summary>
     public string EngineStateDirectory => Path.Combine(DataDirectory, "engine");
 
@@ -85,7 +103,7 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>Creates the directories, readable by the user only.</summary>
     public void EnsureExist()
     {
-        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory])
+        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory, OnDemandDirectory])
         {
             Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);

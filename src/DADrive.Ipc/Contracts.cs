@@ -127,11 +127,36 @@ public sealed record FolderInfo(
     bool CheckingForDamage = false,
     int DamageCheckRead = 0,
     int DamageCheckTotal = 0,
-    string? FoundEncryptedId = null)
+    string? FoundEncryptedId = null,
+    OnDemandInfo? OnDemand = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
 }
+
+/// <summary>How the mount of a folder with files on demand stands.</summary>
+public enum MountState
+{
+    /// <summary>Being mounted.</summary>
+    Starting,
+    Mounted,
+
+    /// <summary>Unmounted outside DA Drive (ejected in a file manager): mounted again when the user asks.</summary>
+    Ejected,
+
+    /// <summary>Could not be mounted, or kept ending: mounted again when the user asks; <see cref="OnDemandInfo.Problem"/> says why.</summary>
+    Failed,
+
+    /// <summary>Unmounted by DA Drive.</summary>
+    Stopped,
+}
+
+/// <summary>
+/// A folder with files on demand: what is on the Drive is listed in it, and a file's content is downloaded when a
+/// program opens it. Its <see cref="FolderInfo.LocalPath"/> is the place it is shown (mounted).
+/// </summary>
+/// <param name="Problem">Why it is not mounted, in words for the user; null while it is mounted, or being mounted.</param>
+public sealed record OnDemandInfo(MountState Mount, string? Problem = null);
 
 /// <summary>
 /// What is at a sync folder's path is an earlier copy of the folder (a btrfs snapshot brought back): the folder waits
@@ -212,7 +237,26 @@ public sealed record SettingsInfo(
     int DamageCheckDays = 30,
     bool FasterDamageCheck = false,
     bool CheckEditorRoles = false,
-    bool InvitationNotices = true);
+    bool InvitationNotices = true,
+    IReadOnlyList<string>? AllowedPrograms = null,
+    IReadOnlyList<string>? BlockedPrograms = null);
+
+/// <summary>
+/// A program held by the brake of folders with files on demand: it had many files downloaded within a minute, and its
+/// opens wait for the user to allow or block it (<see cref="ProgramAnswerRequest"/>).
+/// </summary>
+/// <param name="Program">Its name, as the system keeps it (15 characters at most).</param>
+/// <param name="Folder">Where the user sees the folder it opened files of.</param>
+public sealed record HeldProgramInfo(string Program, string Folder, int Opened, DateTime SinceUtc);
+
+/// <summary>The user's answer for a program held: allowed (its opens go on, and it is never held again) or blocked.</summary>
+public sealed record ProgramAnswerRequest(string Program, bool Allow);
+
+/// <summary>
+/// "Keep on this computer" (<c>keep</c>), "Free up space" (<c>free</c>) or neither (<c>auto</c>) for items of folders with
+/// files on demand, by where they are shown; a folder's mark goes to everything in it.
+/// </summary>
+public sealed record AvailabilityRequest(IReadOnlyList<string> Paths, string Availability);
 
 /// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
 /// <param name="Path">Where it is, in full.</param>
@@ -255,7 +299,8 @@ public sealed record ServiceState(
     IReadOnlyList<string>? ChangedKeys = null,
     IReadOnlyList<InvitationNoticeInfo>? Invitations = null,
     IReadOnlyList<string>? EditorsToConfirm = null,
-    int InvitationsLooked = 0)
+    int InvitationsLooked = 0,
+    IReadOnlyList<HeldProgramInfo>? HeldPrograms = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -573,6 +618,15 @@ public static class Methods
     public static readonly TimeSpan AddFolderLimit = TimeSpan.FromSeconds(90);
 
     public const string RemoveFolder = "removeFolder";
+
+    /// <summary>Mounts a folder with files on demand again (<see cref="FolderIdRequest"/>), after it was ejected or failed.</summary>
+    public const string MountAgain = "mountAgain";
+
+    /// <summary>Keep on this computer, free up space (<see cref="AvailabilityRequest"/>).</summary>
+    public const string SetAvailability = "setAvailability";
+
+    /// <summary>Allows or blocks a program held by the brake (<see cref="ProgramAnswerRequest"/>).</summary>
+    public const string AnswerProgram = "answerProgram";
     public const string SetFolderPaused = "setFolderPaused";
     public const string SyncNow = "syncNow";
     public const string ConfirmFolderRemoval = "confirmFolderRemoval";
@@ -956,9 +1010,17 @@ public sealed record MemoryReport(
     int Collections2,
     MemoryReport? BeforeCompacting = null);
 
-public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName, string? RecoveryHeader = null);
+/// <param name="OnDemand">
+/// A folder with files on demand: <paramref name="LocalPath"/> is then the place it is to be shown, an empty folder or
+/// none yet, and nothing is downloaded until a file is opened.
+/// </param>
+public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName, string? RecoveryHeader = null, bool OnDemand = false);
 
-public sealed record FolderIdRequest(int FolderId);
+/// <param name="KeepFetched">
+/// For removing a folder with files on demand: what was downloaded into it stays, as ordinary files at the place it was
+/// shown. Otherwise it goes (it is all on the Drive).
+/// </param>
+public sealed record FolderIdRequest(int FolderId, bool KeepFetched = true);
 
 public sealed record TransferIdRequest(int Id);
 

@@ -564,6 +564,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Adding a folder again over its files compares the two sides first, so that nothing is doubled; an encrypted folder is added again only into an empty folder, and its files come down from your Drive.";
         }
 
+        if (!_foldersUnreadable && foldersAside is null)
+        {
+            await ReadOnDemandFoldersAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         _initialFoldersRead.TrySetResult(true);
 
         if (settingsAside is not null)
@@ -720,6 +725,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         var id = Math.Max(from, 1);
         while (Directory.Exists(Path.Combine(_paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            || Directory.Exists(Path.Combine(_paths.OnDemandDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             || HasContentRecord(id))
         {
             id++;
@@ -777,6 +783,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         _signIn?.Cancel();
         await _stopping.CancelAsync().ConfigureAwait(false);
 
+        // Unmounted first: a program waiting on a file is told at once, and nothing is left mounted to hang anyone.
+        await StopMountsAsync().ConfigureAwait(false);
         await StopEnginesAsync().ConfigureAwait(false);
 
         // A change of Proton's being written down lands now, not in the next run.
@@ -820,7 +828,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var declined = Gate.DeclinedRemovals;
             var folders = _folders.Folders.Select(f => new FolderInfo(
                     f.Id,
-                    f.LocalPath,
+                    f.ShownPath,
                     f.RemoteFolderId,
                     f.RemoteFolderName,
                     f.Paused,
@@ -846,7 +854,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     CheckingForDamage: _checks.GetValueOrDefault(f.Id)?.Checking == true,
                     DamageCheckRead: _checks.GetValueOrDefault(f.Id) is { Checking: true } check ? check.ReadThisPass : _content.GetValueOrDefault(f.Id)?.LastWhole.Files ?? 0,
                     DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0,
-                    FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal)))
+                    FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal),
+                    OnDemand: OnDemandInfoOf(f)))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -913,7 +922,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.DamageCheckDays,
                     _settings.FasterDamageCheck,
                     _settings.CheckEditorRoles,
-                    _settings.InvitationNotices),
+                    _settings.InvitationNotices,
+                    _settings.AllowedPrograms,
+                    _settings.BlockedPrograms),
                 problem,
                 damaged,
                 heldItems,
@@ -930,7 +941,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)],
                 _invitations,
                 [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)],
-                _invitationsLooked);
+                _invitationsLooked,
+                HeldProgramsInfo());
         }
     }
 
@@ -1126,6 +1138,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 try
                 {
                     File.Delete(_paths.FoldersFile);
+                    File.Delete(_paths.OnDemandFoldersFile);
                     _foldersUnreadable = false;
                     _foldersNotice = null;
                 }
@@ -1426,13 +1439,14 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Stops syncing a folder and forgets it. Its files stay where they are, here and on the Drive.</summary>
-    public async Task RemoveFolderAsync(int folderId, CancellationToken cancellationToken)
+    /// <param name="keepFetched">For a folder with files on demand: what was downloaded stays, as ordinary files where it was shown.</param>
+    public async Task RemoveFolderAsync(int folderId, CancellationToken cancellationToken, bool keepFetched = true)
     {
         ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await RemoveFolderHeldAsync(folderId).ConfigureAwait(false);
+            await RemoveFolderHeldAsync(folderId, keepFetched).ConfigureAwait(false);
         }
         finally
         {
@@ -1497,7 +1511,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Takes a folder off the list and forgets what was kept for it. Called holding <see cref="_changes"/>.</summary>
-    private async Task RemoveFolderHeldAsync(int folderId)
+    private async Task RemoveFolderHeldAsync(int folderId, bool keepFetched = true)
     {
         // Asked for before the list of sync folders was read (the service takes requests a moment before that), or
         // for a number that is no folder's: nothing is done. It wrote the list as it was just then, which was empty:
@@ -1524,6 +1538,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             var removed = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
+            if (removed is { OnDemand: true })
+            {
+                // Unmounted, and what was downloaded kept, before the folder leaves the list: should it not unmount, it stays.
+                await LetGoOfOnDemandAsync(removed, keepFetched).ConfigureAwait(false);
+            }
+
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
             lock (_lock)
             {
@@ -1806,6 +1826,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 FasterDamageCheck = requested.FasterDamageCheck,
                 CheckEditorRoles = requested.CheckEditorRoles,
                 InvitationNotices = requested.InvitationNotices,
+                AllowedPrograms = requested.AllowedPrograms ?? _settings.AllowedPrograms,
+                BlockedPrograms = requested.BlockedPrograms ?? _settings.BlockedPrograms,
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
@@ -2654,6 +2676,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         foreach (var other in _folders.Folders)
         {
+            if (other.MountPath is { } shown && (IsSameOrInside(path, shown) || IsSameOrInside(shown, path)))
+            {
+                return $"That folder overlaps a folder with files on demand ({shown}).";
+            }
+
             if (IsSameOrInside(path, other.LocalPath) || IsSameOrInside(other.LocalPath, path) || IsInsideByIdentity(path, other.LocalPath) || IsInsideByIdentity(other.LocalPath, path))
             {
                 return $"That folder overlaps one that is already synced ({other.LocalPath}).";
@@ -4107,7 +4134,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, problem);
             }
 
-            var stateDirectory = Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var stateDirectory = EngineStateOf(folder.Id);
             whileWanted.ThrowIfCancellationRequested();
             TakeUpNotOurs(folder, syncedBefore: Directory.Exists(stateDirectory) && Directory.EnumerateFileSystemEntries(stateDirectory).Any(entry => !entry.StartsWith(NotOursFile(folder.Id), StringComparison.Ordinal)));
         }
@@ -4147,7 +4174,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             backend,
             Gate,
             () => _journal,
-            Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            EngineStateOf(folder.Id),
             _loggerFactory,
             _folderOptions,
             content,
@@ -4160,6 +4187,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             DriveEventsWatch = recordsLayers.Watch,
             IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
             IsOtherSyncFolder = id => Volatile.Read(ref _folders).Folders.Any(f => f.Id != folder.Id && f.RemoteFolderId == id),
+            OnDemand = folder.OnDemand ? StoreFor(folder) : null,
         };
 
         engine.EncryptedInsideChanged += (_, _) => OnChanged();
@@ -4355,6 +4383,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 };
                 _checks[folder.Id] = check;
                 check.Start();
+                if (folder.OnDemand)
+                {
+                    _ = Task.Run(() => EnsureMountedAsync(folder));
+                }
 
                 if (_goneEarly.Remove(engine))
                 {
@@ -6085,7 +6117,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _logger.LogWarning("Could not delete the content record of a removed sync folder: {ExceptionType}", ex.GetType().Name);
         }
 
-        var directory = Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var directory = EngineStateOf(folderId);
         try
         {
             if (Directory.Exists(directory))
@@ -6113,7 +6145,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
-        JsonFile.Write(_paths.FoldersFile, folders);
+        // Folders with files on demand in their own file, which earlier versions do not read (see OnDemandFoldersFile);
+        // the next number stays in the list every version reads, so that none gives an on-demand folder's number out again.
+        var onDemand = folders.Folders.Where(f => f.OnDemand).ToList();
+        if (onDemand.Count > 0 || File.Exists(_paths.OnDemandFoldersFile))
+        {
+            JsonFile.Write(_paths.OnDemandFoldersFile, new OnDemandFolderList(onDemand));
+        }
+
+        JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand)] });
         lock (_lock)
         {
             _folders = folders;

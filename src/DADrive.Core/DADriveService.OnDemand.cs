@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Microsoft.Extensions.Logging;
+using DADrive.Core.Configuration;
+using DADrive.Core.OnDemand;
+using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
+using DADrive.Sync.Linux.Interop;
+using DADrive.Sync.Safety;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// Folders with files on demand (see docs/desktop-sharing-drive-plan.md, part 4): a folder of the Drive shown at a place
+/// the user chose, where everything on the Drive is listed and a file's content is downloaded when a program opens it.
+/// Proton's engine syncs the folder's store (DA Drive's own folder, under <see cref="DADrivePaths.OnDemandDirectory"/>)
+/// in its on-demand mode, and dadrive-mount shows the store at the place (<see cref="MountKeeper"/>). Everything else
+/// about the folder (pausing, its card, what is held for the user's answer) is as for any sync folder.
+/// </summary>
+public sealed partial class DADriveService
+{
+    private readonly Dictionary<int, OnDemandStore> _stores = [];
+    private readonly Dictionary<int, MountKeeper> _mounts = [];
+    private ProgramBrake? _brake;
+
+    /// <summary>Where dadrive-mount is: next to the service's program, unless a test says otherwise.</summary>
+    internal string? MountHelperPath { get; init; }
+
+    private ProgramBrake Brake => LazyInitializer.EnsureInitialized(ref _brake, () => new ProgramBrake(() => _settings.AllowedPrograms, () => _settings.BlockedPrograms, OnChanged))!;
+
+    private async Task ReadOnDemandFoldersAsync(CancellationToken cancellationToken)
+    {
+        var (list, aside, unreadable) = await ReadOwnFileAsync<OnDemandFolderList>(_paths.OnDemandFoldersFile, l => l.Folders is not null, cancellationToken).ConfigureAwait(false);
+        if (unreadable)
+        {
+            // As for the main list: nothing is synced, and nothing written over it, until a restart reads it.
+            _foldersUnreadable = true;
+            _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
+            _foldersNotice = "The list of folders with files on demand could not be read from the disk, so nothing is synced. It is left as it is: restart DA Drive to try again.";
+
+            return;
+        }
+
+        if (aside is not null)
+        {
+            _foldersNotice = $"The list of folders with files on demand was damaged, so they are not shown. It is kept as {Path.GetFileName(aside)}. What was downloaded into them is still in DA Drive's own folder ({_paths.OnDemandDirectory}).";
+
+            return;
+        }
+
+        if (list is { Folders.Count: > 0 })
+        {
+            // Only what is one: a folder in this list without a place to be shown is not synced as an ordinary one.
+            var onDemand = list.Folders.Where(f => f.MountPath is { Length: > 0 } && Path.IsPathRooted(f.MountPath)).ToList();
+            _folders = _folders with
+            {
+                Folders = [.. _folders.Folders, .. onDemand.Where(f => _folders.Folders.All(o => o.Id != f.Id))],
+                NextId = Math.Max(_folders.NextId, onDemand.Max(f => f.Id) + 1),
+            };
+        }
+    }
+
+    /// <summary>The store of a folder with files on demand, made once for it and kept while the folder is.</summary>
+    private OnDemandStore StoreFor(SyncFolder folder)
+    {
+        lock (_lock)
+        {
+            if (!_stores.TryGetValue(folder.Id, out var store))
+            {
+                _content.TryGetValue(folder.Id, out var content);
+                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content);
+                _stores[folder.Id] = store;
+            }
+
+            return store;
+        }
+    }
+
+    private OnDemandInfo? OnDemandInfoOf(SyncFolder folder)
+    {
+        if (!folder.OnDemand)
+        {
+            return null;
+        }
+
+        if (!_mounts.TryGetValue(folder.Id, out var keeper))
+        {
+            return new OnDemandInfo(MountState.Starting);
+        }
+
+        return new OnDemandInfo(
+            keeper.Status switch
+            {
+                MountStatus.Mounted => MountState.Mounted,
+                MountStatus.Ejected => MountState.Ejected,
+                MountStatus.Failed => MountState.Failed,
+                MountStatus.Stopped => MountState.Stopped,
+                _ => MountState.Starting,
+            },
+            keeper.Problem);
+    }
+
+    private IReadOnlyList<HeldProgramInfo>? HeldProgramsInfo()
+    {
+        if (_brake is not { } brake)
+        {
+            return null;
+        }
+
+        var held = brake.Held;
+
+        return held.Count == 0 ? null : [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldProgramInfo(h.Program, h.Folder, h.Opened, h.SinceUtc))];
+    }
+
+    /// <summary>Mounts a folder with files on demand, once its engine runs; kept up from then on (see <see cref="MountKeeper"/>).</summary>
+    private async Task EnsureMountedAsync(SyncFolder folder)
+    {
+        MountKeeper keeper;
+        lock (_lock)
+        {
+            if (!_mounts.TryGetValue(folder.Id, out keeper!))
+            {
+                var store = StoreFor(folder);
+                var shown = folder.MountPath!;
+                keeper = new MountKeeper(
+                    store,
+                    shown,
+                    _loggerFactory.CreateLogger<MountKeeper>(),
+                    (open, ct) => Brake.RefuseAsync(open, shown, ct),
+                    OnFileOpened,
+                    OnChanged,
+                    MountHelperPath);
+                _mounts[folder.Id] = keeper;
+            }
+        }
+
+        try
+        {
+            await keeper.EnsureAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void OnFileOpened(MountOpen open, string? refusal)
+    {
+        if (refusal is not null)
+        {
+            _logger.LogInformation("A program's open of a file on the Drive only was refused ({Why})", refusal);
+        }
+    }
+
+    /// <summary>The user's "Mount again", for a folder with files on demand ejected, or whose mount failed.</summary>
+    public async Task MountAgainAsync(int folderId, CancellationToken cancellationToken)
+    {
+        var folder = _folders.Folders.SingleOrDefault(f => f.Id == folderId && f.OnDemand) ?? throw new ServiceException("No such folder with files on demand");
+        MountKeeper? keeper;
+        lock (_lock)
+        {
+            _mounts.TryGetValue(folderId, out keeper);
+        }
+
+        if (keeper is null)
+        {
+            await EnsureMountedAsync(folder).ConfigureAwait(false);
+        }
+        else
+        {
+            await keeper.MountAgainAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>Unmounts every folder with files on demand: DA Drive is quitting. Within a limit for each.</summary>
+    private async Task StopMountsAsync()
+    {
+        MountKeeper[] keepers;
+        lock (_lock)
+        {
+            keepers = [.. _mounts.Values];
+        }
+
+        await Task.WhenAll(keepers.Select(async keeper =>
+        {
+            try
+            {
+                await keeper.StopAsync().WaitAsync(OnDemandMount.StopLimit + OnDemandMount.StopLimit).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("A folder with files on demand was not unmounted in time");
+            }
+        })).ConfigureAwait(false);
+    }
+
+    /// <summary>The user's answer for a program the brake holds.</summary>
+    public async Task AnswerProgramAsync(string program, bool allow, CancellationToken cancellationToken)
+    {
+        if (!Brake.Answer(program, allow))
+        {
+            throw new ServiceException("That program is not held.");
+        }
+
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var settings = allow
+                ? _settings with { AllowedPrograms = [.. _settings.AllowedPrograms, program], BlockedPrograms = [.. _settings.BlockedPrograms.Where(p => p != program)] }
+                : _settings with { BlockedPrograms = [.. _settings.BlockedPrograms, program], AllowedPrograms = [.. _settings.AllowedPrograms.Where(p => p != program)] };
+            settings = settings.Validated();
+            JsonFile.Write(_paths.SettingsFile, settings);
+            _settings = settings;
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    // ---- Adding ------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Adds a Drive folder as a folder with files on demand, shown at <paramref name="shownPath"/> (an empty folder, or none
+    /// yet). Its store is made new and empty: nothing is compared or adopted, and nothing goes up at first.
+    /// </summary>
+    public async Task<FolderInfo> AddOnDemandFolderAsync(string shownPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
+    {
+        ThrowIfOtherAccount();
+        if (MountTable.FindFuse3() is null)
+        {
+            throw new ServiceException("Folders with files on demand need fusermount3: install your distribution's fuse3 package first.");
+        }
+
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_foldersUnreadable)
+            {
+                throw new ServiceException("The list of sync folders could not be read, and adding one would write over it. Restart DA Drive to try reading it again.");
+            }
+
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(DriveChecksLimit);
+            var shown = Path.TrimEndingDirectorySeparator(Path.GetFullPath(shownPath));
+            var problem = await Task.Run(() => CheckNewShownPlace(shown, remoteFolderId), CancellationToken.None).WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false)
+                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, budget.Token).ConfigureAwait(false)
+                ?? await EncryptedProblemOfPlainAddAsync(remoteFolderId, budget.Token).ConfigureAwait(false);
+            if (problem is not null)
+            {
+                throw new ServiceException(problem);
+            }
+
+            try
+            {
+                await Browser().AncestryAsync(remoteFolderId, budget.Token).WaitAsync(BrowserCallLimit, budget.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new ServiceException("The Drive did not answer in time. Try again.");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new ServiceException("The Drive folder could not be found");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var id = FirstUnusedFolderId(_folders.NextId);
+            var store = _paths.OnDemandStoreOf(id);
+            if (MakeStore(store, out var root) is { } storeProblem)
+            {
+                throw new ServiceException(storeProblem);
+            }
+
+            var folder = new SyncFolder(id, store, root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, MountPath: shown);
+            SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
+            _foldersNotice = null;
+            StartRecordsForNewFolder(folder);
+
+            return await StartNewFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+    }
+
+    /// <summary>Why a place cannot show a folder with files on demand, if it cannot.</summary>
+    private string? CheckNewShownPlace(string shown, string remoteFolderId)
+    {
+        if (_backend is null)
+        {
+            return "Sign in first";
+        }
+
+        if (!_backendReady)
+        {
+            return "Not connected to the Drive yet";
+        }
+
+        if (!Path.IsPathRooted(shown))
+        {
+            return "Choose a place for the folder";
+        }
+
+        if (File.Exists(shown) || (Directory.Exists(shown) && new DirectoryInfo(shown).LinkTarget is not null))
+        {
+            return "That is not a folder. Choose an empty folder, or a name for a new one.";
+        }
+
+        if (Directory.Exists(shown) && Directory.EnumerateFileSystemEntries(shown).Any())
+        {
+            return "That folder is not empty. A folder with files on demand is shown in an empty folder, or in a new one.";
+        }
+
+        if (MountTable.TypeAt(shown) is not null)
+        {
+            return "Something is mounted there already.";
+        }
+
+        var home = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        string[] systemFolders = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", home];
+        if (systemFolders.Contains(shown, StringComparer.Ordinal))
+        {
+            return "Choose a folder of your own, inside your home folder for example.";
+        }
+
+        foreach (var own in (string[])[_paths.DataDirectory, _paths.ConfigDirectory, _paths.LogDirectory, _paths.RuntimeDirectory])
+        {
+            if (IsSameOrInside(shown, own) || IsSameOrInside(own, shown))
+            {
+                return "That place is, holds or is inside one of DA Drive's own folders.";
+            }
+        }
+
+        if (shown.Split('/').Any(part => part is ".Trash" || part.StartsWith(".Trash-", StringComparison.Ordinal)))
+        {
+            return "A folder cannot be shown in the Trash.";
+        }
+
+        foreach (var other in _folders.Folders)
+        {
+            foreach (var place in (string?[])[other.LocalPath, other.MountPath])
+            {
+                if (place is not null && (IsSameOrInside(shown, place) || IsSameOrInside(place, shown)))
+                {
+                    return $"That place overlaps a folder already synced ({other.ShownPath}).";
+                }
+            }
+
+            if (other.RemoteFolderId == remoteFolderId)
+            {
+                return $"That Drive folder is already synced with {other.ShownPath}.";
+            }
+        }
+
+        return null;
+
+        static bool IsSameOrInside(string path, string folder) =>
+            path == folder || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "/", StringComparison.Ordinal);
+    }
+
+    /// <summary>Makes a folder's store, new and empty, open to the user only, on a file system DA Drive syncs.</summary>
+    private string? MakeStore(string store, out SyncRootIdentity root)
+    {
+        root = new SyncRootIdentity(store, 0);
+        try
+        {
+            if (Directory.Exists(store) && Directory.EnumerateFileSystemEntries(store).Any())
+            {
+                return "DA Drive's own folder for it is not empty. Try again.";
+            }
+
+            Directory.CreateDirectory(store, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(Path.GetDirectoryName(store)!, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "DA Drive's own folder for it could not be made.";
+        }
+
+        var volume = new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>());
+        if (!volume.IsNtfsFileSystem(store))
+        {
+            return $"DA Drive's own folder ({_paths.DataDirectory}) is on a file system it does not sync (ext4 and btrfs are), so it cannot keep a folder with files on demand.";
+        }
+
+        return LinuxRootInspector.TryIdentify(store, out root) ? null : "DA Drive's own folder for it could not be read.";
+    }
+
+    // ---- Removing ----------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// After a folder with files on demand stopped syncing and is to go: unmounted, what was downloaded kept at the place
+    /// it was shown as ordinary files (when asked), and its store and records deleted. Nothing on the Drive changes.
+    /// </summary>
+    private async Task LetGoOfOnDemandAsync(SyncFolder folder, bool keepFetched)
+    {
+        MountKeeper? keeper;
+        lock (_lock)
+        {
+            _mounts.Remove(folder.Id, out keeper);
+            _stores.Remove(folder.Id);
+        }
+
+        if (keeper is not null)
+        {
+            await keeper.DisposeAsync().ConfigureAwait(false);
+        }
+
+        var shown = folder.MountPath!;
+        if (MountTable.TypeAt(shown) is not null)
+        {
+            throw new ServiceException("The folder is still mounted, and is kept until it can be unmounted. Close what uses it and try again.");
+        }
+
+        var kept = 0;
+        if (keepFetched)
+        {
+            kept = await Task.Run(() => KeepFetched(folder.LocalPath, shown)).ConfigureAwait(false);
+        }
+
+        try
+        {
+            Directory.Delete(Path.GetDirectoryName(folder.LocalPath)!, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The store of a removed folder with files on demand could not be deleted: {ExceptionType}", ex.GetType().Name);
+        }
+
+        _logger.LogInformation("A folder with files on demand was removed; {Kept} downloaded files kept", kept);
+    }
+
+    /// <summary>
+    /// Moves what was downloaded (files whose content is here, and the folders that hold them) from the store to the place
+    /// the folder was shown, as ordinary files. A name already taken there is left in the store, and so deleted with it:
+    /// it is on the Drive. How many files were kept.
+    /// </summary>
+    private int KeepFetched(string store, string shown)
+    {
+        if (!Directory.Exists(store))
+        {
+            return 0;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(shown);
+            File.SetUnixFileMode(shown, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
+        return Keep(store, shown);
+
+        static int Keep(string from, string to)
+        {
+            var count = 0;
+            foreach (var entry in new DirectoryInfo(from).EnumerateFileSystemInfos())
+            {
+                if (entry.LinkTarget is not null)
+                {
+                    continue;
+                }
+
+                var target = Path.Combine(to, entry.Name);
+                if (entry is DirectoryInfo directory)
+                {
+                    var before = count;
+                    var made = !Directory.Exists(target);
+                    if (made)
+                    {
+                        Directory.CreateDirectory(target);
+                    }
+
+                    count += Keep(directory.FullName, target);
+                    if (made && count == before)
+                    {
+                        Directory.Delete(target);
+                    }
+
+                    continue;
+                }
+
+                if (!Here(entry.FullName) || File.Exists(target) || Directory.Exists(target))
+                {
+                    continue;
+                }
+
+                // Taken off the file, now an ordinary one: DA Drive's state of it means nothing where it goes.
+                Unmark(entry.FullName);
+                File.Move(entry.FullName, target, overwrite: false);
+                count++;
+            }
+
+            return count;
+        }
+
+        static bool Here(string path)
+        {
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+
+            return OnDemandState.TryRead(fd.Value, out var state) && !state.IsPlaceholder;
+        }
+
+        static void Unmark(string path)
+        {
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+            _ = Libc.FRemoveXAttr(fd.Value, OnDemandState.Name);
+        }
+    }
+
+    // ---- Keep on this computer, free up space ------------------------------------------------------------------------
+
+    /// <summary>
+    /// "Keep on this computer" or "Free up space" (or neither) for items of folders with files on demand, by where they
+    /// are shown. The mark is put on each item (on a folder: on it and everything in it, and what is made in it later
+    /// inherits "keep"); the engine fetches what is to be kept, and empties what is to be freed once no program has it
+    /// open and it is as synced.
+    /// </summary>
+    public async Task SetAvailabilityAsync(IReadOnlyList<string> paths, string availability, CancellationToken cancellationToken)
+    {
+        if (availability is not ("keep" or "free" or "auto"))
+        {
+            throw new ServiceException("Unknown availability");
+        }
+
+        if (paths is not { Count: > 0 and <= 10_000 } || paths.Any(p => string.IsNullOrEmpty(p) || !Path.IsPathRooted(p)))
+        {
+            throw new ServiceException("Give the full paths of the items.");
+        }
+
+        var targets = new List<string>();
+        foreach (var path in paths)
+        {
+            var trimmed = Path.TrimEndingDirectorySeparator(path);
+            var folder = _folders.Folders.FirstOrDefault(f => f.OnDemand && (trimmed == f.MountPath || trimmed.StartsWith(f.MountPath + "/", StringComparison.Ordinal)))
+                ?? throw new ServiceException("That is not in a folder with files on demand.");
+            var relative = trimmed == folder.MountPath ? string.Empty : trimmed[(folder.MountPath!.Length + 1)..];
+            if (relative.Split('/').Any(part => part is "." or ".."))
+            {
+                throw new ServiceException("That path cannot be used.");
+            }
+
+            targets.Add(relative.Length == 0 ? folder.LocalPath : Path.Combine(folder.LocalPath, relative));
+        }
+
+        var marked = await Task.Run(() => targets.Sum(target => Mark(target, availability, cancellationToken)), cancellationToken)
+            .WaitAsync(TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("{Count} items of folders with files on demand marked {Availability}", marked, availability);
+    }
+
+    /// <summary>Marks an item of a store, and, if a folder, everything in it (never following a link). How many were marked.</summary>
+    private static int Mark(string path, string availability, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var info = new FileInfo(path);
+        if (info.LinkTarget is not null || (!info.Exists && !Directory.Exists(path)))
+        {
+            return 0;
+        }
+
+        var isFolder = Directory.Exists(path);
+        var count = 0;
+        try
+        {
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | (isFolder ? Libc.O_DIRECTORY : 0), "open");
+            if (OnDemandState.TryRead(fd.Value, out var state))
+            {
+                var marked = availability switch
+                {
+                    "keep" => state with { Keep = true, Free = false },
+                    "free" => state with { Keep = false, Free = !isFolder },
+                    _ => state with { Keep = false, Free = false },
+                };
+
+                // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
+                marked.Write(fd, 0);
+                count++;
+            }
+        }
+        catch (Exception ex) when (ex is LinuxIoException or Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
+        {
+            return count;
+        }
+
+        if (isFolder)
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+            {
+                count += Mark(entry, availability, cancellationToken);
+            }
+        }
+
+        return count;
+    }
+}

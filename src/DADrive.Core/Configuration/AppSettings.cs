@@ -33,13 +33,29 @@ public sealed record AppSettings
     /// <summary>Whether the app says on the desktop when something is shared with the user. On unless the user turns it off.</summary>
     public bool InvitationNotices { get; init; } = true;
 
+    /// <summary>Programs that may open many files of folders with files on demand without being held (the user said so).</summary>
+    public IReadOnlyList<string> AllowedPrograms { get; init; } = [];
+
+    /// <summary>Programs whose opens of files not here are refused (the user said so): nothing is downloaded for them.</summary>
+    public IReadOnlyList<string> BlockedPrograms { get; init; } = [];
+
     public AppSettings Validated() => this with
     {
         DamageCheckDays = Math.Clamp(DamageCheckDays, 1, 365),
         JournalRetentionDays = Math.Clamp(JournalRetentionDays, 1, 3650),
         MassRemovalThreshold = Math.Clamp(MassRemovalThreshold, 1, 1_000_000),
         MassRemovalWindowMinutes = Math.Clamp(MassRemovalWindowMinutes, 1, 24 * 60),
+        AllowedPrograms = ProgramNames(AllowedPrograms),
+        BlockedPrograms = ProgramNames(BlockedPrograms),
     };
+
+    /// <summary>The most programs either list keeps.</summary>
+    public const int MostPrograms = 100;
+
+    /// <summary>A list of program names as kept: names the system could give (1 to 15 bytes, no control characters), once each.</summary>
+    public static IReadOnlyList<string> ProgramNames(IReadOnlyList<string>? names) =>
+        [.. (names ?? []).Where(n => n is { Length: > 0 } && System.Text.Encoding.UTF8.GetByteCount(n) <= 15 && !n.Any(char.IsControl) && !n.Contains('/'))
+            .Distinct(StringComparer.Ordinal).Take(MostPrograms)];
 }
 
 /// <summary>A local folder and the Drive folder it is synced with.</summary>
@@ -56,9 +72,26 @@ public sealed record AppSettings
 /// that has to be had again from the Drive is taken only from a header with this ID.
 /// </param>
 /// <param name="PausedSinceUtc">When the folder was paused; null when it is not, or was paused before this was written down.</param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null)
+/// <param name="MountPath">
+/// For a folder with files on demand, the place the user chose, where it is shown (mounted); its local path is then its
+/// store, DA Drive's own folder. Null for a folder with real files. Such a folder is kept in a list of its own
+/// (<see cref="DADrivePaths.OnDemandFoldersFile"/>).
+/// </param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null)
 {
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
+
+    /// <summary>Whether it is a folder with files on demand.</summary>
+    public bool OnDemand => MountPath is not null;
+
+    /// <summary>Where the user sees it: the place it is mounted, for a folder with files on demand.</summary>
+    public string ShownPath => MountPath ?? LocalPath;
+}
+
+/// <summary>The folders with files on demand, in their own file (see <see cref="SyncFolder.MountPath"/>).</summary>
+public sealed record OnDemandFolderList(IReadOnlyList<SyncFolder> Folders)
+{
+    public static OnDemandFolderList Empty { get; } = new([]);
 }
 
 /// <param name="NextId">The number the next sync folder gets. It only goes up, signing out included, so that no folder ever gets the number of another's records.</param>
