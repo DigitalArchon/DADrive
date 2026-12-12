@@ -92,6 +92,37 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Contains("already something called", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Proton lists no versions of a file in its trash, and gives out the one asked for. One whose version from then it
+    /// no longer keeps cannot be had: the oldest kept cannot be told.
+    /// </summary>
+    [Fact]
+    public async Task A_file_in_the_trash_whose_version_from_then_is_gone_is_said_to_be_not_in_the_copy()
+    {
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["kept.txt"] = "kept", ["note.txt"] = "the version from then" });
+        await using var _ = service;
+        var note = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "note.txt");
+
+        // Saved anew and trashed on the web. The copy is made from the history and the Drive alone: the sync folder's
+        // following it is not waited for (Proton's sync engine takes a minute over a file just changed).
+        var web = await _drive.SignInAsync();
+        await using var _web = web;
+        var later = _drive.Folder.Combine("later.txt");
+        await File.WriteAllTextAsync(later, "a later version", Ct);
+        await web.Browser.UploadNewVersionAsync(note.Id, later, null, Ct);
+        await web.Browser.TrashAsync(note.Id, Ct);
+        var file = _drive.Proton.Drive.Find(note.Id)!;
+        file.Revisions.Remove(file.Revisions.First(r => r.Id != file.ActiveRevisionId));
+
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        service.StartRestore(folderId, oldestIfGone: true);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Contains("note.txt: it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)", done.Details);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept" }, RestoreCopySteps.Snapshot(done.CopyPath!));
+    }
+
     [Fact]
     public async Task A_copy_is_not_made_inside_a_sync_folder_nor_where_the_folder_chosen_is_not()
     {

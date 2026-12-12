@@ -1042,8 +1042,11 @@ old state before deciding to put the folder itself back.
   back since. Each is checked as any download is; an encrypted folder's files come out in
   plain, with their own names.
 - **Files in Proton's trash** are copied too, whether they were deleted by themselves or with
-  the folder they were in. A file **deleted from the Drive for good** has no versions left: it
-  is listed as not in the copy.
+  the folder they were in. Proton does not list the old versions of a file in its trash, but
+  gives out the one asked for: such a file is copied at its version from then, and if Proton no
+  longer keeps that version, it is listed as not in the copy (the oldest version kept cannot be
+  told). A file **deleted from the Drive for good** has no versions left: it is listed as not in
+  the copy.
 - **A version Proton no longer keeps** is treated as when putting back: the look says which
   are likely gone, and you choose whether those files get the oldest version Proton still keeps
   or are left out of the copy. A file given its version from then keeps the date it had then;

@@ -346,9 +346,18 @@ public sealed partial class DADriveService
         // The time it had then goes with the content it had then; the oldest kept is another content, of another time.
         var time = givenOldest is null ? file.LastWriteTimeUtc : null;
         step(trashed ? "downloading its version from the trash" : "downloading its version");
-        await (trashed
-            ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, named, time)
-            : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, named, time)).ConfigureAwait(false);
+        try
+        {
+            await (trashed
+                ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, named, time)
+                : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, named, time)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (trashed && IsGoneFromDrive(ex))
+        {
+            // Asked for without a list of what is kept: the version from then is gone. Of a file in the trash, Proton
+            // lists no versions, so the oldest kept cannot be told.
+            throw new FolderDownload.NotToBeHadException("it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)");
+        }
         if (givenOldest is not null)
         {
             lock (oldest)
