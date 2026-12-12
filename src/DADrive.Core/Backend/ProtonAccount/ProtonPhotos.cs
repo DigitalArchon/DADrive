@@ -100,11 +100,18 @@ internal sealed class ProtonPhotos(ProtonApi api)
             _ => throw new ServiceException("That is not one of your Photos' lists."),
         };
 
+        // Read in batches, and at the end of each page of the list whatever has gathered: favourites are found among the
+        // whole timeline where Proton does not pick them out itself, and a few of them in a large library waited for
+        // fifty, or for the timeline's end, before the first was shown (review of 12 December).
         var batch = new List<(string LinkId, DateTime? Captured, bool Favourite)>(Batch);
         await foreach (var entry in listed.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            batch.Add(entry);
-            if (batch.Count == Batch)
+            if (entry.LinkId.Length > 0)
+            {
+                batch.Add(entry);
+            }
+
+            if (batch.Count == Batch || (entry.LinkId.Length == 0 && batch.Count > 0))
             {
                 foreach (var item in await ReadAsync(volume, id, batch, cancellationToken).ConfigureAwait(false))
                 {
@@ -123,18 +130,45 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
     /// <summary>
     /// The timeline, newest first, as Proton's JavaScript SDK reads it (<c>volumes/{volume}/photos</c>, paged by the last
-    /// item of the page before): to an empty page, or one that brings nothing new.
+    /// item of the page before): to an empty page, or one that brings nothing new. After each page comes an entry with
+    /// no ID, which says the page is over.
     /// </summary>
+    /// <remarks>
+    /// The favourites are asked for as such (<c>Tag=0</c>, a parameter of this request in the API description Proton
+    /// publishes with its JavaScript SDK, which its web app's favourites use), so that Proton sends only them. Not
+    /// relied on: each photo's own tags are still looked at, so a server that sends everything gives the same list,
+    /// later; and one that refuses the parameter is asked again without it.
+    /// </remarks>
     private async IAsyncEnumerable<(string, DateTime?, bool)> TimelineAsync(string volume, bool favouritesOnly, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? last = null;
+        var asFavourites = favouritesOnly;
         while (seen.Count < MostListed)
         {
-            var path = $"volumes/{Escape(volume)}/photos" + (last is null ? "" : $"?PreviousPageLastLinkID={Escape(last)}");
-            using var page = await SendAsync(HttpMethod.Get, path, "your photo timeline", cancellationToken).ConfigureAwait(false);
+            var query = new List<string>(2);
+            if (last is not null)
+            {
+                query.Add($"PreviousPageLastLinkID={Escape(last)}");
+            }
+
+            if (asFavourites)
+            {
+                query.Add($"Tag={(int)PhotoTag.Favorite}");
+            }
+
+            var path = $"volumes/{Escape(volume)}/photos" + (query.Count == 0 ? "" : "?" + string.Join('&', query));
+            using var page = await SendAsync(HttpMethod.Get, path, "your photo timeline", cancellationToken, refusedIsNull: asFavourites && last is null).ConfigureAwait(false);
+            if (page is null)
+            {
+                // The parameter refused, before anything was read: the whole timeline, picked from here.
+                asFavourites = false;
+
+                continue;
+            }
+
             var fresh = 0;
-            if (page!.RootElement.TryGetProperty("Photos", out var photos) && photos.ValueKind == JsonValueKind.Array)
+            if (page.RootElement.TryGetProperty("Photos", out var photos) && photos.ValueKind == JsonValueKind.Array)
             {
                 foreach (var photo in photos.EnumerateArray())
                 {
@@ -158,6 +192,8 @@ internal sealed class ProtonPhotos(ProtonApi api)
             {
                 yield break;
             }
+
+            yield return ("", null, false);
         }
     }
 
@@ -500,10 +536,15 @@ internal sealed class ProtonPhotos(ProtonApi api)
         {
             var info = new FileInfo(path);
             var modified = info.LastWriteTimeUtc;
+
+            // From the file as it is open here, into a buffer used again for the next photo (it was opened a second
+            // time, and a megabyte made anew for every photo).
+            var taken = await PhotoCaptureTime.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            stream.Position = 0;
             var metadata = new PhotosFileUploadMetadata
             {
                 LastModificationTime = modified,
-                CaptureTime = (PhotoCaptureTime.Read(path) ?? modified).ToUniversalTime(),
+                CaptureTime = (taken ?? modified).ToUniversalTime(),
             };
             var type = api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.MediaTypes.IFileContentTypeProvider>().GetContentType(name);
             IReadOnlyCollection<Thumbnail> thumbnails = DesktopThumbnailer.Supports(path)
@@ -543,7 +584,8 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
     // --- Requests.
 
-    private async Task<JsonDocument?> SendAsync(HttpMethod method, string path, string what, CancellationToken cancellationToken, bool missingIsNull = false)
+    /// <param name="refusedIsNull">Null where Proton refuses the request as not one it takes (400, 422), for a caller that can ask another way.</param>
+    private async Task<JsonDocument?> SendAsync(HttpMethod method, string path, string what, CancellationToken cancellationToken, bool missingIsNull = false, bool refusedIsNull = false)
     {
         var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
         using var request = new HttpRequestMessage(method, path);
@@ -555,7 +597,8 @@ internal sealed class ProtonPhotos(ProtonApi api)
         JsonDocument? json = null;
         try
         {
-            json = limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : null;
+            // Read from the stream's own buffer, which the document then holds: not copied once more.
+            json = limited.Length > 0 ? JsonDocument.Parse(new ReadOnlyMemory<byte>(limited.GetBuffer(), 0, (int)limited.Length)) : null;
         }
         catch (JsonException)
         {
@@ -572,6 +615,11 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
         // "Does not exist": the account has no Photos yet.
         if (missingIsNull && (code == 2501 || response.StatusCode == System.Net.HttpStatusCode.NotFound))
+        {
+            return null;
+        }
+
+        if (refusedIsNull && response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.UnprocessableEntity)
         {
             return null;
         }

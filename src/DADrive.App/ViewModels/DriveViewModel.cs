@@ -2831,10 +2831,15 @@ public sealed partial class DriveViewModel : PageViewModel
                 : InPhotoList
                 ? Items.OrderByDescending(i => i.Info.ModifiedUtc ?? DateTime.MinValue).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
                 : Items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-            Items.Clear();
-            foreach (var item in sorted)
+            // (Only if that changes anything: a list that came in its order, as a photo timeline does, is not taken out
+            // and put back item by item, each with its own change of the screen.)
+            if (!sorted.SequenceEqual(Items))
             {
-                Items.Add(item);
+                Items.Clear();
+                foreach (var item in sorted)
+                {
+                    Items.Add(item);
+                }
             }
 
             // The list was made anew, and shows nothing selected: nor is anything here. What was picked during the

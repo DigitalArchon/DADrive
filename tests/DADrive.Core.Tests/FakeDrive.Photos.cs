@@ -24,6 +24,12 @@ internal sealed partial class FakeDrive
     /// <summary>How many photos one page of the timeline holds (Proton's default is 500).</summary>
     public int TimelinePage { get; set; } = 500;
 
+    /// <summary>The timeline sends every photo whatever tag is asked for.</summary>
+    public bool TimelineIgnoresTag { get; set; }
+
+    /// <summary>The timeline refuses a request that asks for a tag.</summary>
+    public bool TimelineRefusesTag { get; set; }
+
     /// <summary>How many albums, or an album's photos, one page holds.</summary>
     public int AlbumPage { get; set; } = 50;
 
@@ -159,7 +165,15 @@ internal sealed partial class FakeDrive
     /// <summary>The timeline, newest first, paged as Proton's is: after the last item of the page before.</summary>
     private HttpResponseMessage Timeline(Dictionary<string, string> query)
     {
-        var photos = PhotosItems.Where(n => n.Photo is not null).OrderByDescending(Captured).ThenBy(n => n.Id, StringComparer.Ordinal).ToList();
+        if (query.ContainsKey("Tag") && TimelineRefusesTag)
+        {
+            return Refuse(2001, "Invalid input");
+        }
+
+        // Only those of the tag asked for, as Proton's API description has it; or all of them, as a server would send
+        // that does not know the parameter.
+        var photos = PhotosItems.Where(n => n.Photo is not null && (TimelineIgnoresTag || !query.TryGetValue("Tag", out var tag) || n.Tags.Contains(int.Parse(tag, System.Globalization.CultureInfo.InvariantCulture))))
+            .OrderByDescending(Captured).ThenBy(n => n.Id, StringComparer.Ordinal).ToList();
         var from = query.TryGetValue("PreviousPageLastLinkID", out var last) ? photos.FindIndex(n => n.Id == last) + 1 : 0;
 
         return Ok(new JsonObject

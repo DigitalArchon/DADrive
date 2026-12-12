@@ -26,19 +26,28 @@ internal static class PhotoCaptureTime
     private const ushort DateTimeOriginal = 0x9003;
     private const ushort OffsetTimeOriginal = 0x9011;
 
-    public static DateTime? Read(string path)
+    /// <summary>
+    /// The capture time of a photo, read from the start of the open file (from wherever it is; the caller puts it back
+    /// where it wants it). The megabyte it reads into is borrowed and given back, so an import of thousands of photos
+    /// uses one, not one each.
+    /// </summary>
+    public static async ValueTask<DateTime?> ReadAsync(Stream file, CancellationToken cancellationToken)
     {
+        var start = System.Buffers.ArrayPool<byte>.Shared.Rent(ReadAtMost);
         try
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var start = new byte[(int)Math.Min(ReadAtMost, file.Length)];
-            file.ReadExactly(start);
+            file.Position = 0;
+            var read = await file.ReadAtLeastAsync(start.AsMemory(0, ReadAtMost), ReadAtMost, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
 
-            return Parse(start);
+            return Parse(start.AsSpan(0, read));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(start);
         }
     }
 

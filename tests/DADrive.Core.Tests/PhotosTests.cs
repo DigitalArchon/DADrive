@@ -264,6 +264,63 @@ public sealed class PhotosTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 12 December: the favourites were picked out of the whole timeline here, and none was read until fifty
+    /// had been found or the timeline had ended. Proton is asked for them as such; where it sends everything all the
+    /// same, or refuses to be asked so, the list is the same, and what one page holds is shown before the next is read.
+    /// </summary>
+    [Theory]
+    [InlineData("as asked")]
+    [InlineData("everything")]
+    [InlineData("refused")]
+    public async Task Favourites_are_asked_for_as_such_and_shown_page_by_page_whatever_the_server_does_with_that(string server)
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("camera");
+        for (var i = 1; i <= 6; i++)
+        {
+            await File.WriteAllBytesAsync(Path.Combine(source, $"{i}.jpg"), Jpeg($"2024:01:0{i} 10:00:00"), Ct);
+        }
+
+        await ImportAsync(service, [source]);
+        var timeline = await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct);
+        Assert.Empty(await service.SetPhotosFavouriteAsync([timeline.Single(p => p.Name == "6.jpg").Id, timeline.Single(p => p.Name == "1.jpg").Id], true, Ct));
+        Server.TimelinePage = 2;
+        Server.TimelineIgnoresTag = server == "everything";
+        Server.TimelineRefusesTag = server == "refused";
+
+        // The timeline's last page does not come until the test lets it: the newest favourite is on its first.
+        var requests = _drive.Proton.Requests.Count;
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastPage = timeline.OrderByDescending(p => p.ModifiedUtc).ElementAt(server == "as asked" ? 5 : 3).Id[ProtonPhotos.PhotoPrefix.Length..];
+        _drive.Proton.HoldAnswer = request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/photos", StringComparison.Ordinal) && request.RequestUri.Query.Contains("PreviousPageLastLinkID=" + lastPage, StringComparison.Ordinal) ? last.Task : null;
+        try
+        {
+            var listing = service.StartListing(ProtonPhotos.FavouritesId);
+            await _drive.WaitUntilAsync(() => service.ListingPage(listing, 0).Items.Count > 0, "the first favourite shown while the rest of the timeline is still to come");
+            var first = service.ListingPage(listing, 0);
+            Assert.False(first.Done);
+            Assert.Equal("6.jpg", first.Items[0].Name);
+
+            last.SetResult();
+            await _drive.WaitUntilAsync(() => service.ListingPage(listing, 0).Done, "the favourites read to their end");
+            var whole = service.ListingPage(listing, 0);
+            Assert.Null(whole.Problem);
+            Assert.Equal(["6.jpg", "1.jpg"], whole.Items.Select(p => p.Name));
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            last.TrySetResult();
+        }
+
+        var asked = _drive.Proton.Requests.Skip(requests).Where(r => r.Uri.AbsolutePath.EndsWith("/photos", StringComparison.Ordinal)).Select(r => r.Uri.Query).ToList();
+        Assert.Contains("Tag=0", asked[0], StringComparison.Ordinal);
+        Assert.Equal(server != "refused", asked.Skip(1).All(query => query.Contains("Tag=0", StringComparison.Ordinal)));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    /// <summary>
     /// Review of 12 December: an import passed over what it could not read, what lay deeper than it looks and what
     /// came after its limit, and ended as done with a count of only what it had found.
     /// </summary>
