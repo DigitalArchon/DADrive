@@ -265,6 +265,12 @@ public class FolderMissingAtStartupTests : EngineScenario
 
         // The question stands: the engine asks for the removal again and again, and is refused each time.
         await h.WaitUntilAsync(() => h.LogLines("Executing Delete Directory") >= 2, "the removal refused twice", timeoutSeconds: 240);
+
+        // The engine logs a refusal before it notes it and puts the next try off, so the pass it was refused in is let
+        // end first: the answer then comes after the note, as a user's does. (Given the moment the line was logged,
+        // the answer could come in between: the note was then made after the delays were forgotten, the next try was
+        // ten seconds off and the pass after it a minute, and this failed on one loaded machine in five.)
+        await h.WaitUntilAsync(() => h.Status == Proton.Drive.Sdk.Sync.Shared.SyncActivity.SyncStatus.Idle, "the pass the removal was refused in to end");
         var held = Assert.Single(h.Gate.HeldFolderRemovals);
         Assert.Contains("docs", h.Drive.Snapshot().Keys);
 
