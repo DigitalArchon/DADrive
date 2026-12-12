@@ -112,7 +112,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public string ShowNotEncryptedLabel => Info.NotEncrypted is { Count: > 1 } ? "Show them on the Drive page" : "Show it on the Drive page";
 
     public string RemoveQuestion => Info.OnDemand is not null
-        ? "Stop syncing this folder? It is unmounted, and nothing on your Drive changes."
+        ? KeepFetched
+            ? "Stop syncing this folder? It is unmounted, and nothing on your Drive changes."
+            : "Stop syncing and delete all local files in this folder? Any changes that have not reached your Drive will be lost."
         : Info.Encrypted
         ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both. To sync it here again later, add it into an empty folder: its files come down from your Drive again."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
@@ -210,7 +212,11 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     private void AskToRemove() => IsConfirmingRemove = true;
 
     [RelayCommand]
-    private void CancelRemove() => IsConfirmingRemove = false;
+    private void CancelRemove()
+    {
+        IsConfirmingRemove = false;
+        KeepFetched = true;
+    }
 
     [RelayCommand]
     private Task RemoveAsync() => owner.RemoveAsync(Info.Id, KeepFetched);
@@ -236,9 +242,10 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>When it is removed: what was downloaded stays, as ordinary files where it was shown.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RemoveQuestion))]
     public partial bool KeepFetched { get; set; } = true;
 
-    public string KeepFetchedLabel => $"Keep the files that were downloaded, as ordinary files in {System.IO.Path.GetFileName(Info.LocalPath)}";
+    public string KeepFetchedLabel => $"Keep downloaded files and local changes as ordinary files in {LocalName}";
 
     [RelayCommand]
     private Task MountAgainAsync() => owner.MountAgainAsync(Info.Id);
@@ -613,6 +620,14 @@ public sealed partial class FoldersViewModel : PageViewModel
     [NotifyCanExecuteChangedFor(nameof(NextCommand))]
     public partial FolderKind Kind { get; set; }
 
+    partial void OnKindChanged(FolderKind value)
+    {
+        if (value != FolderKind.Plain)
+        {
+            OnDemand = false;
+        }
+    }
+
     public bool IsPlain
     {
         get => Kind == FolderKind.Plain;
@@ -698,7 +713,8 @@ public sealed partial class FoldersViewModel : PageViewModel
             Kind = FolderKind.Plain;
         }
 
-        var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
+        var confirming = Folders.Where(f => f.IsConfirmingRemove)
+            .ToDictionary(f => (f.Info.Id, f.Info.LocalPath, f.Info.RemoteFolderId), f => f.KeepFetched);
         var forgetting = Folders.Where(f => f.PendingForget is not null).ToDictionary(f => f.Info.Id, f => f.PendingForget);
 
         // A card that has not changed stays: its buttons are not replaced under the pointer. How much a folder has
@@ -706,7 +722,13 @@ public sealed partial class FoldersViewModel : PageViewModel
         IReadOnlyList<FolderInfo> steady = [.. state.Folders.Select(folder => folder with { ItemsLeft = null, ItemsToSync = null })];
         ListSync.Update(Folders, steady, card => card.Info, folder =>
         {
-            var card = new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) };
+            var card = new FolderItemViewModel(folder, this);
+            if (confirming.TryGetValue((folder.Id, folder.LocalPath, folder.RemoteFolderId), out var keep))
+            {
+                card.IsConfirmingRemove = true;
+                card.KeepFetched = keep;
+            }
+
             card.KeepForget(forgetting.GetValueOrDefault(folder.Id));
 
             return card;

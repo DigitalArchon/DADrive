@@ -17,6 +17,34 @@ namespace DADrive.App.Tests;
 public sealed class ScreenTests
 {
     [Fact]
+    public Task Removing_an_on_demand_folder_warns_about_local_edits_and_cancelling_restores_the_safe_default() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var folder = new FolderInfo(1, "/home/jamie/Sync", "sync", "Sync", false, FolderStatus.UpToDate, null,
+            OnDemand: new OnDemandInfo(MountState.Mounted));
+        service.Set(FakeService.Busy() with { Folders = [folder] });
+        var (_, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+        var card = Assert.Single(model.Folders.Folders);
+        card.AskToRemoveCommand.Execute(null);
+        Assert.True(card.KeepFetched);
+        card.KeepFetched = false;
+        Assert.Contains("will be lost", card.RemoveQuestion, StringComparison.Ordinal);
+        service.Set(FakeService.Busy() with { Folders = [folder with { Status = FolderStatus.Syncing }] });
+        card = Assert.Single(model.Folders.Folders);
+        Assert.True(card.IsConfirmingRemove);
+        Assert.False(card.KeepFetched);
+        card.CancelRemoveCommand.Execute(null);
+        Assert.True(card.KeepFetched);
+        Assert.DoesNotContain("will be lost", card.RemoveQuestion, StringComparison.Ordinal);
+
+        model.Folders.OnDemand = true;
+        model.Folders.IsNewEncrypted = true;
+        Assert.False(model.Folders.OnDemand);
+        await Task.CompletedTask;
+    });
+
+    [Fact]
     public Task Before_the_service_answers_the_app_says_so_and_offers_to_try_again() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { Status = ConnectionStatus.Unavailable, Problem = "The sync service did not start.", State = null };
