@@ -60,7 +60,7 @@ public sealed partial class DADriveService
                 job.CopyName = name;
             }
 
-            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, token).ConfigureAwait(false);
+            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, backend.AccountId, CopyRecordKey(folder, job), token).ConfigureAwait(false);
             job.CopyPlace = place.Identity;
             var (view, plan) = await ReadCopyPlanAsync(job, folder, backend, journal, token).ConfigureAwait(false);
             job.Limits = await LimitsAsync(token).ConfigureAwait(false);
@@ -202,8 +202,8 @@ public sealed partial class DADriveService
 
             // On a thread of its own, and not waited for past Stop: the folder chosen may be on a share that no longer
             // answers. Given a moment to end by itself, then let go of, as a transfer is.
-            var key = $"copy:{folder.RemoteFolderId}@{job.MomentUtc.Ticks.ToString(CultureInfo.InvariantCulture)}";
-            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, token).ConfigureAwait(false);
+            var key = CopyRecordKey(folder, job);
+            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, backend.AccountId, key, token).ConfigureAwait(false);
             if (place.Identity != job.CopyPlace)
             {
                 throw new ServiceException("The destination folder has changed since the preview. Choose the folder again.");
@@ -437,15 +437,18 @@ public sealed partial class DADriveService
         return (kept.LengthInTextElements == 0 ? "Sync folder" : kept.String) + when;
     }
 
+    private static string CopyRecordKey(SyncFolder folder, RestoreJob job) =>
+        $"copy:{folder.RemoteFolderId}@{job.MomentUtc.Ticks.ToString(CultureInfo.InvariantCulture)}";
+
     /// <summary>
     /// Whether the folder chosen for a copy can take it: there, outside every sync folder and DA Drive's own folders,
     /// and without anything of the copy's name in it. True if an earlier copy into it did not all arrive (it is then taken
     /// up again). Looked at off the caller's thread and within <see cref="CopyPlaceLimit"/>: it may be on a share.
     /// </summary>
-    private async Task<(SyncRootIdentity Identity, bool Resumes)> CheckCopyPlaceAsync(string place, string name, CancellationToken cancellationToken)
+    private async Task<(SyncRootIdentity Identity, bool Resumes)> CheckCopyPlaceAsync(string place, string name, string account, string key, CancellationToken cancellationToken)
     {
         var folders = _folders.Folders;
-        var looking = Task.Run(() => CheckCopyPlace(place, name, folders), CancellationToken.None);
+        var looking = Task.Run(() => CheckCopyPlace(place, name, folders, account, key), CancellationToken.None);
         _ = looking.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         try
         {
@@ -457,7 +460,7 @@ public sealed partial class DADriveService
         }
     }
 
-    private (SyncRootIdentity Identity, bool Resumes) CheckCopyPlace(string place, string name, IReadOnlyList<SyncFolder> folders)
+    private (SyncRootIdentity Identity, bool Resumes) CheckCopyPlace(string place, string name, IReadOnlyList<SyncFolder> folders, string account, string key)
     {
         if (!Directory.Exists(place))
         {
@@ -495,7 +498,13 @@ public sealed partial class DADriveService
             throw new ServiceException("The folder you chose for the copy could not be identified.");
         }
 
-        return (identity, File.Exists(working) || Directory.Exists(working));
+        var partial = Directory.Exists(working) || File.Exists(working);
+        if (partial && !FolderDownloadRecord.CanResume(_paths.FolderDownloadsDirectory, account, key, working))
+        {
+            throw new ServiceException($"There is already something called \"{Path.GetFileName(working)}\" in the destination that DA Drive cannot resume for this copy. Move it away or choose another folder.");
+        }
+
+        return (identity, partial);
 
         // By the path, by what the folders are (a link above one), and on the disk (a bind mount).
         static bool IsWithin(string inner, string outer) =>

@@ -119,6 +119,15 @@ public sealed class RestoreCopyTests : IDisposable
 
         var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
         await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        // A temporary refusal to list versions is not confirmation that the requested version was deleted.
+        _drive.Proton.AnswerWith = r => r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath.EndsWith($"/files/{note.Id}/revisions", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden)
+            : null;
+        service.StartCopy(folderId, moment, copies, oldestIfGone: true);
+        var interrupted = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done");
+        Assert.Equal("failed", interrupted.Stage);
+        Assert.True(interrupted.CanResume);
+        _drive.Proton.AnswerWith = null;
         service.StartCopy(folderId, moment, copies, oldestIfGone: true);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
@@ -167,6 +176,24 @@ public sealed class RestoreCopyTests : IDisposable
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
         Assert.Equal("done", done.Stage);
         Assert.Empty(Directory.GetFileSystemEntries(done.CopyPath!));
+    }
+
+    [Fact]
+    public async Task A_preview_refuses_an_unrelated_partial_copy()
+    {
+        var (service, local, remote, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["note"] = "note" });
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var name = DADriveService.CopyName(new Configuration.SyncFolder(id, local, 0, remote, "Sync"), moment);
+        var partial = Directory.CreateDirectory(Path.Combine(copies, Backend.FolderDownload.WorkingName(name)));
+        var existing = Path.Combine(partial.FullName, "mine");
+        await File.WriteAllTextAsync(existing, "keep", Ct);
+
+        service.LookForRestore(id, moment, copies);
+        var result = await RestoreSteps.RestoreReachesAsync(_drive, service, "ready", "failed");
+        Assert.Equal("failed", result.Stage);
+        Assert.Contains("cannot resume", result.Text, StringComparison.Ordinal);
+        Assert.Equal("keep", await File.ReadAllTextAsync(existing, Ct));
     }
 
     [Theory]

@@ -312,7 +312,7 @@ internal sealed class ProtonDriveBrowser(
 
         if (!await IsTrashedFileAsync(fileId, cancellationToken).ConfigureAwait(false))
         {
-            throw new FileSystemClientException<string>("Not a file in the trash", FileSystemErrorCode.ObjectNotFound, fileId);
+            throw new DADrive.Ipc.ServiceException("The file is no longer in the trash. Its location must be checked again.");
         }
 
         await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc).ConfigureAwait(false);

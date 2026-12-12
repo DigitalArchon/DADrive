@@ -98,6 +98,24 @@ internal sealed class FolderDownloadRecord : IDisposable
         return record;
     }
 
+    /// <summary>Checks only the header for a preview, without opening the record for writing.</summary>
+    public static bool CanResume(string directory, string account, string folderId, string working)
+    {
+        try
+        {
+            using var reader = File.OpenText(FileFor(directory, account, working));
+            return reader.ReadLine() is { } line && Matches(JsonSerializer.Deserialize<Header>(line, Json), account, folderId, working);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool Matches(Header? header, string account, string folderId, string working) =>
+        header is { V: Format } && header.Account == account && header.Folder == folderId && header.Working == working
+        && TryIdentify(working, out var id, out var fs) && id == header.Id && fs == header.Fs;
+
     /// <summary>
     /// The record of an earlier run of this download into this working folder, to go on from; null if there is none, or
     /// the folder at that path is not the one it was made for. Touches the disk: not without a limit.
@@ -117,9 +135,7 @@ internal sealed class FolderDownloadRecord : IDisposable
 
         try
         {
-            if (lines.Length == 0 || JsonSerializer.Deserialize<Header>(lines[0], Json) is not { V: Format } header
-                || header.Account != account || header.Folder != folderId || header.Working != working
-                || !TryIdentify(working, out var id, out var fs) || id != header.Id || fs != header.Fs)
+            if (lines.Length == 0 || JsonSerializer.Deserialize<Header>(lines[0], Json) is not { } header || !Matches(header, account, folderId, working))
             {
                 return null;
             }
