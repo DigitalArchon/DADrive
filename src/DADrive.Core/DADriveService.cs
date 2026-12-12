@@ -2488,6 +2488,17 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the engine brought a file down into a folder with files on demand as one shown here only: there, a file
+    /// from the Drive is made as a placeholder, and its content comes only through a fetch (an open, or Keep), which the
+    /// engine reports as a hydration of its own.
+    /// </summary>
+    private bool ShownOnly(int folderId, SyncActivityItem<long> item) =>
+        DirectionOf(item) == TransferDirection.Download
+        && item.NodeType != Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory
+        && item.Source != SyncActivitySource.OnDemandFileHydration
+        && _folders.Folders.Any(f => f.Id == folderId && f.OnDemand);
+
     private static TransferDirection DirectionOf(SyncActivityItem<long> item) => item.ActivityType switch
     {
         SyncActivityType.Upload => TransferDirection.Upload,
@@ -6385,7 +6396,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
             item.OldName,
             item.OldRelativeParentFolderPath,
-            item.IsNewVersion);
+            item.IsNewVersion,
+            ShownOnly(folderId, item));
 
         var heldBack = IsHeldBack(item);
         NoteItemChanged(folderId, item.RelativeParentFolderPath ?? string.Empty);

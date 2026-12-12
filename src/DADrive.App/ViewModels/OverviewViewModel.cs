@@ -73,6 +73,8 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
         (TransferDirection.Download, ActivityStatus.Done) when info.IsFolder => "Folder created here",
         (_, ActivityStatus.Skipped) => "Skipped",
         (_, ActivityStatus.Cancelled) => "Cancelled",
+        (TransferDirection.Download, ActivityStatus.Done) when info.ShownOnly => info.NewVersion ? "A new version on the Drive, shown here: not downloaded" : "New on the Drive, shown here: not downloaded",
+        (TransferDirection.Download, _) when info.ShownOnly => "Showing here",
         (TransferDirection.Upload, ActivityStatus.Done) => info.NewVersion ? "Uploaded a new version" : "Uploaded, new on the Drive",
         (TransferDirection.Download, ActivityStatus.Done) => info.NewVersion ? "Downloaded a new version" : "Downloaded, new here",
         (TransferDirection.RemoveFromDrive, ActivityStatus.Done) => "Moved to the Drive's trash, as it was removed here",

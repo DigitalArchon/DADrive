@@ -199,6 +199,10 @@ public sealed record EarlierCopyAnswer(int FolderId, EarlierCopyChoice Choice, i
 public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Name, bool IsFolder, bool ContentNotOurs = false);
 
 /// <param name="NewVersion">For a file sent up or brought down: a new version of one already on the other side, not a new file.</param>
+/// <param name="ShownOnly">
+/// A file of a folder with files on demand that came from the Drive and is shown here, its content not downloaded (to
+/// be fetched when it is opened). "Downloaded" said of it was not so.
+/// </param>
 public sealed record ActivityInfo(
     int FolderId,
     string Name,
@@ -212,7 +216,8 @@ public sealed record ActivityInfo(
     bool IsFolder = false,
     string? OldName = null,
     string? OldFolder = null,
-    bool NewVersion = false);
+    bool NewVersion = false,
+    bool ShownOnly = false);
 
 /// <param name="FolderId">The sync folder it is in; 0 where not known (held before this was kept).</param>
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc, int FolderId = 0);

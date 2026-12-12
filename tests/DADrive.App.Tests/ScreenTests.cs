@@ -467,6 +467,15 @@ public sealed class ScreenTests
 
         // A folder outside the home folder is shown as it is.
         Assert.Equal("/mnt/data/Work", Desktop.Home("/mnt/data/Work", home));
+
+        // In a folder with files on demand, a file from the Drive is shown here and not downloaded: tried on CachyOS,
+        // the Overview said "Downloaded, new here · 20 MB" of a file that was not.
+        ActivityItemViewModel Shown(bool newVersion, ActivityStatus status = ActivityStatus.Done) =>
+            new(new ActivityInfo(3, "film.mkv", "", TransferDirection.Download, status, 1, 20_000_000, null, DateTime.UtcNow, NewVersion: newVersion, ShownOnly: true), folder);
+        Assert.StartsWith("New on the Drive, shown here: not downloaded · ", Shown(newVersion: false).What, StringComparison.Ordinal);
+        Assert.StartsWith("A new version on the Drive, shown here: not downloaded · ", Shown(newVersion: true).What, StringComparison.Ordinal);
+        Assert.StartsWith("Showing here", Shown(newVersion: false, ActivityStatus.InProgress).What, StringComparison.Ordinal);
+        Assert.Equal("Drive: Work → ~/Documents/Work", Shown(newVersion: false).Route);
     }
 
     /// <summary>
