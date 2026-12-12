@@ -181,6 +181,12 @@ public sealed partial class DADriveService
     /// </summary>
     private async Task RecordFetchFailureAsync(string shown, MountOpen open, string why)
     {
+        var account = _backend;
+        if (account is null)
+        {
+            return;
+        }
+
         try
         {
             if (await HeldWhyAsync(shown, open.Path).ConfigureAwait(false) is { } held)
@@ -195,6 +201,12 @@ public sealed partial class DADriveService
 
         lock (_lock)
         {
+            // A lookup started before sign-out must not put a private path back into the next session.
+            if (_backend != account)
+            {
+                return;
+            }
+
             _openFailures.Insert(0, new OpenFailureInfo(Path.Combine(shown, open.Path), why, DateTime.UtcNow));
             if (_openFailures.Count > 5)
             {
@@ -210,20 +222,21 @@ public sealed partial class DADriveService
     {
         SyncFolder? folder;
         Sync.FolderSync? engine;
-        Backend.HeldDriveItem[] held;
+        IReadOnlyList<Backend.HeldDriveItem> held;
         lock (_lock)
         {
-            held = _heldItems is { Items.Count: > 0 } items ? [.. items.Items] : [];
+            held = _heldItems?.Items ?? [];
             folder = _folders.Folders.FirstOrDefault(f => f.OnDemand && string.Equals(f.MountPath, shown, StringComparison.Ordinal));
             engine = folder is null ? null : _engines.GetValueOrDefault(folder.Id);
         }
 
-        if (held.Length == 0 || folder is null || engine is null)
+        if (held.Count == 0 || folder is null || engine is null)
         {
             return null;
         }
 
-        var id = await engine.RemoteIdOfPathAsync(Path.Combine(folder.LocalPath, relative), CancellationToken.None).WaitAsync(PathLookupLimit).ConfigureAwait(false);
+        using var limit = new CancellationTokenSource(PathLookupLimit);
+        var id = await engine.RemoteIdOfPathAsync(Path.Combine(folder.LocalPath, relative), limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
 
         return held.FirstOrDefault(h => h.Id == id) is { } item ? HeldOpenWhy(item.Reason) : null;
     }
@@ -231,8 +244,12 @@ public sealed partial class DADriveService
     /// <summary>Why a held file did not open, said after "It is on your Drive only, and".</summary>
     internal static string HeldOpenWhy(string reason) => HeldCode(reason) switch
     {
-        "rolled-back" => "it is held: an earlier version of it was put back as the current one, so nothing of it was given to the program. If you did that yourself, say so on the Account page (\"I put it back\"); if not, leave it held.",
-        "unverified" => "it is held: it is not signed by any of your keys, so nothing of it was given to the program. It is listed on the Account page, where you can use it anyway if you know where it came from.",
+        "rolled-back" when Backend.ProtonAccount.HeldDriveItems.IsEarlierVersion(reason) =>
+            "it is held: an earlier version of it was put back as the current one, so nothing of it was given to the program. If you did that yourself, say so on the Account page (\"I put it back\"); if not, leave it held.",
+        "rolled-back" when reason.Contains("signed details are gone", StringComparison.Ordinal) =>
+            "it is held because its signed details are missing or unreadable. DA Drive cannot tell which version this is. Leave it held.",
+        "rolled-back" => "it is held because its name on the Drive is older than one DA Drive has already seen. Leave it held.",
+        "unverified" => "it is held because its signature could not be verified. Nothing was given to the program. See the Account page for details.",
         _ => "it is held: it could not be decrypted, so nothing of it was given to the program.",
     };
 

@@ -1202,6 +1202,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
 
                 _heldItems = null;
+                _openFailures.Clear();
                 ForgetDriveCheck();
                 _restore?.Cancel.Cancel();
                 _restore = null;
@@ -3346,6 +3347,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _heldBack.Clear();
             _failing.Forget();
             _heldItems = null;
+            _openFailures.Clear();
             ForgetDriveCheck();
         }
 
@@ -3803,6 +3805,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     // What is held stays listed until the user signs in again (or signs out).
                     _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
+                    _openFailures.Clear();
                     _backend = null;
                     _backendReady = false;
                     _storage = null;

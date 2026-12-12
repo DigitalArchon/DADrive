@@ -469,6 +469,18 @@ public sealed class OnDemandUndecryptableBlockTests : OnDemandAttackTestsBase
 /// </summary>
 public sealed class OnDemandVersionAttackTests : OnDemandAttackTestsBase
 {
+    [Theory]
+    [InlineData("its signed details are gone, and its version is older than one seen before for it or cannot be told from one", "signed details")]
+    [InlineData("its name is older than one seen before for it", "name on the Drive")]
+    [InlineData("could not be verified", "signature")]
+    public void The_notice_does_not_offer_to_accept_an_item_that_is_not_a_restored_version(string reason, string explanation)
+    {
+        var why = DADriveService.HeldOpenWhy(reason);
+        Assert.Contains(explanation, why, StringComparison.Ordinal);
+        Assert.DoesNotContain("I put it back", why, StringComparison.Ordinal);
+        Assert.DoesNotContain("use it anyway", why, StringComparison.Ordinal);
+    }
+
     private const string LastYear = "the ledger as it was a year ago";
     private const string ThisYear = "the ledger as it is now, with this year's entries";
 
@@ -612,6 +624,9 @@ public sealed class OnDemandVersionAttackTests : OnDemandAttackTestsBase
         service.AcceptHeldDriveItem(file.Id);
         await Drive.WaitUntilAsync(() => StateOf(Path.Combine(store, "Ledger.txt")).DriveSize == lastYear.Length, "the placeholder at the earlier version's size");
         await AssertReadWholeAsync(place, "Ledger.txt", lastYear);
+
+        await service.SignOutAsync(Ct);
+        Assert.Null(service.GetState().OpenFailures);
     }
 
     [Fact]
