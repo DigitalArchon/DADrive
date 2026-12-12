@@ -21,6 +21,62 @@ public sealed class OnDemandFolderTests : IDisposable
 
     public void Dispose() => _drive.Dispose();
 
+    [Theory]
+    [InlineData("occupied")]
+    [InlineData("link")]
+    [InlineData("file")]
+    public async Task Removing_a_folder_keeps_the_store_if_downloads_cannot_be_put_back(string obstacle)
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        var store = Directory.CreateDirectory(_drive.Paths.OnDemandStoreOf(1)).FullName;
+        var shown = _drive.Folder.Combine("Shown");
+        var other = Directory.CreateDirectory(_drive.Folder.Combine("other")).FullName;
+        var local = Path.Combine(store, "file");
+        await File.WriteAllTextAsync(local, "local edit", Ct);
+        Assert.True(DADrive.Sync.Linux.FileSystem.LinuxRootInspector.TryIdentify(store, out var root));
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, new OnDemandFolderList(
+            [new SyncFolder(1, store, root.FolderId, "remote", "Sync", Paused: true, MountPath: shown)]));
+        if (obstacle == "file")
+        {
+            await File.WriteAllTextAsync(shown, "existing", Ct);
+        }
+        else if (obstacle == "link")
+        {
+            Directory.CreateSymbolicLink(shown, other);
+        }
+        else
+        {
+            Directory.CreateDirectory(shown);
+            await File.WriteAllTextAsync(Path.Combine(shown, "file"), "existing", Ct);
+        }
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        Directory.Move(store, store + "-aside");
+        Directory.CreateDirectory(store);
+        await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: false));
+        Directory.Delete(store);
+        Directory.Move(store + "-aside", store);
+        await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: true));
+        Assert.Single(service.GetState().Folders);
+        Assert.Equal("local edit", await File.ReadAllTextAsync(local, Ct));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(other));
+
+        // Make room and retry. The ordinary folder holding the files must stay private.
+        if (obstacle == "occupied")
+        {
+            File.Move(Path.Combine(shown, "file"), Path.Combine(other, "existing"));
+        }
+        else
+        {
+            File.Delete(shown);
+        }
+
+        await service.RemoveFolderAsync(1, Ct, keepFetched: true);
+        Assert.Equal("local edit", await File.ReadAllTextAsync(Path.Combine(shown, "file"), Ct));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(shown));
+        Assert.False(Directory.Exists(store));
+    }
+
     [Fact]
     public async Task Availability_is_marked_only_in_the_store_even_for_paths_through_links_or_with_extra_slashes()
     {

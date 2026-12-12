@@ -1108,6 +1108,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             await StopEnginesAsync().ConfigureAwait(false);
 
             var kept = forgetSetUp ? 0 : _folders.Folders.Count;
+            var storeKept = false;
             if (forgetSetUp)
             {
                 foreach (var folder in _folders.Folders)
@@ -1121,6 +1122,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                         }
                         catch (ServiceException ex)
                         {
+                            storeKept = true;
                             _logger.LogWarning("A folder with files on demand could not be let go of at sign-out: {Message}", ex.Message);
                         }
                     }
@@ -1233,6 +1235,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             finally
             {
                 await backend.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (storeKept)
+            {
+                lock (_lock)
+                {
+                    _signInError = (_signInError ?? "Signed out.") + $" Some downloaded files could not be moved back. Their stores were kept in {_paths.OnDemandDirectory}.";
+                }
             }
 
             // Nothing of the account is kept: the journal (names and history) and its key, any download for a restore,

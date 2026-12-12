@@ -147,11 +147,9 @@ internal static class MountTable
 /// <summary>The place a folder with files on demand is shown: prepared for a mount, and kept from being written into without one.</summary>
 internal static class MountPoint
 {
-    private const UnixFileMode Open = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                                      UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+    private const UnixFileMode Open = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    private const UnixFileMode Closed = UnixFileMode.UserRead | UnixFileMode.UserExecute |
-                                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+    private const UnixFileMode Closed = UnixFileMode.UserRead | UnixFileMode.UserExecute;
 
     /// <summary>
     /// Makes the place ready to be mounted on: an empty folder of the user's (made if missing), which fusermount3 needs to
@@ -160,7 +158,7 @@ internal static class MountPoint
     public static void Prepare(string path)
     {
         var info = new DirectoryInfo(path);
-        if (info.Exists && info.LinkTarget is not null)
+        if (info.LinkTarget is not null)
         {
             throw new MountException("The place for the folder is a link; choose a folder.");
         }
@@ -191,7 +189,7 @@ internal static class MountPoint
     {
         try
         {
-            if (MountTable.TypeAt(path) is null && Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+            if (MountTable.TypeAt(path) is null && Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is null && !Directory.EnumerateFileSystemEntries(path).Any())
             {
                 File.SetUnixFileMode(path, Closed);
             }

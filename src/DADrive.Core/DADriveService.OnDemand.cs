@@ -572,10 +572,22 @@ public sealed partial class DADriveService
             throw new ServiceException("The folder is still mounted, and is kept until it can be unmounted. Close what uses it and try again.");
         }
 
+        if (new DirectoryInfo(folder.LocalPath).LinkTarget is not null || !new LinuxRootInspector().IsInPlace(folder.Root))
+        {
+            throw new ServiceException("The store is missing or is no longer the folder that was set up. Nothing has been moved or deleted.");
+        }
+
         var kept = 0;
         if (keepFetched)
         {
-            kept = await Task.Run(() => KeepFetched(folder.LocalPath, shown)).ConfigureAwait(false);
+            try
+            {
+                kept = await Task.Run(() => KeepFetched(folder.LocalPath, shown)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is MountException or IOException or UnauthorizedAccessException)
+            {
+                throw new ServiceException("The downloaded files could not all be kept where the folder was shown. The store has been kept. Check that the destination is an empty, writable folder and try again.");
+            }
         }
 
         try
@@ -592,26 +604,12 @@ public sealed partial class DADriveService
 
     /// <summary>
     /// Moves what was downloaded (files whose content is here, and the folders that hold them) from the store to the place
-    /// the folder was shown, as ordinary files. A name already taken there is left in the store, and so deleted with it:
-    /// it is on the Drive. How many files were kept.
+    /// the folder was shown, as ordinary files. Refuse an occupied destination before moving any file. A file in the
+    /// store may have local changes that have not reached the Drive.
     /// </summary>
-    private int KeepFetched(string store, string shown)
+    private static int KeepFetched(string store, string shown)
     {
-        if (!Directory.Exists(store))
-        {
-            return 0;
-        }
-
-        try
-        {
-            Directory.CreateDirectory(shown);
-            File.SetUnixFileMode(shown, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
-
+        MountPoint.Prepare(shown);
         return Keep(store, shown);
 
         static int Keep(string from, string to)
@@ -628,14 +626,14 @@ public sealed partial class DADriveService
                 if (entry is DirectoryInfo directory)
                 {
                     var before = count;
-                    var made = !Directory.Exists(target);
-                    if (made)
+                    if (Directory.Exists(target) || new DirectoryInfo(target).LinkTarget is not null)
                     {
-                        Directory.CreateDirectory(target);
+                        throw new IOException("The destination is occupied.");
                     }
 
+                    Directory.CreateDirectory(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                     count += Keep(directory.FullName, target);
-                    if (made && count == before)
+                    if (count == before)
                     {
                         Directory.Delete(target);
                     }
@@ -643,7 +641,7 @@ public sealed partial class DADriveService
                     continue;
                 }
 
-                if (!Here(entry.FullName) || File.Exists(target) || Directory.Exists(target))
+                if (!Here(entry.FullName))
                 {
                     continue;
                 }
@@ -661,7 +659,12 @@ public sealed partial class DADriveService
         {
             using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
 
-            return OnDemandState.TryRead(fd.Value, out var state) && !state.IsPlaceholder;
+            if (!OnDemandState.TryRead(fd.Value, out var state))
+            {
+                throw new IOException("The state of a downloaded file could not be read.");
+            }
+
+            return !state.IsPlaceholder;
         }
 
         static void Unmark(string path)
