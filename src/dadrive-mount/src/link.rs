@@ -45,7 +45,9 @@ pub enum Ending {
 }
 
 pub struct Link {
-    out: Mutex<io::Stdout>,
+    /// Lines for the service, written by a thread of their own: nothing that answers the kernel ever waits on the
+    /// service reading them (a service that stops reading fills the pipe, and a write into a full pipe waits).
+    out: Mutex<Sender<String>>,
     next: AtomicU64,
     waiting: Mutex<HashMap<u64, Sender<Answer>>>,
 }
@@ -55,16 +57,26 @@ const MOST_LINE: usize = 64 * 1024;
 
 impl Link {
     pub fn new() -> Arc<Link> {
-        Arc::new(Link { out: Mutex::new(io::stdout()), next: AtomicU64::new(1), waiting: Mutex::new(HashMap::new()) })
+        let (sender, lines) = mpsc::channel::<String>();
+        std::thread::Builder::new()
+            .name("to-service".into())
+            .spawn(move || {
+                let mut out = io::stdout();
+                for line in lines {
+                    // A service that no longer reads is ending: the line closing ends the helper too.
+                    if out.write_all(line.as_bytes()).and_then(|()| out.flush()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("a thread can be started");
+        Arc::new(Link { out: Mutex::new(sender), next: AtomicU64::new(1), waiting: Mutex::new(HashMap::new()) })
     }
 
     fn send(&self, message: Value) {
         let mut line = message.to_string();
         line.push('\n');
-        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        // A service that no longer reads is ending: the line closing ends the helper too.
-        let _ = out.write_all(line.as_bytes());
-        let _ = out.flush();
+        let _ = self.out.lock().unwrap_or_else(|e| e.into_inner()).send(line);
     }
 
     pub fn mounted(&self) {
