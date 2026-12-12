@@ -263,6 +263,75 @@ public sealed class PhotosTests : IDisposable
         Assert.Equal(5, (await service.ListDriveAsync(album, Ct)).Count);
     }
 
+    /// <summary>
+    /// Review of 12 December: an import passed over what it could not read, what lay deeper than it looks and what
+    /// came after its limit, and ended as done with a count of only what it had found.
+    /// </summary>
+    [Fact]
+    public async Task An_import_that_could_not_read_a_folder_takes_the_photo_beside_it_and_says_what_it_left_out()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("camera");
+        await File.WriteAllBytesAsync(Path.Combine(source, "beach.jpg"), Jpeg("2025:07:14 09:30:00"), Ct);
+        var closed = Directory.CreateDirectory(Path.Combine(source, "closed")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(closed, "hidden.jpg"), Jpeg("2025:07:15 09:30:00"), Ct);
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+        try
+        {
+            var transfer = await ImportAsync(service, [source]);
+
+            var line = Line(service, transfer);
+            Assert.Equal(ActivityStatus.Failed, line.Status);
+            Assert.Equal("Importing into Photos: 1 uploaded, 0 there already", line.Name);
+            Assert.Contains("Not everything there was looked at: 1 folder could not be read.", line.Error, StringComparison.Ordinal);
+            Assert.Equal(["beach.jpg"], (await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct)).Select(p => p.Name));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    private sealed class ByEnding : Proton.Drive.Sdk.Sync.Client.MediaTypes.IFileContentTypeProvider
+    {
+        public string GetContentType(string filename) => filename.EndsWith(".jpg", StringComparison.Ordinal) ? "image/jpeg" : "application/octet-stream";
+    }
+
+    [Fact]
+    public void Looking_for_photos_counts_folders_too_deep_and_files_beyond_its_limit_and_stops_there()
+    {
+        var source = Folder("camera");
+        var deep = Directory.CreateDirectory(Path.Combine(source, "1", "2", "3")).FullName;
+        File.WriteAllBytes(Path.Combine(source, "a.jpg"), [1]);
+        File.WriteAllBytes(Path.Combine(source, "1", "b.jpg"), [1]);
+        File.WriteAllBytes(Path.Combine(source, "1", "2", "c.jpg"), [1]);
+        File.WriteAllBytes(Path.Combine(deep, "d.jpg"), [1]);
+        File.WriteAllText(Path.Combine(source, "notes.txt"), "not a photo");
+
+        // Everything, when nothing is in the way: a folder's own files, then its folders.
+        var all = DADriveService.FindPhotos([source], new ByEnding(), Ct);
+        Assert.Equal(["a.jpg", "b.jpg", "c.jpg", "d.jpg"], all.Files.Select(f => f.Name));
+        Assert.Null(all.LeftOut);
+
+        // Two levels down at most: the third folder is counted, not passed over.
+        var shallow = DADriveService.FindPhotos([source], new ByEnding(), Ct, deepest: 2);
+        Assert.Equal(["a.jpg", "b.jpg", "c.jpg"], shallow.Files.Select(f => f.Name));
+        Assert.Equal("1 folder more than 2 levels down was not looked into", shallow.LeftOut);
+
+        // Two files at most: said only because there is a third.
+        var few = DADriveService.FindPhotos([source], new ByEnding(), Ct, most: 2);
+        Assert.Equal(["a.jpg", "b.jpg"], few.Files.Select(f => f.Name));
+        Assert.Equal("only the first 2 photos and videos were taken", few.LeftOut);
+        var exactly = DADriveService.FindPhotos([source], new ByEnding(), Ct, most: 4);
+        Assert.Equal(4, exactly.Files.Count);
+        Assert.Null(exactly.LeftOut);
+
+        // Given up: at the next entry, not at the next folder.
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        Assert.Throws<OperationCanceledException>(() => DADriveService.FindPhotos([source], new ByEnding(), stopped.Token));
+    }
+
     [Fact]
     public void A_photos_capture_time_is_read_from_its_EXIF_with_its_offset_and_anything_else_says_none()
     {

@@ -795,6 +795,9 @@ offered there.
   formats built on TIFF, PNG), with its time zone where the camera wrote one; otherwise its file's
   time is taken, as Proton's apps do. The import is one transfer, which can be stopped; its line
   says how many went up and how many were there already. Other files in a folder are left out.
+  An import takes 100,000 photos and videos at most and looks 64 folders deep; links are not
+  followed. If it could not read a folder, or there was more than that, it takes what it found
+  and ends as not done, saying what it did not look at.
 - **★ Favourite** and **Not a favourite** mark the selected photos.
 - **Add to album…** puts the selected photos into an album you choose; in an album, **Remove
   from album** takes them out (they stay in your Photos). Under Albums: **New album**, **Rename

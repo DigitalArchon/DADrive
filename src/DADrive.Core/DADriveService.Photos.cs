@@ -98,22 +98,33 @@ public sealed partial class DADriveService
         {
             var line = await started.Task.ConfigureAwait(false);
 
-            // Looked for on the transfer's own thread: a folder may be on a share that answers slowly.
-            var files = FindPhotos(paths, types, ct);
+            // Looked for on the transfer's own thread: a folder may be on a share that answers slowly. The line says how
+            // far the looking is, so that a large folder does not look like nothing happening.
+            var found = FindPhotos(
+                paths,
+                types,
+                ct,
+                soFar: count => UpdateTransfer(line, t => t with { Name = $"Importing into Photos: looking for photos, {count:N0} found" }));
+            var files = found.Files;
             if (files.Count == 0)
             {
-                throw new ServiceException("There are no photos or videos there to import.");
+                throw new ServiceException(found.LeftOut is { } nothing
+                    ? $"No photos or videos were found to import, and not everything there was looked at: {nothing}."
+                    : "There are no photos or videos there to import.");
             }
 
-            var (uploaded, there, failed) = (0, 0, new List<string>());
+            // Of those that fail, the first one's name and how many: not a list as long as the import.
+            var (uploaded, there, failed, firstFailed) = (0, 0, 0, (string?)null);
+            var said = Environment.TickCount64;
             for (var i = 0; i < files.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var at = i;
                 var each = new Progress<double>(value => progress.Report((at + Math.Clamp(value, 0, 1)) / files.Count));
+                var path = Path.Combine(files[i].Folder, files[i].Name);
                 try
                 {
-                    var (what, _) = await photos.ImportAsync(files[i], albumId, each, ct).ConfigureAwait(false);
+                    var (what, _) = await photos.ImportAsync(path, albumId, each, ct).ConfigureAwait(false);
                     if (what == ProtonPhotos.Imported.Uploaded)
                     {
                         uploaded++;
@@ -126,15 +137,29 @@ public sealed partial class DADriveService
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     _logger.LogWarning("A photo was not imported: {ExceptionType}", ex.GetType().Name);
-                    failed.Add(Path.GetFileName(files[i]));
+                    failed++;
+                    firstFailed ??= files[i].Name;
                 }
 
-                UpdateTransfer(line, t => t with { Name = ImportSummary(uploaded, there, failed.Count, files.Count - i - 1) });
+                // The line is written a few times a second at most, and at the end: thousands of small photos that are
+                // there already go by faster than anyone reads, and each writing of it sends the app the state.
+                if (i == files.Count - 1 || Environment.TickCount64 - said >= ImportLineEveryMs)
+                {
+                    said = Environment.TickCount64;
+                    UpdateTransfer(line, t => t with { Name = ImportSummary(uploaded, there, failed, files.Count - i - 1) });
+                }
             }
 
-            if (failed.Count > 0)
+            if (failed > 0 || found.LeftOut is not null)
             {
-                throw new ServiceException($"{failed.Count:N0} of {files.Count:N0} could not be imported (the first: \"{failed[0]}\"). Import them again to try once more: what went up is not uploaded twice.");
+                var notImported = failed > 0
+                    ? $"{failed:N0} of {files.Count:N0} could not be imported (the first: \"{firstFailed}\"). "
+                    : string.Empty;
+                var notLookedAt = found.LeftOut is { } leftOut
+                    ? $"Not everything there was looked at: {leftOut}. What was found {(failed > 0 ? "and went up " : string.Empty)}is in Photos. "
+                    : string.Empty;
+
+                throw new ServiceException($"{notImported}{notLookedAt}Import again to try once more: what went up is not uploaded twice.");
             }
         });
         started.SetResult(id);
@@ -142,47 +167,166 @@ public sealed partial class DADriveService
         return id;
     }
 
+    /// <summary>How often the import's line is written at most, in milliseconds.</summary>
+    private const int ImportLineEveryMs = 250;
+
     private static string ImportSummary(int uploaded, int there, int failed, int left) =>
         $"Importing into Photos: {uploaded:N0} uploaded, {there:N0} there already" + (failed > 0 ? $", {failed:N0} not imported" : "") + (left > 0 ? $", {left:N0} to go" : "");
 
-    /// <summary>The photos and videos among the paths (by what the file is named: Proton Photos takes images and videos), folders looked into.</summary>
-    private static List<string> FindPhotos(IReadOnlyList<string> paths, Proton.Drive.Sdk.Sync.Client.MediaTypes.IFileContentTypeProvider types, CancellationToken cancellationToken)
+    /// <summary>
+    /// What an import found, and what it did not look at: folders that could not be read, folders deeper than it
+    /// goes, and whether there were more files than it takes. A file is kept as its folder and its name, the folder's
+    /// text shared by all the files in it.
+    /// </summary>
+    internal sealed class PhotosFound
     {
-        var found = new List<string>();
-        bool IsPhoto(string path) =>
-            types.GetContentType(Path.GetFileName(path)) is { } type && (type.StartsWith("image/", StringComparison.Ordinal) || type.StartsWith("video/", StringComparison.Ordinal));
+        public List<(string Folder, string Name)> Files { get; } = [];
+
+        public int Unreadable { get; set; }
+
+        public int TooDeep { get; set; }
+
+        public bool More { get; set; }
+
+        public int Most { get; init; }
+
+        public int Deepest { get; init; }
+
+        /// <summary>What was not looked at, in words for the user; null if everything was.</summary>
+        public string? LeftOut
+        {
+            get
+            {
+                var parts = new List<string>();
+                if (Unreadable > 0)
+                {
+                    parts.Add(Unreadable == 1 ? "1 folder could not be read" : $"{Unreadable:N0} folders could not be read");
+                }
+
+                if (TooDeep > 0)
+                {
+                    parts.Add($"{(TooDeep == 1 ? "1 folder" : $"{TooDeep:N0} folders")} more than {Deepest:N0} levels down {(TooDeep == 1 ? "was" : "were")} not looked into");
+                }
+
+                if (More)
+                {
+                    parts.Add($"only the first {Most:N0} photos and videos were taken");
+                }
+
+                return parts.Count == 0 ? null : string.Join("; ", parts);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The photos and videos among the paths (by what the file is named: Proton Photos takes images and videos), folders
+    /// looked into: a folder's own files in the order of their names, then its folders. What is not looked at is
+    /// counted, not passed over in silence (review of 12 December): a folder that cannot be read, a folder deeper than
+    /// <paramref name="deepest"/>, files beyond <paramref name="most"/>. Stops as soon as it has that many, and when the
+    /// caller gives up, at any entry.
+    /// </summary>
+    internal static PhotosFound FindPhotos(
+        IReadOnlyList<string> paths,
+        Proton.Drive.Sdk.Sync.Client.MediaTypes.IFileContentTypeProvider types,
+        CancellationToken cancellationToken,
+        int most = MostImported,
+        int deepest = ImportDeepest,
+        Action<int>? soFar = null)
+    {
+        var found = new PhotosFound { Most = most, Deepest = deepest };
+        var said = Environment.TickCount64;
+        bool IsPhoto(string name) =>
+            types.GetContentType(name) is { } type && (type.StartsWith("image/", StringComparison.Ordinal) || type.StartsWith("video/", StringComparison.Ordinal));
 
         void Look(string folder, int depth)
         {
-            if (depth > ImportDeepest || found.Count >= MostImported)
+            if (depth > deepest)
             {
+                found.TooDeep++;
+
                 return;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            var directory = new DirectoryInfo(folder);
-            foreach (var entry in directory.EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).OrderBy(e => e.Name, StringComparer.Ordinal))
+            // Names only are kept of a folder while it is read, and a folder of more files than are taken is not read
+            // to its end.
+            var names = new List<string>();
+            var folders = new List<string>();
+            try
             {
-                if (entry is DirectoryInfo inner)
+                foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint }))
                 {
-                    Look(inner.FullName, depth + 1);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (entry is DirectoryInfo)
+                    {
+                        folders.Add(entry.Name);
+                    }
+                    else if (IsPhoto(entry.Name) && IsRegularFile(entry.FullName))
+                    {
+                        if (found.Files.Count + names.Count >= most)
+                        {
+                            found.More = true;
+
+                            break;
+                        }
+
+                        names.Add(entry.Name);
+                    }
                 }
-                else if (IsRegularFile(entry.FullName) && IsPhoto(entry.FullName) && found.Count < MostImported)
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Not to be read (or not to its end): said at the end. What was read of it is taken.
+                found.Unreadable++;
+            }
+
+            names.Sort(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                found.Files.Add((folder, name));
+            }
+
+            if (soFar is not null && Environment.TickCount64 - said >= ImportLineEveryMs)
+            {
+                said = Environment.TickCount64;
+                soFar(found.Files.Count);
+            }
+
+            folders.Sort(StringComparer.Ordinal);
+            foreach (var inner in folders)
+            {
+                if (found.More)
                 {
-                    found.Add(entry.FullName);
+                    return;
                 }
+
+                // (With no room for more files, the folders are still looked into, up to the first photo in one: only then
+                // is it true that there were more.)
+                Look(Path.Combine(folder, inner), depth + 1);
             }
         }
 
         foreach (var path in paths)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (found.More)
+            {
+                break;
+            }
+
             if (Directory.Exists(path))
             {
                 Look(path, 0);
             }
-            else if (IsRegularFile(path) && IsPhoto(path))
+            else if (IsPhoto(Path.GetFileName(path)) && IsRegularFile(path))
             {
-                found.Add(path);
+                if (found.Files.Count >= most)
+                {
+                    found.More = true;
+
+                    break;
+                }
+
+                found.Files.Add((Path.GetDirectoryName(path) ?? "/", Path.GetFileName(path)));
             }
         }
 
