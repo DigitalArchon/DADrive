@@ -110,6 +110,49 @@ public sealed class DocsExportTests : HostileServerTestsBase
     }
 
     [Fact]
+    public async Task A_second_export_waits_without_fetching_a_second_commit_and_can_be_cancelled()
+    {
+        var document = await DocumentAsync();
+        await using var service = document.Service;
+        Publish(document, AsTheUser(document, FixtureUpdates("rich")));
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commits = 0;
+        Drive.Proton.HoldAnswer = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/commits/commit-2", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref commits);
+            reading.TrySetResult();
+
+            return release.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        };
+
+        var first = service.ExportDocumentAsync(document.Id, Target(), Ct);
+        try
+        {
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(15), Ct);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            var second = service.ExportDocumentAsync(document.Id, Target("other.md"), cancel.Token);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+            Assert.Equal(1, Volatile.Read(ref commits));
+        }
+        finally
+        {
+            release.TrySetResult();
+            Drive.Proton.HoldAnswer = null;
+        }
+
+        await first;
+        Assert.False(File.Exists(Target("other.md")));
+        await service.ExportDocumentAsync(document.Id, Target("next.md"), Ct);
+    }
+
+    [Fact]
     public async Task Nothing_is_written_over_and_a_sheet_or_a_file_is_not_a_doc()
     {
         var document = await DocumentAsync();

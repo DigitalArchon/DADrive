@@ -88,7 +88,7 @@ internal static partial class DocsNative
     /// here. Also when the tree itself is more than <see cref="MostTreeBytes"/>: what comes back has a limit as what
     /// goes in has, and is refused as it arrives.
     /// </exception>
-    public static async Task<byte[]> TreeAsync(ReadOnlyMemory<byte> framed, CancellationToken cancellationToken, TimeSpan? limit = null, string? program = null)
+    public static async Task<ReadOnlyMemory<byte>> TreeAsync(ReadOnlyMemory<byte> framed, CancellationToken cancellationToken, TimeSpan? limit = null, string? program = null)
     {
         var path = program ?? Path.Combine(AppContext.BaseDirectory, ReaderProgram);
         var start = new ProcessStartInfo(path)
@@ -161,7 +161,7 @@ internal static partial class DocsNative
     }
 
     /// <summary>For tests: <see cref="TreeAsync"/>, waited for.</summary>
-    public static byte[] Tree(ReadOnlySpan<byte> framed) => TreeAsync(framed.ToArray(), CancellationToken.None).GetAwaiter().GetResult();
+    public static byte[] Tree(ReadOnlySpan<byte> framed) => TreeAsync(framed.ToArray(), CancellationToken.None).GetAwaiter().GetResult().ToArray();
 
     private static async Task WriteAsync(Stream input, ReadOnlyMemory<byte> framed, CancellationToken cancellationToken)
     {
@@ -201,24 +201,42 @@ internal static partial class DocsNative
         }
     }
 
-    private static async Task<byte[]> ReadWithinAsync(Stream stream, int most, CancellationToken cancellationToken)
+    // Read straight into the storage JsonDocument will use. A short tree needs only the initial
+    // block. Grow only after another byte arrives, including at the exact limit, without ever
+    // exposing the unused tail of the buffer or making a second copy of the complete tree.
+    internal static async Task<ReadOnlyMemory<byte>> ReadWithinAsync(Stream stream, int most, CancellationToken cancellationToken)
     {
-        using var read = new MemoryStream();
-        var buffer = new byte[64 * 1024];
+        var bytes = new byte[Math.Min(16 * 1024, most)];
+        var length = 0;
+        byte[]? extra = null;
         while (true)
         {
-            var count = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (length == bytes.Length)
+            {
+                extra ??= new byte[1];
+                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) == 0)
+                {
+                    return bytes;
+                }
+
+                if (length == most)
+                {
+                    throw new DocsReadException(DocsReadFailure.TooLarge);
+                }
+
+                Array.Resize(ref bytes, Math.Min(most, length * 2));
+                bytes[length++] = extra[0];
+
+                continue;
+            }
+
+            var count = await stream.ReadAsync(bytes.AsMemory(length), cancellationToken).ConfigureAwait(false);
             if (count == 0)
             {
-                return read.ToArray();
+                return bytes.AsMemory(0, length);
             }
 
-            if (read.Length + count > most)
-            {
-                throw new DocsReadException(DocsReadFailure.TooLarge);
-            }
-
-            read.Write(buffer, 0, count);
+            length += count;
         }
     }
 

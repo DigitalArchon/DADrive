@@ -51,7 +51,24 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
 
     private const int LongestId = 256;
 
+    // Bound the combined working set of the commit, opened updates, reader process and tree
+    // even if several exports are requested together. The export deadline covers the queue.
+    private readonly SemaphoreSlim _reading = new(1, 1);
+
     public async Task<DocumentContent> ReadAsync(string id, CancellationToken cancellationToken)
+    {
+        await _reading.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await ReadOneAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reading.Release();
+        }
+    }
+
+    private async Task<DocumentContent> ReadOneAsync(string id, CancellationToken cancellationToken)
     {
         if (!NodeUid.TryParse($"{volumeId}~{id}", out var parsed) || parsed is not { } uid || id.Length > LongestId)
         {

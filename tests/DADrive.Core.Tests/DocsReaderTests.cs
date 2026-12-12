@@ -23,6 +23,27 @@ public sealed class DocsReaderTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(123)]
+    [InlineData(16 * 1024)]
+    [InlineData(16 * 1024 + 1)]
+    [InlineData(33000)]
+    public async Task The_reader_returns_only_the_tree_and_refuses_the_first_byte_beyond_the_limit(int length)
+    {
+        var bytes = new byte[length + 1];
+        new Random(73).NextBytes(bytes);
+        var ct = TestContext.Current.CancellationToken;
+        using var fits = new MemoryStream(bytes, 0, length);
+        var tree = await DocsNative.ReadWithinAsync(fits, length, ct);
+        Assert.True(tree.Span.SequenceEqual(bytes.AsSpan(0, length)));
+        using var shorter = new MemoryStream(bytes, 0, length);
+        Assert.True((await DocsNative.ReadWithinAsync(shorter, length + 400, ct)).Span.SequenceEqual(tree.Span));
+        using var tooLong = new MemoryStream(bytes);
+        var refused = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.ReadWithinAsync(tooLong, length, ct));
+        Assert.Equal(DocsReadFailure.TooLarge, refused.Failure);
+    }
+
+    [Theory]
     [InlineData("rich")]
     [InlineData("concurrent")]
     public void A_document_reads_as_Protons_own_export_writes_it(string name)
@@ -78,7 +99,7 @@ public sealed class DocsReaderTests
         refused = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(DocsNative.Frame([many, many, many]), TestContext.Current.CancellationToken));
         Assert.Equal(DocsReadFailure.TooLarge, refused.Failure);
 
-        Assert.Equal(Encoding.UTF8.GetString(Fixture("rich.md")), DocsMarkdown.Write(await DocsNative.TreeAsync(Fixture("rich.updates"), TestContext.Current.CancellationToken)));
+        Assert.Equal(Encoding.UTF8.GetString(Fixture("rich.md")), DocsMarkdown.Write(await DocsNative.TreeAsync(Fixture("rich.updates"), TestContext.Current.CancellationToken), out _));
     }
 
     /// <summary>
