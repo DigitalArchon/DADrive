@@ -584,6 +584,17 @@ The trial was folded into the building, each question answered by a test or on t
   service says "done" to the mount only of a fetch that returned; before, that refusal was
   answered as done, and the program was told to try again by the mount, which looks at the file
   itself before it lets anyone in.
+- **Nemo on Mint, through the AppImage** (12 December, Linux Mint 22.3, the 1.1.0-beta.1 candidate over rc.9
+  on the test account): the AppImage's copy of `dadrive-mount` could not be run (the build had made it
+  read-only data), so no folder with files on demand could be mounted from it; fixed in the build. Then,
+  showing a folder of a picture, a PDF, a text and a binary file in Nemo fetched the picture and the PDF:
+  the PDF by `xreader-thumbnailer`, which was on no list of thumbnailers, and the picture by Nemo itself,
+  whose thumbnail factory (Cinnamon's) makes a thumbnail in Nemo's own process when its thumbnailer
+  fails, as the refused `gdk-pixbuf-thumbnailer` had. The mount now takes any program with "thumb" in
+  its name for a thumbnailer, and refuses an open of a file by a process that started a thumbnailer
+  refused that file within the last five seconds; Nemo showing the folder then fetched nothing (with
+  the same fresh Nemo, the mount before fetched both), and `sha256sum` through the mount read all four
+  files as the originals. Nemo's marks were not looked at: the screen was locked.
 - **Measured on a large store** (12 December, on CachyOS with btrfs, 4 CPUs: `dadrive-mount` on
   its own over 500,000 placeholders, a stand-in for the service on its line that answers each
   open at once):

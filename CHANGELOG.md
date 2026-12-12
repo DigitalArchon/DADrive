@@ -28,7 +28,8 @@ then is listed under it.
   kept) and on the command line (`dadrive keep|free|auto`). Proton's sync engine runs in its own on-demand mode over a
   copy of DA Drive's, shown through FUSE by a small Rust program of DA Drive's (`dadrive-mount`, with fuser and the
   distribution's `fusermount3`). Thumbnailers, search indexers and file-type sniffing are refused files that are not
-  here; a program that opens many at once waits for you to allow or block it. Earlier versions never see such a
+  here, and so is a file manager making a thumbnail itself when its thumbnailer is refused (Nemo does); a program
+  that opens many at once waits for you to allow or block it. Earlier versions never see such a
   folder. Some ways of doing it follow kosidhar/proton-drive-linux (MIT): which programs are background readers, how
   file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail. The place such
   a folder is shown at counts as a sync folder where it matters: a copy of a folder as it was is not made there, the
