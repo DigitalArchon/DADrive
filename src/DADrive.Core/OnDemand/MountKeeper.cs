@@ -57,6 +57,9 @@ internal sealed class MountKeeper : IAsyncDisposable
 
     public MountStatus Status { get; private set; } = MountStatus.Starting;
 
+    /// <summary>A file could not be fetched for a program: the open, and why.</summary>
+    public event Action<MountOpen, string>? Failed;
+
     /// <summary>Why it is not mounted, in words for the user; null while it is, or while it is being mounted.</summary>
     public string? Problem { get; private set; }
 
@@ -104,6 +107,7 @@ internal sealed class MountKeeper : IAsyncDisposable
 
             var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse };
             mount.Opened += _opened;
+            mount.Failed += (open, why) => Failed?.Invoke(open, why);
             try
             {
                 await mount.StartAsync(cancellationToken).ConfigureAwait(false);

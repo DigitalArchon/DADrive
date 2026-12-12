@@ -337,8 +337,10 @@ on this computer, stays the default.
   ever freed by itself.
 - **What you do there goes to your Drive** as in any sync folder: new files and edits go up,
   renames and deletions are made on the Drive too (deletions to your Drive's trash, and many at
-  once are held for your answer, as always). Saving over a file that is on the Drive only
-  downloads it first.
+  once are held for your answer, as always). A file replaced whole (as a shell's `>` does) is
+  not downloaded first; one a program opens to change in place is. A file a program still has
+  open for writing goes up once it is closed (or after two minutes, for a program that keeps a
+  file open), never half written.
 - **Move to Trash** is not offered there: your file manager says the item cannot be moved to
   the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
   Drive page's Trash (or Proton's web app) puts it back.

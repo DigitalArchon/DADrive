@@ -97,6 +97,7 @@ internal sealed class DesktopNotices
         }
 
         SayHeldPrograms(state.HeldPrograms, notify);
+        SayOpenFailures(state.OpenFailures, notify);
 
         if (state.Invitations is { } invitations)
         {
@@ -106,6 +107,31 @@ internal sealed class DesktopNotices
 
                 return true;
             }));
+        }
+    }
+
+    /// <summary>The newest file that could not be opened that was said; older ones are not said again.</summary>
+    private DateTime _openFailureSaid = DateTime.MinValue;
+
+    /// <summary>
+    /// Says on the desktop why a file of a folder with files on demand could not be opened: the program that opened it
+    /// was given an error, and would not say why. The newest only, when several came at once.
+    /// </summary>
+    private void SayOpenFailures(IReadOnlyList<OpenFailureInfo>? failures, Func<string, string, Task>? notify)
+    {
+        OpenFailureInfo? newest;
+        lock (_gate)
+        {
+            newest = (failures ?? []).Where(f => f.AtUtc > _openFailureSaid).MaxBy(f => f.AtUtc);
+            if (newest is not null)
+            {
+                _openFailureSaid = newest.AtUtc;
+            }
+        }
+
+        if (newest is not null && notify is not null)
+        {
+            _ = notify($"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why);
         }
     }
 

@@ -942,7 +942,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _invitations,
                 [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)],
                 _invitationsLooked,
-                HeldProgramsInfo());
+                HeldProgramsInfo(),
+                OpenFailuresInfo());
         }
     }
 
@@ -1110,6 +1111,19 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 foreach (var folder in _folders.Folders)
                 {
+                    if (folder.OnDemand)
+                    {
+                        // Unmounted, and what was downloaded kept where it was shown, as when such a folder is removed.
+                        try
+                        {
+                            await LetGoOfOnDemandAsync(folder, keepFetched: true).ConfigureAwait(false);
+                        }
+                        catch (ServiceException ex)
+                        {
+                            _logger.LogWarning("A folder with files on demand could not be let go of at sign-out: {Message}", ex.Message);
+                        }
+                    }
+
                     DeleteEngineState(folder.Id);
                 }
             }

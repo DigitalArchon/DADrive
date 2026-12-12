@@ -56,6 +56,7 @@ internal static unsafe partial class Libc
     public const uint RENAME_EXCHANGE = 2;
 
     public const long UTIME_OMIT = (1L << 30) - 2;
+    public const long UTIME_NOW = (1L << 30) - 1;
 
     public const int MAX_HANDLE_SZ = 128;
 

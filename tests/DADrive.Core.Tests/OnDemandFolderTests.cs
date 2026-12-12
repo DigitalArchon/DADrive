@@ -56,6 +56,29 @@ public sealed class OnDemandFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task Signing_out_and_forgetting_the_folders_unmounts_and_keeps_what_was_fetched()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "read.txt"), "read once");
+        service.StartUpload(Path.Combine(sources, "read.txt"), remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Status == ActivityStatus.Done), "the upload");
+
+        var shown = _drive.Folder.Combine("Drive");
+        var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "read.txt")), "mounted");
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+
+        await service.SignOutAsync(forgetSetUp: true, Ct);
+        Assert.Null(MountTable.TypeAt(shown));
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+        Assert.False(Directory.Exists(Path.Combine(_drive.Paths.OnDemandDirectory, added.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        Assert.Empty(service.GetState().Folders);
+    }
+
+    [Fact]
     public async Task The_folder_is_kept_in_a_list_of_its_own_and_mounted_again_after_a_restart()
     {
         Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");

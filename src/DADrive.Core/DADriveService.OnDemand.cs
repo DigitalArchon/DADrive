@@ -131,6 +131,7 @@ public sealed partial class DADriveService
                     (open, refusal) => OnFileOpened(shown, open, refusal),
                     OnChanged,
                     MountHelperPath);
+                keeper.Failed += (open, why) => OnFetchFailed(shown, open, why);
                 _mounts[folder.Id] = keeper;
             }
         }
@@ -143,6 +144,25 @@ public sealed partial class DADriveService
         {
         }
     }
+
+    /// <summary>The last files that could not be opened, newest first, for the app to say on the desktop.</summary>
+    private readonly List<OpenFailureInfo> _openFailures = [];
+
+    private void OnFetchFailed(string shown, MountOpen open, string why)
+    {
+        lock (_lock)
+        {
+            _openFailures.Insert(0, new OpenFailureInfo(Path.Combine(shown, open.Path), why, DateTime.UtcNow));
+            if (_openFailures.Count > 5)
+            {
+                _openFailures.RemoveAt(_openFailures.Count - 1);
+            }
+        }
+
+        OnChanged();
+    }
+
+    private IReadOnlyList<OpenFailureInfo>? OpenFailuresInfo() => _openFailures.Count == 0 ? null : [.. _openFailures];
 
     private void OnFileOpened(string shown, MountOpen open, string? refusal)
     {

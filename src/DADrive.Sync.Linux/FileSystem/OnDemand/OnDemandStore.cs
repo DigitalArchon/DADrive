@@ -119,6 +119,64 @@ public sealed class OnDemandStore
         }
     }
 
+    // ---- Files being written through the mount ----------------------------------------------------------------------
+
+    /// <summary>How long a file open for writing is not uploaded: a program may keep a file open for good (a log).</summary>
+    public static readonly TimeSpan WritingHeldAtMost = TimeSpan.FromMinutes(2);
+
+    private readonly ConcurrentDictionary<ulong, DateTime> _writing = new();
+
+    /// <summary>
+    /// Told when a file is no longer open for writing: an upload refused meanwhile is to be tried again now (the engine
+    /// tries a refused one again only when asked).
+    /// </summary>
+    public event Action? WritingEnded;
+
+    /// <summary>The mount says a program opened a file for writing (or closed the last such), by its inode number.</summary>
+    public void NoteWriting(ulong inode, bool open)
+    {
+        if (open)
+        {
+            _writing.TryAdd(inode, DateTime.UtcNow);
+        }
+        else if (_writing.TryRemove(inode, out _))
+        {
+            WritingEnded?.Invoke();
+        }
+    }
+
+    /// <summary>The mount ended: what it said is open is not any more.</summary>
+    public void ForgetWriting() => _writing.Clear();
+
+    /// <summary>Whether a program has a file open for writing through the mount (and has not for long): it is not uploaded yet.</summary>
+    public bool IsBeingWritten(long id) =>
+        _writing.TryGetValue(InodeOf(id), out var since) && DateTime.UtcNow - since < WritingHeldAtMost;
+
+    /// <summary>
+    /// A program opens a file whose content is not here only to replace it (with O_TRUNC, or cuts it to nothing): it
+    /// becomes an empty file of the user's, written now, which the engine takes for the edit it is. Nothing is
+    /// downloaded. A file whose content is here, or is being fetched, is left as it is.
+    /// </summary>
+    public Task EmptyAsync(string relativePath, ulong inode, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(relativePath) || relativePath.StartsWith('/') || relativePath.Split('/').Any(part => !NameValidator.IsValid(part)))
+        {
+            throw new FileSystemClientException<long>("The path is not acceptable", FileSystemErrorCode.InvalidName, 0);
+        }
+
+        var path = Path.Combine(StorePath, relativePath);
+
+        return Task.Run(() => Hydration.Empty(this, path, inode), cancellationToken);
+    }
+
+    internal bool IsFetching(long id)
+    {
+        lock (_lock)
+        {
+            return _fetches.ContainsKey(id);
+        }
+    }
+
     // ---- What the watcher does not pass on --------------------------------------------------------------------------
 
     /// <summary>

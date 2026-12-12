@@ -98,9 +98,10 @@ Still to do, in order:
    manager does on the mount (Move to Trash, which programs open files unasked), and a live run on
    the test account.
 2. **Attack tests through the mount:** every download attack the suite has, by opening the file.
-3. **Writes:** a file still open for writing is not uploaded until it is closed (the engine waits
-   only four seconds after the last write); opening a file not here only to replace it does not
-   download it first.
+3. **Writes:** a file opened only to be replaced with `O_TRUNC` (as a shell's `>` does) is not
+   downloaded first, and a file open for writing through the mount goes up once it is closed (two
+   minutes at most): built. Still to come, as the other client does it: a file opened for writing
+   without `O_TRUNC` (.NET programs, `truncate`) waits for its first write before it is fetched.
 4. **Later:** encrypted folders with files on demand, folders shared with you, and video that
    plays while it downloads (told from the file's start; each block checked against the signed
    list as it arrives).

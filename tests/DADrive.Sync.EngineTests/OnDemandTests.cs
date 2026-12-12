@@ -186,6 +186,15 @@ public sealed class OnDemandTests
 
     internal static ulong IdOf(EngineHarness h, string relativePath) => h.InodeOf(relativePath);
 
+    /// <summary>The engine's file ID of a file of the store (on ext4, the inode number with its generation).</summary>
+    internal static long FileIdOf(EngineHarness h, string relativePath)
+    {
+        using var fd = LinuxFs.Open(Libc.AT_FDCWD, h.Local(relativePath), Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
+        Assert.True(LinuxFs.TryGetId(fd.Value, out var id, out _));
+
+        return id;
+    }
+
     internal static OnDemandState State(EngineHarness h, string relativePath)
     {
         using var fd = LinuxFs.Open(Libc.AT_FDCWD, h.Local(relativePath), Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");

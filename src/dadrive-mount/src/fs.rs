@@ -63,6 +63,8 @@ struct Node {
 
 struct Handle {
     fd: OwnedFd,
+    /// The store inode of a file open for writing through this handle.
+    writing: Option<u64>,
 }
 
 pub struct Store {
@@ -87,6 +89,8 @@ pub struct Store {
     /// Where announcements go, to the thread that has the child make them.
     announcements: Mutex<Option<std::sync::mpsc::Sender<Announcement>>>,
     next_fake: AtomicU64,
+    /// Files open for writing through the mount, by store inode: how many handles.
+    writers: Mutex<HashMap<u64, u32>>,
 }
 
 /// A change to announce: the folder's place below the top and its inode number, the name, what is done.
@@ -273,7 +277,28 @@ impl Store {
             expected: Mutex::new(HashMap::new()),
             announcements: Mutex::new(None),
             next_fake: AtomicU64::new(FAKE_INODES),
+            writers: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Counts a handle that writes a file; the service is told of the first and of the end of the last.
+    fn note_writer(&self, inode: u64, open: bool) {
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let count = writers.entry(inode).or_insert(0);
+        let tell = if open {
+            *count += 1;
+            *count == 1
+        } else {
+            *count = count.saturating_sub(1);
+            *count == 0
+        };
+        if *count == 0 {
+            writers.remove(&inode);
+        }
+        drop(writers);
+        if tell {
+            self.link.writing(inode, open);
+        }
     }
 
     pub fn set_announcer_pid(&self, pid: u32) {
@@ -353,9 +378,13 @@ impl Store {
         self.handles.lock().unwrap_or_else(|e| e.into_inner()).get(&fh.0).cloned().ok_or(Errno::EBADF)
     }
 
-    fn add_handle(&self, fd: OwnedFd) -> FileHandle {
+    fn add_handle(&self, fd: OwnedFd, flags: i32) -> FileHandle {
         let id = self.next_handle.fetch_add(1, Ordering::Relaxed);
-        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Handle { fd }));
+        let writing = (flags & libc::O_ACCMODE != libc::O_RDONLY).then(|| sys::stat_fd(fd.as_raw_fd()).map(|st| st.st_ino).ok()).flatten();
+        if let Some(inode) = writing {
+            self.note_writer(inode, true);
+        }
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Handle { fd, writing }));
         FileHandle(id)
     }
 
@@ -438,6 +467,15 @@ impl Store {
     where
         F: FnOnce(Result<OwnedFd, Errno>) + Send + 'static,
     {
+        // Opened only to be replaced: made an empty file of the user's, with nothing downloaded.
+        let replaced = flags & libc::O_TRUNC != 0 && flags & libc::O_ACCMODE != libc::O_RDONLY;
+        self.when_here_or_emptied(req, node, flags, replaced, then);
+    }
+
+    fn when_here_or_emptied<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, replaced: bool, then: F)
+    where
+        F: FnOnce(Result<OwnedFd, Errno>) + Send + 'static,
+    {
         match self.open_present(&node, flags) {
             Ok(Some(fd)) => return then(Ok(fd)),
             Ok(None) => {}
@@ -446,7 +484,7 @@ impl Store {
 
         // Only a program of the user's has a file fetched: a thumbnailer, an indexer or a file manager finding out a
         // file's type is refused at once, and nothing is downloaded.
-        if readers::classify_thread(req.pid(), flags) != Reader::Program {
+        if !replaced && readers::classify_thread(req.pid(), flags) != Reader::Program {
             return then(Err(Errno::EACCES));
         }
 
@@ -458,7 +496,7 @@ impl Store {
         let store = self.clone();
         let pid = req.pid();
         let spawned = std::thread::Builder::new().name("fetch".into()).spawn(move || {
-            let fetched = store.fetch(&node, pid);
+            let fetched = if replaced { store.empty(&node) } else { store.fetch(&node, pid) };
             if fetched.is_ok() {
                 // What the kernel holds of the file's attributes is dropped: should the Drive's file have turned out longer
                 // or shorter than it said, the first read is not cut to the size shown before.
@@ -534,6 +572,24 @@ impl Store {
                         return Err(Errno::ETIMEDOUT);
                     }
                 }
+            }
+        }
+    }
+
+    /// Asks the service to make a placeholder an empty file of the user's, and waits for it (within a limit: nothing is
+    /// downloaded, so it is quick).
+    fn empty(&self, node: &OwnedFd) -> Result<(), Errno> {
+        let Some(path) = self.relative_path(node.as_raw_fd()) else {
+            return Err(Errno::ENOENT);
+        };
+        let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
+        let (id, answers) = self.link.empty(st.st_ino, &path);
+        match answers.recv_timeout(Duration::from_secs(30)) {
+            Ok(Answer::Done) => Ok(()),
+            Ok(Answer::Failed(code)) => Err(Errno::from_i32(code)),
+            Ok(Answer::Progress) | Err(_) => {
+                self.link.give_up(id);
+                Err(Errno::EIO)
             }
         }
     }
@@ -614,6 +670,9 @@ impl Filesystem for Mount {
         let _ = config.set_max_readahead(1024 * 1024);
         // Lookups and listings in one folder at once: a program reading a folder does not wait on another's.
         let _ = config.add_capabilities(InitFlags::FUSE_PARALLEL_DIROPS);
+        // O_TRUNC comes with the open (else the kernel opens plainly and truncates after): a file not here that is opened
+        // only to be replaced is then emptied, not fetched first. The open into the store truncates it.
+        let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
         Ok(())
     }
 
@@ -729,7 +788,9 @@ impl Filesystem for Mount {
         };
         if changes_content && kind_of(st.st_mode) == FileType::RegularFile && placeholder_size(node.as_raw_fd()).is_some() {
             let flags = if size.is_some() { libc::O_WRONLY } else { libc::O_RDONLY };
-            store.when_here(req, node, flags, move |opened| match opened.and_then(|fd| finish(Some(&fd))) {
+            // Cut to nothing: emptied, not fetched (truncate(1), a program that saves in place).
+            let emptied = size == Some(0);
+            store.when_here_or_emptied(req, node, flags, emptied, move |opened| match opened.and_then(|fd| finish(Some(&fd))) {
                 Ok(attr) => reply.attr(&TTL, &attr),
                 Err(e) => reply.error(e),
             });
@@ -872,7 +933,7 @@ impl Filesystem for Mount {
         };
         let registered = store.clone();
         store.when_here(req, node, flags.0, move |opened| match opened {
-            Ok(fd) => reply.opened(registered.add_handle(fd), FopenFlags::empty()),
+            Ok(fd) => reply.opened(registered.add_handle(fd, flags.0), FopenFlags::empty()),
             Err(e) => reply.error(e),
         });
     }
@@ -902,7 +963,12 @@ impl Filesystem for Mount {
     }
 
     fn release(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, _flags: OpenFlags, _lock_owner: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
-        self.0.handles.lock().unwrap_or_else(|e| e.into_inner()).remove(&fh.0);
+        let handle = self.0.handles.lock().unwrap_or_else(|e| e.into_inner()).remove(&fh.0);
+        // Closed (the kernel releases a file only once the program's close has returned): the service is told once
+        // nothing writes it any more, and it goes up.
+        if let Some(inode) = handle.and_then(|h| h.writing) {
+            self.0.note_writer(inode, false);
+        }
         reply.ok();
     }
 
@@ -1067,7 +1133,7 @@ impl Filesystem for Mount {
                 return Err(Errno::EAGAIN);
             }
             sys::flock(fd.as_raw_fd(), libc::LOCK_SH).map_err(errno)?;
-            Ok((attr, store.add_handle(fd)))
+            Ok((attr, store.add_handle(fd, flags)))
         })();
         match result {
             Ok((attr, fh)) => reply.created(&TTL, &attr, Generation(0), fh, FopenFlags::empty()),

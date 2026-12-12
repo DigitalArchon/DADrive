@@ -239,7 +239,27 @@ public sealed record SettingsInfo(
     bool CheckEditorRoles = false,
     bool InvitationNotices = true,
     IReadOnlyList<string>? AllowedPrograms = null,
-    IReadOnlyList<string>? BlockedPrograms = null);
+    IReadOnlyList<string>? BlockedPrograms = null)
+{
+    /// <summary>Equal when every setting is, the lists by what they hold (a state read again holds new lists).</summary>
+    public bool Equals(SettingsInfo? other) =>
+        other is not null
+        && JournalEnabled == other.JournalEnabled
+        && JournalRetentionDays == other.JournalRetentionDays
+        && MassRemovalThreshold == other.MassRemovalThreshold
+        && MassRemovalWindowMinutes == other.MassRemovalWindowMinutes
+        && DetailedLog == other.DetailedLog
+        && DetailedLogPath == other.DetailedLogPath
+        && DamageCheckDays == other.DamageCheckDays
+        && FasterDamageCheck == other.FasterDamageCheck
+        && CheckEditorRoles == other.CheckEditorRoles
+        && InvitationNotices == other.InvitationNotices
+        && (AllowedPrograms ?? []).SequenceEqual(other.AllowedPrograms ?? [])
+        && (BlockedPrograms ?? []).SequenceEqual(other.BlockedPrograms ?? []);
+
+    public override int GetHashCode() =>
+        HashCode.Combine(JournalEnabled, JournalRetentionDays, MassRemovalThreshold, MassRemovalWindowMinutes, DetailedLog, DamageCheckDays, (AllowedPrograms ?? []).Count, (BlockedPrograms ?? []).Count);
+}
 
 /// <summary>
 /// A program held by the brake of folders with files on demand: it had many files downloaded within a minute, and its
@@ -248,6 +268,9 @@ public sealed record SettingsInfo(
 /// <param name="Program">Its name, as the system keeps it (15 characters at most).</param>
 /// <param name="Folder">Where the user sees the folder it opened files of.</param>
 public sealed record HeldProgramInfo(string Program, string Folder, int Opened, DateTime SinceUtc);
+
+/// <summary>A file of a folder with files on demand that could not be opened: where it is shown, why, and when.</summary>
+public sealed record OpenFailureInfo(string Path, string Why, DateTime AtUtc);
 
 /// <summary>The user's answer for a program held: allowed (its opens go on, and it is never held again) or blocked.</summary>
 public sealed record ProgramAnswerRequest(string Program, bool Allow);
@@ -300,7 +323,8 @@ public sealed record ServiceState(
     IReadOnlyList<InvitationNoticeInfo>? Invitations = null,
     IReadOnlyList<string>? EditorsToConfirm = null,
     int InvitationsLooked = 0,
-    IReadOnlyList<HeldProgramInfo>? HeldPrograms = null)
+    IReadOnlyList<HeldProgramInfo>? HeldPrograms = null,
+    IReadOnlyList<OpenFailureInfo>? OpenFailures = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a

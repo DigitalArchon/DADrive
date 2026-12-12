@@ -100,9 +100,52 @@ public sealed class OnDemandMountTests
 
         // Given up: the download is let go of, and the file is as it was.
         released.SetResult();
-        await h.WaitUntilAsync(() => h.LogLines("was cancelled") > 0 || h.LogLines("cancelled") > 0, "the fetch given up", 30);
+        var id = OnDemandTests.FileIdOf(h, "a.txt");
+        await h.WaitUntilAsync(() => !h.OnDemand!.IsFetching(id), "the fetch given up", 30);
         Assert.True(OnDemandTests.IsPlaceholder(h, "a.txt"));
         await mount.StopAsync();
+    }
+
+    [Fact]
+    public async Task A_file_replaced_on_the_mount_is_not_downloaded_first_and_goes_up_once_it_is_closed()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "the Drive's version", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => OnDemandTests.IsPlaceholder(h, "a.txt"), "the placeholder");
+        var downloads = 0;
+        h.Drive.DownloadGate = _ =>
+        {
+            Interlocked.Increment(ref downloads);
+
+            return Task.CompletedTask;
+        };
+
+        using var place = new TestFolder();
+        var shown = place.Combine("Drive");
+        await using var mount = new OnDemandMount(h.OnDemand!, shown, new Microsoft.Extensions.Logging.Abstractions.NullLogger<OnDemandMount>());
+        await mount.StartAsync(TestContext.Current.CancellationToken);
+
+        // Opened to be replaced, as a shell's ">" does (O_TRUNC), written, and kept open past the engine's wait before
+        // uploading: nothing goes up while it is open.
+        var start = new ProcessStartInfo("sh", ["-c", "exec 3>\"$1\"; printf 'written on the mount, ' >&3; read _; printf 'in two goes' >&3", "sh", Path.Combine(shown, "a.txt")])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardError = true,
+        };
+        using (var writer = Process.Start(start)!)
+        {
+            await h.WaitUntilAsync(() => File.ReadAllText(h.Local("a.txt")) == "written on the mount, ", "the first part written");
+            await h.SettleAsync();
+            Assert.Equal("the Drive's version", h.Drive.Snapshot()["a.txt"]);
+            await writer.StandardInput.WriteLineAsync();
+            await writer.StandardInput.FlushAsync(TestContext.Current.CancellationToken);
+            await writer.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal(0, writer.ExitCode);
+        }
+
+        await h.WaitUntilAsync(() => h.Drive.Snapshot().GetValueOrDefault("a.txt") == "written on the mount, in two goes", "the whole file on the Drive, once closed");
+        Assert.True(downloads == 0, "downloaded first:\n" + h.LogTail(200));
+        Assert.Equal(2, h.Drive.RevisionCountOf("a.txt"));
     }
 
     private static string WriteTemp(TestFolder place, byte[] content)

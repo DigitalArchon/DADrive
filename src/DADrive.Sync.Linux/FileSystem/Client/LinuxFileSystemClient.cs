@@ -222,6 +222,13 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
                 // A file whose content is not here is never read for an upload: the engine fetches it first.
                 stat = OnDemand.OnDemandView.Of(file, stat);
                 ThrowIfNotHere(stat, info.Id);
+
+                // Nor one a program still writes into through the mount: it goes up once closed (or after a while, as a
+                // program may keep a file open for good). Its close is a change the watcher reports.
+                if (_onDemand.IsBeingWritten(stat.Id))
+                {
+                    throw DADrive.Sync.Safety.Refusal.Of("It is still being written: it goes up once the program that writes it has closed it.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                }
             }
 
             ThrowIfMetadataMismatch(stat, info);

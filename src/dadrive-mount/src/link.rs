@@ -80,6 +80,20 @@ impl Link {
         (id, receiver)
     }
 
+    /// Asks for a file whose content is not here to be made an empty file of the user's (a program replaces it).
+    pub fn empty(&self, inode: u64, path: &str) -> (u64, Receiver<Answer>) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = mpsc::channel();
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, sender);
+        self.send(json!({ "empty": id, "inode": inode, "path": path }));
+        (id, receiver)
+    }
+
+    /// A program opened a file for writing (the first), or closed the last such: it is not uploaded meanwhile.
+    pub fn writing(&self, inode: u64, open: bool) {
+        self.send(json!({ "writing": inode, "open": open }));
+    }
+
     /// The program no longer waits: the service may stop, unless another waits for the same file.
     pub fn give_up(&self, id: u64) {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);

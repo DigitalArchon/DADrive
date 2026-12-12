@@ -80,6 +80,20 @@ public sealed class OnDemandMount : IAsyncDisposable
     /// <summary>Told of each file fetched for a program, and of each refused: the open, and the refusal (null when fetched).</summary>
     public event Action<MountOpen, string?>? Opened;
 
+    /// <summary>Told of each file that could not be fetched for a program (not of one it gave up): the open, and why, in words for the user.</summary>
+    public event Action<MountOpen, string>? Failed;
+
+    /// <summary>Why a fetch failed, in words for the user.</summary>
+    internal static string WhyFailed(FileSystemErrorCode code) => code switch
+    {
+        FileSystemErrorCode.Offline => "its folder is paused, or not syncing just now.",
+        FileSystemErrorCode.FreeSpaceExceeded => "there is not enough room for it on this computer's disk (a download always leaves 512 MB free).",
+        FileSystemErrorCode.TimedOut => "nothing of it arrived for a minute: is the connection to Proton down?",
+        FileSystemErrorCode.IntegrityFailure => "it did not pass DA Drive's checks, and nothing of it was given to the program.",
+        FileSystemErrorCode.PathNotFound or FileSystemErrorCode.ObjectNotFound => "it is no longer on your Drive.",
+        _ => "it could not be downloaded.",
+    };
+
     /// <summary>Completes when the helper has ended, for whatever reason: its exit code, or null if it was let go of.</summary>
     public Task Ended => _ended.Task;
 
@@ -208,6 +222,8 @@ public sealed class OnDemandMount : IAsyncDisposable
             }
         }
 
+        _store.ForgetWriting();
+
         // Whatever the helper did or did not do on its way out: nothing of the mount is left to hang anyone.
         await MountTable.ClearLeftOverAsync(_mountPath, _logger, CancellationToken.None).ConfigureAwait(false);
         MountPoint.Protect(_mountPath);
@@ -251,6 +267,7 @@ public sealed class OnDemandMount : IAsyncDisposable
         if (Volatile.Read(ref _stopping) == 0)
         {
             EndedByItself = true;
+            _store.ForgetWriting();
             Ejected = SafeExitCode(process) == EjectedExitCode;
             if (Ejected)
             {
@@ -337,6 +354,17 @@ public sealed class OnDemandMount : IAsyncDisposable
                 Cancel(fetch);
             }
         }
+        else if (message["writing"]?.GetValueKind() == JsonValueKind.Number)
+        {
+            _store.NoteWriting(message["writing"]!.GetValue<ulong>(), message["open"]?.GetValueKind() == JsonValueKind.True);
+        }
+        else if (message["empty"]?.GetValueKind() == JsonValueKind.Number)
+        {
+            var id = message["empty"]!.GetValue<long>();
+            var path = message["path"]?.GetValue<string>();
+            var inode = message["inode"]?.GetValueKind() == JsonValueKind.Number ? message["inode"]!.GetValue<ulong>() : 0;
+            _ = EmptyAsync(id, path, inode);
+        }
         else if (message["fetch"]?.GetValueKind() == JsonValueKind.Number)
         {
             var id = message["fetch"]!.GetValue<long>();
@@ -399,11 +427,13 @@ public sealed class OnDemandMount : IAsyncDisposable
         {
             answer = Errno.Of(ex.ErrorCode);
             _logger.LogWarning("A file opened on a mount could not be fetched: {ErrorCode}", ex.ErrorCode);
+            Failed?.Invoke(open, WhyFailed(ex.ErrorCode));
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             answer = Errno.IO;
             _logger.LogWarning("A file opened on a mount could not be fetched: {ExceptionType}", ex.GetType().Name);
+            Failed?.Invoke(open, WhyFailed(FileSystemErrorCode.Unknown));
         }
         finally
         {
@@ -411,6 +441,32 @@ public sealed class OnDemandMount : IAsyncDisposable
             cancel.Dispose();
             await AnswerAsync(id, answer).ConfigureAwait(false);
         }
+    }
+
+    private async Task EmptyAsync(long id, string? path, ulong inode)
+    {
+        var answer = 0;
+        try
+        {
+            if (path is null || inode == 0)
+            {
+                answer = Errno.Invalid;
+            }
+            else
+            {
+                await _store.EmptyAsync(path, inode, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            }
+        }
+        catch (FileSystemClientException ex)
+        {
+            answer = Errno.Of(ex.ErrorCode);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            answer = Errno.IO;
+        }
+
+        await AnswerAsync(id, answer).ConfigureAwait(false);
     }
 
     private sealed class Progress(Action report) : IProgress<long>

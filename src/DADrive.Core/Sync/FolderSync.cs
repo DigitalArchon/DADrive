@@ -638,6 +638,11 @@ public sealed class FolderSync : IAsyncDisposable
 
         Volatile.Write(ref _agent, agent);
         _ = furtherNames.Scanned.ContinueWith(_ => OnScanned(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        if (OnDemand is not null)
+        {
+            // A file written through the mount was not uploaded while it was open: it is, once it is closed.
+            OnDemand.WritingEnded += OnWritingEnded;
+        }
 
         return true;
     }
@@ -649,6 +654,11 @@ public sealed class FolderSync : IAsyncDisposable
     /// <returns>Whether it stopped in time.</returns>
     public async Task<bool> StopAsync(TimeSpan limit)
     {
+        if (OnDemand is not null)
+        {
+            OnDemand.WritingEnded -= OnWritingEnded;
+        }
+
         // No query of the engine's records begins from now on, and those under way are waited for before its databases
         // are closed (see TryBeginQuery).
         SyncAgent? agent;
@@ -774,6 +784,12 @@ public sealed class FolderSync : IAsyncDisposable
     /// before: asked for by the user, or after the user answered what something was held for. (The engine tries a
     /// failed operation again less and less often, up to half an hour apart; an answer must not wait that long.)
     /// </summary>
+    private void OnWritingEnded()
+    {
+        _agent?.ForgetRetryDelays();
+        _agent?.Synchronize();
+    }
+
     public void SyncNow()
     {
         // The room left on the Drive is asked of Proton afresh too: the user may just have made some.

@@ -94,6 +94,38 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
 
     private SafeFd OpenFile() => Open(store.StorePath, path, expectedInode: null, expectedId: id, out _);
 
+    /// <summary>See <see cref="OnDemandStore.EmptyAsync"/>. The watcher reports it: it is an edit.</summary>
+    internal static void Empty(OnDemandStore store, string path, ulong inode)
+    {
+        using var file = Open(store.StorePath, path, expectedInode: inode, expectedId: null, out var id);
+        if (store.IsFetching(id))
+        {
+            throw new FileSystemClientException<long>("The file is being fetched", FileSystemErrorCode.SharingViolation, id);
+        }
+
+        if (!OnDemandState.TryRead(file.Value, out var state))
+        {
+            throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
+        }
+
+        if (!state.IsPlaceholder)
+        {
+            return;
+        }
+
+        // Here, and no longer in sync: in one step, before the time changes, so that nothing sees an empty file that
+        // still says it is the Drive's.
+        (state.Here() with { Free = false, InSyncSize = null, InSyncTicks = 0 }).Write(file, id);
+        OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+        unsafe
+        {
+            var times = stackalloc Libc.Timespec[2];
+            times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+            times[1] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_NOW };
+            OnDemandStore.Check(Libc.FUtimeNs(file.Value, times), "futimens", id);
+        }
+    }
+
     /// <summary>
     /// The engine's file ID of a file of the store, by its path and what the caller knows it by: its inode number (the
     /// mount), or its file ID (the engine). Followed from the store down, never through a link.
