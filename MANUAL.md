@@ -353,7 +353,12 @@ on this computer, stays the default.
   search program DA Drive does not know, most likely) waits for your answer: DA Drive asks
   whether to allow it (it is not asked about again) or block it (its opens of files not here are
   refused from then on). Until you answer, the program waits; after ten minutes its opens are
-  refused. Settings keeps both lists.
+  refused, and the question stays for you to answer when you are back: until then the program
+  is given no more files that are on the Drive only. Settings keeps both lists.
+- **Without a connection, or while the folder is paused**, it is shown all the same, also when
+  DA Drive was started that way: everything in it is listed, and what was downloaded (or kept
+  on this computer) opens. A file that is on the Drive only does not open then: the program is
+  refused at once, and DA Drive says why. What you save there goes up when syncing goes on.
 - **While DA Drive is not running**, the folder is empty and nothing can be saved in it, so
   nothing is ever saved beside your Drive by mistake. Quitting DA Drive unmounts it. If you eject
   it in your file manager, it stays unmounted until you choose **Mount again** on its card; if

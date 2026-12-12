@@ -11,9 +11,9 @@ then is listed under it.
 ## [1.1.0-beta.1] - 2026-12-12
 
 The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads
-from a public link someone gave you, besides a copy of a folder as it was. Everything three reviews of the work since
-beta.3 found is fixed (the third, of 12 December, looked for lost files, account boundaries, untrusted content and
-interrupted work; what it changed in the new features is said with each below). Proton is told
+from a public link someone gave you, besides a copy of a folder as it was. Everything four reviews of the work since
+beta.3 found is fixed (the third and fourth, of 12 December, looked for lost files, account boundaries, untrusted
+content and interrupted work; what they changed in the new features is said with each below). Proton is told
 `external-drive-dadrive@1.1.0-beta+1`.
 
 ### Added
@@ -38,7 +38,8 @@ interrupted work; what it changed in the new features is said with each below). 
   copy of DA Drive's, shown through FUSE by a small Rust program of DA Drive's (`dadrive-mount`, with fuser and the
   distribution's `fusermount3`). Thumbnailers, search indexers and file-type sniffing are refused files that are not
   here, and so is a file manager making a thumbnail itself when its thumbnailer is refused (Nemo does); a program
-  that opens many at once waits for you to allow or block it. Earlier versions never see such a
+  that opens many at once waits for you to allow or block it, and the question stays until you answer it (the
+  program is given no more such files meanwhile). Earlier versions never see such a
   folder. Some ways of doing it follow kosidhar/proton-drive-linux (MIT): which programs are background readers, how
   file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail. The place such
   a folder is shown at counts as a sync folder where it matters: a copy of a folder as it was is not made there, the
@@ -50,14 +51,22 @@ interrupted work; what it changed in the new features is said with each below). 
     Nothing is moved onto a file that is there. A removal that is cut short (the disk fails, the computer goes off)
     leaves a folder that is never synced again, so that a store taken apart halfway is not read as files you
     deleted; DA Drive finishes it at its next start, or when you choose **Stop syncing** again. Nothing mounted
-    inside DA Drive's own copy is touched.
+    inside DA Drive's own copy is touched. Kept on another disk, a file is copied there under a name of its own, and
+    DA Drive lets go of its own copy only once the file, its name and its folders are written to that disk; a file
+    of yours that happens to have such a name is never taken for a leftover of an earlier go. A disk that has no way
+    to write a folder's names, or a folder above that you may not list, does not stop the files being kept.
   - *Freeing a file's space never empties an edit.* The file is looked at again once no program can have it open, a
     file opened to be replaced is emptied only once its lock is held (an open that fails leaves it as it was), and
     **Keep** or **Free up space** chosen while a file is arriving stays chosen.
   - *Whose the folders are.* Their list names its account itself, and they are synced with that account only; a list
     that names another account than the sync folders', or none, is set aside and nothing in it is synced. Signing out
     unmounts them (what was downloaded stays for the same account to sign in again), and another account taking the
-    computer over removes them, keeping what was downloaded.
+    computer over removes them, keeping what was downloaded. A request to mount one that arrives after you signed
+    out mounts nothing.
+  - *Shown whenever you are signed in.* Such a folder is shown from when its account is signed in until it is signed
+    out, whether or not it syncs just then: with DA Drive started without a connection, or the folder paused, it
+    still lists everything in it and opens what was downloaded, and a file that is on the Drive only is refused at
+    once, with the reason, until it syncs again.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and

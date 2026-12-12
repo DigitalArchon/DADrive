@@ -684,6 +684,28 @@ The trial was folded into the building, each question answered by a test or on t
   - *Proton Docs are put together in a process of their own:* yrs follows nested values with no
     limit, and 200,000 lists in each other (400 KB) ended the process that read them. The reader
     is `dadrive-docs-reader`, with 1.5 GB of memory and two minutes of processor time at most.
+- **Found by the second review of 12 December (at `eb4b5c6`), and what each became:**
+  - *A file kept on another disk has a name of its own while it is copied,* made anew for each
+    copy, and is removed only by the copy that made it and only while it is still that file: the
+    one fixed name was deleted wherever it was found, and a file of the user's with that name,
+    kept in an earlier go, went at the next. The file, its name and the folders above are written
+    to the disk before the store's copy goes. A disk with no way to write a folder's names, and
+    a folder above that cannot be read, end that step and not the removal.
+  - *A mount belongs to a session.* A keeper is made only under the lock sign-out holds, for the
+    session that asked, the account the folders are for and a folder not being removed: a
+    "Mount again" that arrived after signing out mounted the store again. And it is made when the
+    session is taken into use, not when the folder's engine starts: that needs Proton's answer, so
+    a computer started without a connection (or a folder paused before the start) showed an empty
+    folder, where the table above promises the whole tree. A store without an engine refuses a
+    file that is on the Drive only at once.
+  - *A folder forgotten at sign-out while its engine is still stopping* is taken apart when the
+    engine has stopped, not under it. If another account is signed in by then, or a folder is
+    set up where it was shown, its store stays in DA Drive's own folder and the user is told.
+  - *The brake's memory is bounded* (1,024 programs, names not seen for a minute dropped). A
+    question whose opens were all given up goes with them; one that went unanswered stays until
+    the user answers, so that a program that runs while nobody is there can still be allowed or
+    blocked, and gets nothing more meanwhile.
+  - *A removal's look through the store is cancelled when its wait ends,* and not started twice.
 
 ### Phases after the trial (for A)
 
