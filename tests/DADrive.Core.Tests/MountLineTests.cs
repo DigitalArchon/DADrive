@@ -47,6 +47,43 @@ public sealed class MountLineTests
             reader.Lines());
     }
 
+    /// <summary>
+    /// What is still to be said to the mount, how long the oldest of it has waited, and how long the write under way has
+    /// taken, as the service's mountsInfo reports them (the performance review of 12 December asked for them to be kept
+    /// track of): none of it once all is written.
+    /// </summary>
+    [Fact]
+    public async Task What_is_still_to_be_said_and_how_long_it_has_waited_is_reported()
+    {
+        var reader = new Reader(held: true);
+        var line = new MountLine(reader, () => { });
+        var idle = line.Report();
+        Assert.Equal((0, 0, null, null, 0), (idle.Queued, idle.QueuedChangeBytes, idle.Oldest, idle.Writing, idle.Refreshes));
+
+        line.Changed(1, "first", 2, false);
+        await reader.Began.WaitAsync(Ct);
+        line.Changed(1, "waiting", 3, false);
+        line.Answer(9, 0);
+        line.Progress(7);
+        var waiting = line.Report();
+        Assert.Equal(3, waiting.Queued);
+        Assert.Equal("waiting".Length + 96, waiting.QueuedChangeBytes);
+        Assert.NotNull(waiting.Oldest);
+        Assert.NotNull(waiting.Writing);
+
+        // The time goes on while the helper takes nothing.
+        var since = waiting.Writing!.Value;
+        while (!(line.Report().Writing > since))
+        {
+            await Task.Delay(1, Ct);
+        }
+
+        reader.Release();
+        await line.Written.WaitAsync(Ct);
+        var done = line.Report();
+        Assert.Equal((0, 0, null, null), (done.Queued, done.QueuedChangeBytes, done.Oldest, done.Writing));
+    }
+
     [Fact]
     public async Task The_same_change_again_is_held_once_and_a_name_gone_then_there_again_keeps_its_order()
     {

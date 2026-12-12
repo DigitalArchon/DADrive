@@ -113,6 +113,21 @@ public sealed partial class DADriveService
         return held.Count == 0 ? null : [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldProgramInfo(h.Program, h.Folder, h.Opened, h.SinceUtc))];
     }
 
+    /// <summary>
+    /// How the mount of each folder with files on demand is doing (<see cref="Methods.MountsInfo"/>): for finding out how
+    /// they hold up under load, not for everyday use.
+    /// </summary>
+    public IReadOnlyList<MountReport> MountsReport()
+    {
+        KeyValuePair<int, MountKeeper>[] keepers;
+        lock (_lock)
+        {
+            keepers = [.. _mounts];
+        }
+
+        return [.. keepers.OrderBy(k => k.Key).Select(k => k.Value.Report(k.Key))];
+    }
+
     /// <summary>Mounts a folder with files on demand, once its engine runs; kept up from then on (see <see cref="MountKeeper"/>).</summary>
     private async Task EnsureMountedAsync(SyncFolder folder)
     {

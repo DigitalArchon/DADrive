@@ -30,6 +30,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.TimersInfo:
                 return Protocol.ToNode(MemoryUse.Timers());
 
+            case Methods.MountsInfo:
+                return Protocol.ToNode(service.MountsReport());
+
             case Methods.MemoryInfo:
             {
                 var asked = parameters is null ? new MemoryRequest() : Params<MemoryRequest>();

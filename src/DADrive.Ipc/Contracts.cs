@@ -1012,6 +1012,12 @@ public static class Methods
 
     /// <summary>The timers waiting in the service, with their periods and what they call: what wakes it while idle. A list of lines.</summary>
     public const string TimersInfo = "timersInfo";
+
+    /// <summary>
+    /// How the mounts of folders with files on demand are doing (no parameters): a list of <see cref="MountReport"/>, one
+    /// for each such folder. For finding out how they hold up under load, not for everyday use.
+    /// </summary>
+    public const string MountsInfo = "mountsInfo";
 }
 
 // Parameters of the methods that take any.
@@ -1019,6 +1025,44 @@ public static class Methods
 /// <param name="Compact">Compact the .NET heap whole first, large objects too.</param>
 /// <param name="Trim">Then have the C library hand the memory it holds free back to the system (malloc_trim).</param>
 public sealed record MemoryRequest(bool Compact = false, bool Trim = false);
+
+/// <summary>How the mount of one folder with files on demand is doing, as the service sees it (<see cref="Methods.MountsInfo"/>).</summary>
+/// <param name="State">How the mount stands: Starting, Mounted, Ejected, Failed or Stopped.</param>
+/// <param name="ProcessId">The mount program's process; null while none runs (and so for the five after it).</param>
+/// <param name="PrivateBytes">Its private resident memory with its child's (the one that announces changes to file managers).</param>
+/// <param name="ProportionalBytes">The same counted proportionally: what it shares with other processes divided among them.</param>
+/// <param name="Descriptors">The descriptors it holds: about one for each item the kernel knows through the mount.</param>
+/// <param name="Threads">Its threads: one for each program waiting for a file, besides its own.</param>
+/// <param name="OpensWaiting">Programs waiting now for a file to be fetched.</param>
+/// <param name="OldestOpenSeconds">How long the one waiting longest has waited.</param>
+/// <param name="OpensAnswered">Fetches answered since it was mounted (done, refused or failed).</param>
+/// <param name="OpenMedianMs">How long the middle one of the last 1,024 answered took, from asked to answered.</param>
+/// <param name="Open95Ms">The same, the 95th percentile.</param>
+/// <param name="OpenLongestMs">The same, the longest.</param>
+/// <param name="LineQueued">Answers and changes still to be written to the mount program.</param>
+/// <param name="LineQueuedBytes">The bytes of the changes among them.</param>
+/// <param name="LineOldestSeconds">How long the oldest of them has waited.</param>
+/// <param name="LineWritingSeconds">How long the write to it under way has taken; null if it took all said to it.</param>
+/// <param name="Refreshes">How many times more changes came than are held, and the mount was told everything may have changed.</param>
+public sealed record MountReport(
+    int FolderId,
+    string State,
+    int? ProcessId,
+    long? PrivateBytes,
+    long? ProportionalBytes,
+    int? Descriptors,
+    int? Threads,
+    int OpensWaiting,
+    double? OldestOpenSeconds,
+    long OpensAnswered,
+    double? OpenMedianMs,
+    double? Open95Ms,
+    double? OpenLongestMs,
+    int LineQueued,
+    int LineQueuedBytes,
+    double? LineOldestSeconds,
+    double? LineWritingSeconds,
+    int Refreshes);
 
 /// <summary>
 /// The service's memory, in bytes: the process's private memory, and the .NET heap's size, the free gaps in it, what is

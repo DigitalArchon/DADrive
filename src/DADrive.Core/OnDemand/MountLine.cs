@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -45,7 +46,7 @@ internal sealed class MountLine
     private readonly int _mostChanges;
     private readonly int _mostChangeBytes;
     private readonly Lock _gate = new();
-    private readonly Queue<(long Id, int Errno)> _answers = new();
+    private readonly Queue<(long Id, int Errno, long Queued)> _answers = new();
     private readonly Queue<long> _progress = new();
     private readonly HashSet<long> _progressOf = [];
     private readonly Queue<Change> _changes = new();
@@ -59,6 +60,9 @@ internal sealed class MountLine
     private bool _closed;
     private bool _writing;
 
+    /// <summary>When the write under way began (<see cref="Stopwatch.GetTimestamp"/>), 0 when none is.</summary>
+    private long _writeBegan;
+
     /// <param name="output">The helper's standard input.</param>
     /// <param name="stalled">Told once, when the helper took nothing of a write within the limit.</param>
     public MountLine(Stream output, Action stalled, TimeSpan? noProgressLimit = null, int mostChanges = MostChanges, int mostChangeBytes = MostChangeBytes)
@@ -70,10 +74,42 @@ internal sealed class MountLine
         _mostChangeBytes = mostChangeBytes;
     }
 
-    private readonly record struct Change(ulong Parent, string Name, ulong Inode, bool Gone, int Bytes, long Sequence);
+    private readonly record struct Change(ulong Parent, string Name, ulong Inode, bool Gone, int Bytes, long Sequence, long Queued);
 
     /// <summary>How many times the changes held were dropped for one word that everything may have changed.</summary>
     public int Refreshes { get; private set; }
+
+    /// <summary>
+    /// What is still to be said to the helper, for finding out how a mount holds up (the service's <c>mountsInfo</c>):
+    /// how many messages, the bytes of the changes among them, how long the oldest answer or change has waited, and how
+    /// long the write under way has taken.
+    /// </summary>
+    public MountLineReport Report()
+    {
+        lock (_gate)
+        {
+            var now = Stopwatch.GetTimestamp();
+            long? oldest = null;
+            if (_answers.TryPeek(out var answer))
+            {
+                oldest = answer.Queued;
+            }
+
+            if (_changes.TryPeek(out var change) && (oldest is null || change.Queued < oldest))
+            {
+                oldest = change.Queued;
+            }
+
+            var began = Volatile.Read(ref _writeBegan);
+
+            return new MountLineReport(
+                _answers.Count + _progressOf.Count + _changes.Count,
+                _changeBytes,
+                oldest is { } since ? Stopwatch.GetElapsedTime(since, now) : null,
+                began != 0 ? Stopwatch.GetElapsedTime(began, now) : null,
+                Refreshes);
+        }
+    }
 
     /// <summary>Completes when everything given so far is written, or the line has closed.</summary>
     public Task Written
@@ -99,7 +135,7 @@ internal sealed class MountLine
 
             // Word that it goes on, still to be written, says nothing any more.
             _progressOf.Remove(id);
-            _answers.Enqueue((id, errno));
+            _answers.Enqueue((id, errno, Stopwatch.GetTimestamp()));
             Start();
         }
     }
@@ -166,7 +202,7 @@ internal sealed class MountLine
                 return;
             }
 
-            var change = new Change(parent, name, inode, gone, bytes, ++_sequence);
+            var change = new Change(parent, name, inode, gone, bytes, ++_sequence, Stopwatch.GetTimestamp());
             _changes.Enqueue(change);
             _lastOf[key] = change;
             _changeBytes += bytes;
@@ -199,10 +235,12 @@ internal sealed class MountLine
                 }
             }
 
+            Volatile.Write(ref _writeBegan, Stopwatch.GetTimestamp());
             var write = WriteBufferAsync();
             try
             {
                 await write.WaitAsync(_limit).ConfigureAwait(false);
+                Volatile.Write(ref _writeBegan, 0);
             }
             catch (TimeoutException)
             {
@@ -238,6 +276,7 @@ internal sealed class MountLine
         {
             _closed = true;
             _writing = false;
+            Volatile.Write(ref _writeBegan, 0);
             Forget();
         }
     }
@@ -334,3 +373,11 @@ internal sealed class MountLine
         json.Reset();
     }
 }
+
+/// <summary>What is still to be said to a mount's helper (see <see cref="MountLine.Report"/>).</summary>
+/// <param name="Queued">Answers, words that a fetch goes on, and changes still to be written.</param>
+/// <param name="QueuedChangeBytes">The bytes of the changes among them (the rest are a few dozen bytes each).</param>
+/// <param name="Oldest">How long the oldest answer or change still to be written has waited; null if none is.</param>
+/// <param name="Writing">How long the write under way has taken; null if none is (the helper took all said to it).</param>
+/// <param name="Refreshes">How many times the changes held were dropped for one word that everything may have changed.</param>
+internal readonly record struct MountLineReport(int Queued, int QueuedChangeBytes, TimeSpan? Oldest, TimeSpan? Writing, int Refreshes);

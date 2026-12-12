@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
 
 namespace DADrive.Core.OnDemand;
@@ -50,6 +51,17 @@ public sealed class OnDemandMount : IAsyncDisposable
     private readonly string _helperPath;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _fetches = new();
+
+    /// <summary>When each fetch under way was asked for (<see cref="Stopwatch.GetTimestamp"/>).</summary>
+    private readonly ConcurrentDictionary<long, long> _asked = new();
+
+    /// <summary>How long the last <see cref="OpensTimed"/> fetches answered took, in <see cref="Stopwatch"/> ticks, round.</summary>
+    private readonly long[] _openTimes = new long[OpensTimed];
+    private readonly Lock _timesGate = new();
+    private long _answered;
+
+    /// <summary>How many of the last fetches answered <see cref="Report"/> takes its times from.</summary>
+    private const int OpensTimed = 1024;
     private readonly TaskCompletionSource _mounted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Process? _process;
@@ -396,6 +408,8 @@ public sealed class OnDemandMount : IAsyncDisposable
                 return;
             }
 
+            _asked[id] = Stopwatch.GetTimestamp();
+
             _ = FetchAsync(id, new MountOpen(path, pid, program), inode, cancel);
         }
     }
@@ -455,6 +469,175 @@ public sealed class OnDemandMount : IAsyncDisposable
             _fetches.TryRemove(id, out _);
             cancel.Dispose();
             _line?.Answer(id, answer);
+            if (_asked.TryRemove(id, out var asked))
+            {
+                var took = Stopwatch.GetTimestamp() - asked;
+                lock (_timesGate)
+                {
+                    _openTimes[_answered % OpensTimed] = took;
+                    _answered++;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// How the mount is doing, for finding out how it holds up under load (the service's <c>mountsInfo</c>): its
+    /// program's memory, descriptors and threads (the child that announces changes counted in), the opens waiting for
+    /// their files and how long the oldest has, how long the last answered took, and what is still to be said to it.
+    /// </summary>
+    internal MountReport Report(int folderId, string state)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var waiting = _asked.Values.ToArray();
+        long answered;
+        long[] times;
+        lock (_timesGate)
+        {
+            answered = _answered;
+            times = _openTimes.AsSpan(0, (int)Math.Min(answered, OpensTimed)).ToArray();
+        }
+
+        Array.Sort(times);
+        double? Percentile(double p) => times.Length == 0 ? null : Math.Round(Stopwatch.GetElapsedTime(0, times[(int)Math.Ceiling(p * times.Length) - 1]).TotalMilliseconds, 2);
+        var line = _line?.Report();
+        var program = ProgramUse(_process);
+
+        return new MountReport(
+            folderId,
+            state,
+            program?.ProcessId,
+            program?.PrivateBytes,
+            program?.ProportionalBytes,
+            program?.Descriptors,
+            program?.Threads,
+            waiting.Length,
+            waiting.Length == 0 ? null : Math.Round(Stopwatch.GetElapsedTime(waiting.Min(), now).TotalSeconds, 3),
+            answered,
+            Percentile(0.5),
+            Percentile(0.95),
+            Percentile(1),
+            line?.Queued ?? 0,
+            line?.QueuedChangeBytes ?? 0,
+            line?.Oldest is { } oldest ? Math.Round(oldest.TotalSeconds, 3) : null,
+            line?.Writing is { } writing ? Math.Round(writing.TotalSeconds, 3) : null,
+            line?.Refreshes ?? 0);
+    }
+
+    private sealed record ProgramUseInfo(int ProcessId, long PrivateBytes, long? ProportionalBytes, int Descriptors, int Threads);
+
+    /// <summary>
+    /// The mount program's memory (private, and proportional, which shares what it shares with others among them) with
+    /// its children's, its descriptors and its threads, from /proc; null if it is not running.
+    /// </summary>
+    private static ProgramUseInfo? ProgramUse(Process? process)
+    {
+        int pid;
+        try
+        {
+            if (process is null || process.HasExited)
+            {
+                return null;
+            }
+
+            pid = process.Id;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+
+        try
+        {
+            var (privateBytes, threads) = Status(pid);
+            var proportional = Proportional(pid);
+            int descriptors;
+            try
+            {
+                descriptors = Directory.EnumerateFileSystemEntries($"/proc/{pid}/fd").Count();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                descriptors = 0;
+            }
+
+            foreach (var child in Children(pid))
+            {
+                var (childPrivate, _) = Status(child);
+                privateBytes += childPrivate;
+                proportional += Proportional(child);
+            }
+
+            return new ProgramUseInfo(pid, privateBytes, proportional, descriptors, threads);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Ended meanwhile.
+            return null;
+        }
+
+        static (long PrivateBytes, int Threads) Status(int pid)
+        {
+            long privateBytes = 0;
+            var threads = 0;
+            foreach (var line in File.ReadLines($"/proc/{pid}/status"))
+            {
+                if (line.StartsWith("RssAnon:", StringComparison.Ordinal))
+                {
+                    privateBytes = Kibibytes(line) * 1024;
+                }
+                else if (line.StartsWith("Threads:", StringComparison.Ordinal) && int.TryParse(line.AsSpan(8).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+                {
+                    threads = count;
+                }
+            }
+
+            return (privateBytes, threads);
+        }
+
+        static long? Proportional(int pid)
+        {
+            try
+            {
+                foreach (var line in File.ReadLines($"/proc/{pid}/smaps_rollup"))
+                {
+                    if (line.StartsWith("Pss:", StringComparison.Ordinal))
+                    {
+                        return Kibibytes(line) * 1024;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            return null;
+        }
+
+        static IEnumerable<int> Children(int pid)
+        {
+            string text;
+            try
+            {
+                text = File.ReadAllText($"/proc/{pid}/task/{pid}/children");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return [];
+            }
+
+            return text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(t => int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var child) ? child : 0).Where(c => c > 0);
+        }
+
+        static long Kibibytes(string line)
+        {
+            var value = line.AsSpan(line.IndexOf(':') + 1).Trim();
+            if (value.EndsWith("kB", StringComparison.Ordinal))
+            {
+                value = value[..^2].Trim();
+            }
+
+            return long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var kib) ? kib : 0;
         }
     }
 

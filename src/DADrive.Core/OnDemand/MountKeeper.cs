@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Microsoft.Extensions.Logging;
+using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
 
 namespace DADrive.Core.OnDemand;
@@ -64,6 +65,11 @@ internal sealed class MountKeeper : IAsyncDisposable
     public string? Problem { get; private set; }
 
     public string MountPath => _mountPath;
+
+    /// <summary>How its mount is doing (see <see cref="OnDemandMount.Report"/>); without a mount, only how it stands.</summary>
+    public MountReport Report(int folderId) => Volatile.Read(ref _mount) is { } mount
+        ? mount.Report(folderId, Status.ToString())
+        : new MountReport(folderId, Status.ToString(), null, null, null, null, null, 0, null, 0, null, null, null, 0, 0, null, null, 0);
 
     /// <summary>Mounts it, unless it is mounted, or the user is to be asked first (ejected, failed).</summary>
     public async Task EnsureAsync(CancellationToken cancellationToken)

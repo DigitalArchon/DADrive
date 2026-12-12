@@ -606,6 +606,11 @@ The trial was folded into the building, each question answered by a test or on t
     with every one in use, `fusermount3` could not be started and the mount was left dead.
   Of the review's three questions, the thread for each waiting open and the listing held for an
   open folder were left as they are; the descriptor for each item is now kept to that budget.
+  What the review asked to be kept track of under load is reported by the service on request
+  (`mountsInfo`, for each such folder): the mount program's memory with its child's (private and
+  proportional), its descriptors and threads, the opens waiting and how long the oldest has, how
+  long the last 1,024 answered took (middle, 95th percentile, longest), and what is still to be
+  said to the mount and how long it has waited.
 
 ### Phases after the trial (for A)
 
