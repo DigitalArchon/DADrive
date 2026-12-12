@@ -31,6 +31,15 @@ internal sealed partial class FakeDrive
 
     public string? VisitorRootId { get; set; }
 
+    /// <summary>
+    /// A folder's listing for a visitor naming what is in the trash as well, its details then giving it as trashed:
+    /// what Proton's web client reckons with, and what an item trashed between the listing and its details looks like.
+    /// </summary>
+    public bool VisitorListsTrashed { get; set; }
+
+    /// <summary>The most items one answer with details holds for a visitor, however many were asked for.</summary>
+    public int VisitorDetailsAtMost { get; set; } = int.MaxValue;
+
     /// <summary>Visitors' sessions that ended: the next request with one is refused as a session that ended.</summary>
     public void EndVisitorSessions() => _visitors.Clear();
 
@@ -170,7 +179,7 @@ internal sealed partial class FakeDrive
             {
                 var asked = json!["LinkIDs"]!.AsArray().Select(i => i!.GetValue<string>()).Where(Inside).ToList();
                 var links = new JsonArray();
-                foreach (var node in asked.Select(Find).OfType<Node>().Where(n => !(n.Type == LinkType.File && n.State == LinkState.Draft)))
+                foreach (var node in asked.Select(Find).OfType<Node>().Where(n => !(n.Type == LinkType.File && n.State == LinkState.Draft)).Take(VisitorDetailsAtMost))
                 {
                     var link = SdkLink(node);
                     if (node.Id == rootId)
@@ -189,7 +198,7 @@ internal sealed partial class FakeDrive
             case ("GET", ["v2", "volumes", VolumeId, "folders", var id, "children"]) when Inside(id):
             {
                 var query = Query(uri);
-                var children = _order.Where(n => n.ParentId == id && n.State == LinkState.Active).Select(n => n.Id).ToList();
+                var children = _order.Where(n => n.ParentId == id && (n.State == LinkState.Active || (VisitorListsTrashed && n.State == LinkState.Trashed))).Select(n => n.Id).ToList();
                 var from = query.TryGetValue("AnchorID", out var anchor) ? children.IndexOf(anchor) + 1 : 0;
                 var page = children.Skip(from).Take(VisitorChildrenPage).ToList();
                 var more = from + page.Count < children.Count;

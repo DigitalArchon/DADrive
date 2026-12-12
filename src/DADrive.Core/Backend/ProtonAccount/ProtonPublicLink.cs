@@ -357,14 +357,20 @@ internal sealed class ProtonPublicLink : IPublicLink
 
                 foreach (var linkId in linkIds.EnumerateArray())
                 {
-                    var id = Id(linkId.GetString());
+                    var id = Id(linkId.ValueKind == JsonValueKind.String ? linkId.GetString() : null);
                     if (seen.Add(id))
                     {
                         fresh.Add(id);
                     }
                 }
 
-                more = page.RootElement.TryGetProperty("More", out var said) && said.GetBoolean();
+                // No word on more is the list's end; a word that is neither yes nor no is an answer not to be read.
+                more = page.RootElement.TryGetProperty("More", out var said) && said.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False or JsonValueKind.Null => false,
+                    _ => throw Unreadable(),
+                };
                 next = Text(page.RootElement, "AnchorID");
             }
 
@@ -375,15 +381,26 @@ internal sealed class ProtonPublicLink : IPublicLink
 
             foreach (var chunk in fresh.Chunk(DetailsAtOnce))
             {
-                var items = await ReadAsync(chunk, folderKey, folderId, cancellationToken).ConfigureAwait(false);
-                if (items.Count != chunk.Length)
+                // Every item listed is asked for until Proton has answered for it: given, or one that is left out
+                // (still being uploaded, in the trash, moved elsewhere since it was listed). An answer that is short
+                // (fewer at once than were asked for) is asked for the rest, so a download does not end as whole
+                // without them. Those Proton says nothing of even when asked again were deleted after they were
+                // listed, which is how Proton's own apps read it: a folder its owner is changing is still downloaded.
+                IReadOnlyList<string> ask = chunk;
+                while (ask.Count > 0)
                 {
-                    throw new ServiceException("Proton did not give every item listed in the shared folder. Try downloading it again.");
-                }
+                    var (items, unanswered) = await ReadAsync(ask, folderKey, folderId, cancellationToken).ConfigureAwait(false);
+                    foreach (var item in items)
+                    {
+                        yield return item.Info;
+                    }
 
-                foreach (var item in items)
-                {
-                    yield return item.Info;
+                    if (unanswered.Count == ask.Count)
+                    {
+                        break;
+                    }
+
+                    ask = unanswered;
                 }
             }
 
@@ -427,13 +444,17 @@ internal sealed class ProtonPublicLink : IPublicLink
             throw new ServiceException("That item is not one of the link's.");
         }
 
-        var read = await ReadAsync([id], ShareKeyNow(), null, cancellationToken).ConfigureAwait(false);
+        var (read, _) = await ReadAsync([id], ShareKeyNow(), null, cancellationToken).ConfigureAwait(false);
 
         return read.SingleOrDefault() ?? throw new ServiceException("The link's item is not there any more (it was deleted, or the link was removed).");
     }
 
-    /// <summary>Items by ID, with the key of the folder they are in (the share's key for the shared item itself).</summary>
-    private async Task<IReadOnlyList<Item>> ReadAsync(IReadOnlyList<string> ids, PgpPrivateKey parentKey, string? parentId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Items by ID, with the key of the folder they are in (the share's key for the shared item itself), and those
+    /// asked for that Proton's answer said nothing of. (An item it answered for but that is not there to download,
+    /// such as one in the trash, is in neither.)
+    /// </summary>
+    private async Task<(IReadOnlyList<Item> Items, IReadOnlyList<string> Unanswered)> ReadAsync(IReadOnlyList<string> ids, PgpPrivateKey parentKey, string? parentId, CancellationToken cancellationToken)
     {
         var body = new JsonObject { ["LinkIDs"] = new JsonArray([.. ids.Select(id => (JsonNode)id)]) };
         using var answer = await PostAsync($"v2/volumes/{Escape(VolumeId)}/links", body, "the link's items", cancellationToken).ConfigureAwait(false);
@@ -492,7 +513,7 @@ internal sealed class ProtonPublicLink : IPublicLink
             items.Add(item);
         }
 
-        return items;
+        return (items, [.. ids.Where(asked.Contains)]);
     }
 
     private Item Read(string id, JsonElement details, JsonElement link, PgpPrivateKey parentKey, string? parentId)

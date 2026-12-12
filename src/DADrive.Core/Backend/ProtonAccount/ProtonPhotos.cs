@@ -254,7 +254,9 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
             foreach (var entry in entries.EnumerateArray())
             {
-                var linkId = Id(Text(entry, "LinkID"));
+                var linkId = Text(entry, "LinkID") is { Length: > 0 and <= LongestId } listed && listed.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '=')
+                    ? listed
+                    : throw new ServiceException($"Proton's list for {what} could not be read.");
                 if (seen.Add(linkId))
                 {
                     fresh++;
@@ -262,7 +264,14 @@ internal sealed class ProtonPhotos(ProtonApi api)
                 }
             }
 
-            if (!root.TryGetProperty("More", out var more) || !more.GetBoolean())
+            // No word on more is the list's end; a word that is neither yes nor no is a list not to be read.
+            var goesOn = root.TryGetProperty("More", out var more) && more.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False or JsonValueKind.Null => false,
+                _ => throw new ServiceException($"Proton's list for {what} could not be read."),
+            };
+            if (!goesOn)
             {
                 yield break;
             }

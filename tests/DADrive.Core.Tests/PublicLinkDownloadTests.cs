@@ -124,7 +124,8 @@ public sealed class PublicLinkDownloadTests : IDisposable
         var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
         foreach (var reply in (string[])[
             """{"Code":1000,"LinkIDs":[],"More":true}""",
-            """{"Code":1000,"LinkIDs":["missing"],"More":false}""",
+            """{"Code":1000,"LinkIDs":[7],"More":false}""",
+            """{"Code":1000,"LinkIDs":[],"More":"yes"}""",
             """{"Code":1000,"More":false}"""])
         {
             _drive.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal)
@@ -135,6 +136,63 @@ public sealed class PublicLinkDownloadTests : IDisposable
             Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
             Assert.False(Directory.Exists(Path.Combine(target, "Shared")));
         }
+    }
+
+    /// <summary>
+    /// A folder its owner is changing is still downloaded: what was trashed after it was listed is answered for as
+    /// trashed and left out, and what was deleted outright is not answered for at all. (Both failed the whole
+    /// download for a day: every listed item had to come back as one to download.)
+    /// </summary>
+    [Fact]
+    public async Task A_shared_folder_is_downloaded_without_what_was_trashed_or_deleted_after_it_was_listed()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Changing", Ct);
+        await UploadAsync(service, folder, "kept.txt", "kept"u8.ToArray());
+        var trashed = await UploadAsync(service, folder, "trashed.txt", "trashed"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+        await service.TrashDriveItemAsync(trashed, Ct);
+        Server.VisitorListsTrashed = true;
+
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download without the trashed file");
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        Assert.Equal(["kept.txt"], Directory.GetFileSystemEntries(Path.Combine(Downloads, "Changing")).Select(Path.GetFileName));
+
+        // Listed, and then not there when its details are asked for (twice: an answer may be short).
+        Server.VisitorListsTrashed = false;
+        _drive.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"Code":1000,"LinkIDs":["deleted-since"],"More":false}""") }
+            : null;
+        var target = Directory.CreateDirectory(Path.Combine(Downloads, "second")).FullName;
+        var second = await service.StartDownloadPublicLinkAsync(link.Url, null, target, Ct);
+        await WaitDoneAsync(service, second, "the download without the deleted file");
+        Assert.Equal(ActivityStatus.Done, Line(service, second).Status);
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(target, "Changing")));
+    }
+
+    /// <summary>
+    /// Details that come fewer at once than were asked for are asked for again until every listed item is answered
+    /// for: a short answer does not end a download as whole with files missing.
+    /// </summary>
+    [Fact]
+    public async Task A_shared_folders_details_given_fewer_at_once_than_asked_for_still_bring_every_file()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Many", Ct);
+        string[] names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
+        foreach (var name in names)
+        {
+            await UploadAsync(service, folder, name, System.Text.Encoding.UTF8.GetBytes(name));
+        }
+
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+        Server.VisitorDetailsAtMost = 2;
+
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download with short answers");
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        Assert.Equal(names, Directory.GetFileSystemEntries(Path.Combine(Downloads, "Many")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
