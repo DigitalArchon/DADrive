@@ -29,6 +29,8 @@ internal sealed partial class FakeDrive
     /// <summary>As a server can: its proof of the link's password, given wrong.</summary>
     public bool VisitorProofWrong { get; set; }
 
+    public string? VisitorRootId { get; set; }
+
     /// <summary>Visitors' sessions that ended: the next request with one is refused as a session that ended.</summary>
     public void EndVisitorSessions() => _visitors.Clear();
 
@@ -135,7 +137,7 @@ internal sealed partial class FakeDrive
             {
                 ["ShareID"] = started.Share.Id,
                 ["VolumeID"] = VolumeId,
-                ["LinkID"] = started.Share.RootLinkId,
+                ["LinkID"] = VisitorRootId ?? started.Share.RootLinkId,
                 ["ShareKey"] = made["ShareKey"]!.DeepClone(),
                 // The share's passphrase, with the key packet the link's password opens in place of the owner's.
                 ["SharePassphrase"] = Rewrapped(made["SharePassphrase"]!.GetValue<string>(), started.Url["SharePassphraseKeyPacket"]!.GetValue<string>()),

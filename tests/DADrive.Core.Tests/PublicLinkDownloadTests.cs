@@ -200,6 +200,42 @@ public sealed class PublicLinkDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task An_expired_session_reading_the_root_can_only_be_renewed_for_the_same_item()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var file = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "a plan"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(file, null, null, Ct);
+        var expire = 1;
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/links", StringComparison.Ordinal)
+                && request.RequestUri.AbsolutePath.Contains("/unauth/", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref expire, 0) == 1)
+            {
+                Server.EndVisitorSessions();
+            }
+
+            return null;
+        };
+
+        Assert.Equal("plan.txt", (await service.OpenPublicLinkAsync(link.Url, null, Ct)).Name);
+        Assert.Equal(2, Server.VisitorsLetIn);
+
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("/unauth/", StringComparison.Ordinal) && Server.VisitorRootId is null)
+            {
+                Server.EndVisitorSessions();
+                Server.VisitorRootId = "other";
+            }
+
+            return null;
+        };
+        var error = await Assert.ThrowsAsync<ServiceException>(() => service.OpenPublicLinkAsync(link.Url, null, Ct));
+        Assert.Contains("changed", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_session_that_ends_part_way_is_opened_again_and_the_folder_still_comes_whole()
     {
         await using var service = await _drive.StartServiceAsync();

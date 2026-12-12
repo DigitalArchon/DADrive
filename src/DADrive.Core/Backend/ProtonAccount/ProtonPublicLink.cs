@@ -113,7 +113,7 @@ internal sealed class ProtonPublicLink : IPublicLink
     private readonly Dictionary<string, Item> _items = new(StringComparer.Ordinal);
     private string _uid;
     private string _accessToken;
-    private PgpPrivateKey _shareKey;
+    private readonly PgpPrivateKey _shareKey;
     private bool _disposed;
 
     private ProtonPublicLink(ProtonApi api, PublicLinkAddress address, string fullPassword, Session session)
@@ -807,16 +807,18 @@ internal sealed class ProtonPublicLink : IPublicLink
             catch (SessionEndedException) when (attempt == 0)
             {
                 var session = await AuthenticateAsync(_api, _address, _fullPassword, cancellationToken).ConfigureAwait(false);
+                using var renewedKey = session.ShareKey;
                 lock (_lock)
                 {
-                    if (_disposed)
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (session.VolumeId != VolumeId || session.RootId != RootId
+                        || OpenPgpPackets.Fingerprint(renewedKey.ToPublic()) != OpenPgpPackets.Fingerprint(_shareKey.ToPublic()))
                     {
-                        session.ShareKey.Dispose();
-                        ObjectDisposedException.ThrowIf(true, this);
+                        throw new ServiceException("The shared item changed while the link was open. Open the link again to check it.");
                     }
 
-                    _shareKey.Dispose();
-                    (_uid, _accessToken, _shareKey) = (session.Uid, session.AccessToken, session.ShareKey);
+                    // The request being retried may itself still be using the original share key to read the root.
+                    (_uid, _accessToken) = (session.Uid, session.AccessToken);
                 }
             }
         }
