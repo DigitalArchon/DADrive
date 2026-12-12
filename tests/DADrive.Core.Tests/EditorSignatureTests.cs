@@ -346,7 +346,6 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         await using var _ = service;
         var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), _strangerKey, Stranger);
 
-        int Looks() => Drive.Log.Lines.Count(l => l.Contains("Looked through the shared items for editors", StringComparison.Ordinal));
         var before = Looks();
         var until = DateTime.UtcNow.AddSeconds(2);
         while (DateTime.UtcNow < until)
@@ -365,16 +364,42 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
     private async Task CheckRolesAsync(DADriveService service, bool on) =>
         await service.UpdateSettingsAsync(service.GetState().Settings with { CheckEditorRoles = on }, Ct);
 
+    private int Looks() => Drive.Log.Lines.Count(l => l.Contains("Looked through the shared items for editors", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Roles are checked from now on, and the look through the shares that turning the setting on starts is over.
+    /// </summary>
+    /// <remarks>
+    /// Turning the setting on only starts that look. A read that comes while it is under way is told "not proven" at
+    /// once (the look goes through the shares once more, and what was held is read again), so a test that has someone
+    /// accept and reads their file straight away saw it held whenever the look was slower than the test: on a loaded
+    /// machine (With_roles_checked_an_editor_DA_Drive_made_one_reads, 12 December 2026). A test whose next read is to
+    /// start a look of its own, and wait for it, turns the setting on with this.
+    /// </remarks>
+    private async Task RolesCheckedAndLookedAsync(DADriveService service)
+    {
+        var before = Looks();
+        await CheckRolesAsync(service, on: true);
+        await Drive.WaitUntilAsync(() => Looks() > before, "the look that turning the setting on starts, over");
+    }
+
+    /// <summary>
+    /// Waits until what someone made reads. The look's last line is written just before the look is given up, so a
+    /// read may still find it taken: it is then held for now, and read again once the look has gone through once more.
+    /// </summary>
+    private Task ReadsAsync(DADriveService service, string folderId, string id) =>
+        Drive.WaitUntilAsync(async () => !(await ListedAsync(service, folderId, id)).Held, "what the editor made reads");
+
     [Fact]
     public async Task With_roles_checked_an_editor_DA_Drive_made_one_reads()
     {
         var (service, folder) = await SharedFolderAsync();
         await using var _ = service;
-        await CheckRolesAsync(service, on: true);
+        await RolesCheckedAndLookedAsync(service);
         Accepted(folder, _friendKey);
 
         var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
-        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+        await ReadsAsync(service, folder, file.Id);
         Assert.Empty(service.GetState().EditorsToConfirm!);
     }
 
@@ -486,7 +511,7 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
 
         var (service, folder) = await SharedFolderAsync(editor: false);
         await using var _ = service;
-        await CheckRolesAsync(service, on: true);
+        await RolesCheckedAndLookedAsync(service);
         Accepted(folder, _friendKey, member =>
         {
             member["Email"] = mine;
@@ -518,7 +543,7 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
 
         var (service, folder) = await SharedFolderAsync();
         await using var _ = service;
-        await CheckRolesAsync(service, on: true);
+        await RolesCheckedAndLookedAsync(service);
         var member = Accepted(folder, _friendKey);
         var again = (JsonObject)member.DeepClone();
         again["MemberID"] = "member-again";
@@ -526,7 +551,7 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         Server.ItemShares.Values.Single(s => s.RootLinkId == folder).Members["member-again"] = again;
 
         var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
-        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+        await ReadsAsync(service, folder, file.Id);
         Assert.Empty(service.GetState().EditorsToConfirm!);
     }
 
@@ -594,8 +619,7 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
     {
         var (service, folder) = await SharedFolderAsync(editor: false);
         await using var _ = service;
-        await CheckRolesAsync(service, on: true);
-        await Drive.WaitUntilAsync(() => Drive.Log.Lines.Any(l => l.Contains("Looked through the shared items for editors", StringComparison.Ordinal)), "the look that turning the setting on starts, over");
+        await RolesCheckedAndLookedAsync(service);
 
         Accepted(folder, _friendKey, member => member["Permissions"] = 6);
         var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
