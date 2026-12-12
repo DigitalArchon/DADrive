@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Extensions;
+using Proton.Drive.Shared.IO;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
+
+namespace DADrive.Sync.Linux.FileSystem.OnDemand;
+
+/// <summary>
+/// Fetches one file's content into its placeholder, through Proton's engine (which downloads and checks it, as any
+/// download), into the file's own inode: its file ID stays, which is how the engine knows it.
+/// </summary>
+/// <remarks>
+/// <para>Order, each step chosen so that nothing sees a file that is not whole and checked:</para>
+/// <list type="number">
+/// <item>The watcher's reports of the file are held back (<see cref="OnDemandStore.Hold"/>).</item>
+/// <item>The engine writes the content; nothing more than the Drive's size is taken.</item>
+/// <item>The content is read back and checked against the Drive's SHA-1 when the engine has one it vouches for, and
+/// written through to disk.</item>
+/// <item>The file gets back the Drive's time, and then, in one step, the state that says its content is here: from that
+/// moment the mount lets programs open it.</item>
+/// </list>
+/// <para>
+/// A fetch that fails empties the file again and leaves its state as it was: the file is still on the Drive only. The
+/// engine gives up a fetch that is cancelled without saying so (its handler returns as if done), so whether the content
+/// is whole is decided here, by what was written.
+/// </para>
+/// </remarks>
+internal sealed class Hydration(OnDemandStore store, long id, string path, Action<long> arrived, ILogger logger)
+{
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var file = OpenFile();
+        if (!OnDemandState.TryRead(file.Value, out var state))
+        {
+            throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
+        }
+
+        if (!state.IsPlaceholder)
+        {
+            return;
+        }
+
+        var handler = store.Handler ?? throw new FileSystemClientException<long>("The folder is not syncing just now", FileSystemErrorCode.Offline, id);
+        OnDemandStore.ThrowIfNoRoom(file, state.DriveSize!.Value, id);
+
+        var info = new NodeInfo<long>()
+            .WithId(id)
+            .WithName(Path.GetFileName(path))
+            .WithPath(path)
+            .WithAttributes(FileAttributes.Normal | state.Marks)
+            .WithSize(state.DriveSize.Value)
+            .WithLastWriteTimeUtc(state.DriveTimeUtc)
+            .WithPlaceholderState(OnDemandView.Of(LinuxFs.Describe(file), readable: true, state).Placeholder);
+
+        using (store.Hold(id))
+        {
+            using var noProgress = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            noProgress.CancelAfter(store.NoProgressLimit);
+            var demand = new Demand(file, info, state, bytes =>
+            {
+                // Something arrived: the limit starts again.
+                noProgress.CancelAfter(store.NoProgressLimit);
+                arrived(bytes);
+            });
+
+            try
+            {
+                // Whatever a fetch that was killed left in the file is not taken for a start of this one.
+                OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+                await handler.HandleAsync(demand, noProgress.Token).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (noProgress.IsCancellationRequested)
+                {
+                    throw new FileSystemClientException<long>("Nothing of the file arrived for too long", FileSystemErrorCode.TimedOut, id);
+                }
+
+                await Task.Run(() => Finish(file, demand, state, cancellationToken), cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                Empty(file, state);
+                throw;
+            }
+        }
+
+        // One report of the file as it now is, after the hold: its state changed, and the engine reads states from reports.
+        Poke(file);
+    }
+
+    private SafeFd OpenFile() => Open(store.StorePath, path, expectedInode: null, expectedId: id, out _);
+
+    /// <summary>
+    /// The engine's file ID of a file of the store, by its path and what the caller knows it by: its inode number (the
+    /// mount), or its file ID (the engine). Followed from the store down, never through a link.
+    /// </summary>
+    internal static long IdOf(string storePath, string path, ulong? expectedInode, long? expectedId)
+    {
+        using var file = Open(storePath, path, expectedInode, expectedId, out var id);
+
+        return id;
+    }
+
+    private static SafeFd Open(string storePath, string path, ulong? expectedInode, long? expectedId, out long id)
+    {
+        var known = expectedId ?? 0;
+        var below = Path.GetRelativePath(storePath, path);
+        var names = below.Split('/');
+        var current = Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, storePath, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open"), known);
+        try
+        {
+            for (var i = 0; i < names.Length - 1; i++)
+            {
+                var folder = current;
+                var name = names[i];
+                var next = Errors.Mapped(() => LinuxFs.Open(folder.Value, name, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open"), known);
+                current.Dispose();
+                current = next;
+            }
+
+            var parent = current;
+            var file = Errors.Mapped(() => LinuxFs.Open(parent.Value, names[^1], Libc.O_RDWR | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open"), known);
+            var raw = LinuxFs.StatRaw(file);
+            if (!LinuxFs.TryGetId(file.Value, out id, out _)
+                || (expectedId is { } wanted && id != wanted)
+                || (expectedInode is { } inode && raw.Inode != inode)
+                || LinuxFs.Describe(file).Kind != NodeKind.File)
+            {
+                file.Dispose();
+                throw new FileSystemClientException<long>("The file is not the one that was asked for", FileSystemErrorCode.IdentityMismatch, known);
+            }
+
+            return file;
+        }
+        finally
+        {
+            current.Dispose();
+        }
+    }
+
+    private void Finish(SafeFd file, Demand demand, OnDemandState state, CancellationToken cancellationToken)
+    {
+        var size = demand.ExpectedSize;
+        var written = demand.Written;
+        if (written != size)
+        {
+            throw new FileSystemClientException<long>($"The file did not arrive whole ({written} of {size} bytes)", FileSystemErrorCode.IntegrityFailure, id);
+        }
+
+        var hashes = LinuxFileRevision.ComputeHashes(file, id, cancellationToken);
+        if (demand.Expected is { Sha1: { } sha1, Sha1Verified: true } && !hashes.Sha1.AsSpan().SequenceEqual(sha1.Span))
+        {
+            throw new FileSystemClientException<long>("The fetched file's SHA-1 differs from the Drive's", FileSystemErrorCode.IntegrityFailure, id);
+        }
+
+        var time = state.DriveTimeUtc;
+        SetTime(file, time);
+        OnDemandStore.Check(Libc.FSync(file.Value), "fsync", id);
+
+        // The content is here, whole and checked: in one step, so the mount never lets a program in before.
+        var after = (state.Here() with { Free = false }).InSyncAt(size, time);
+        after.Write(file, id);
+
+        var stat = LinuxFs.Describe(file);
+        store.ContentWitness?.Saw(id, stat.Size, stat.LastWriteTimeUtc, hashes);
+        logger.LogInformation("A file of a folder with files on demand was fetched ({Size} bytes)", size);
+    }
+
+    /// <summary>A fetch that failed: the file is empty again, with the Drive's time and the state it had.</summary>
+    private void Empty(SafeFd file, OnDemandState state)
+    {
+        try
+        {
+            OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+            SetTime(file, state.DriveTimeUtc);
+            state.Write(file, id);
+        }
+        catch (Exception ex) when (ex is FileSystemClientException or LinuxIoException)
+        {
+            logger.LogWarning("A file whose fetch failed could not be emptied again: {ExceptionType}", ex.GetType().Name);
+        }
+    }
+
+    private unsafe void SetTime(SafeFd file, DateTime time)
+    {
+        var times = stackalloc Libc.Timespec[2];
+        times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+        times[1] = LinuxFs.ToTimespec(time);
+        OnDemandStore.Check(Libc.FUtimeNs(file.Value, times), "futimens", id);
+    }
+
+    /// <summary>Writes the file's state again as it is: the watcher sees a change of attributes, and reports the file.</summary>
+    private void Poke(SafeFd file)
+    {
+        if (OnDemandState.TryRead(file.Value, out var now))
+        {
+            try
+            {
+                now.Write(file, id);
+            }
+            catch (FileSystemClientException ex)
+            {
+                logger.LogWarning("A fetched file's state could not be written again: {ExceptionType}", ex.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>What the engine is given to fetch one file: the file, and a stream into it.</summary>
+    private sealed class Demand(SafeFd file, NodeInfo<long> given, OnDemandState state, Action<long> arrived) : IFileHydrationDemand<long>
+    {
+        private Into? _stream;
+
+        public NodeInfo<long> FileInfo { get; private set; } = given;
+
+        private long Id => FileInfo.Id;
+
+        public bool ChecksumVerificationEnabled => true;
+
+        public FileContentChecksum? Expected { get; private set; }
+
+        public long ExpectedSize { get; private set; } = given.Size;
+
+        public long Written => _stream?.Position ?? 0;
+
+        public Stream GetHydrationStream(FileContentChecksum expectedChecksum)
+        {
+            if (_stream is not null)
+            {
+                throw new InvalidOperationException("Content can be written only once");
+            }
+
+            Expected = expectedChecksum;
+            _stream = new Into(file, Id, ExpectedSize, arrived);
+
+            return _stream;
+        }
+
+        /// <summary>
+        /// The engine found the Drive's file to be of another size than it said (it was written whole, and checked by the
+        /// engine's download): the placeholder takes that size, so that the engine does not take it for an edit.
+        /// </summary>
+        public NodeInfo<long> UpdateFileSize()
+        {
+            var size = _stream?.Length ?? ExpectedSize;
+            ExpectedSize = size;
+            state.Placeholder(size, state.DriveTimeUtc).Write(file, Id);
+            FileInfo = FileInfo.Copy().WithSize(size);
+
+            return FileInfo;
+        }
+
+        public void ThrowIfInsufficientLocalFreeSpace() => OnDemandStore.ThrowIfNoRoom(file, ExpectedSize, Id);
+    }
+
+    /// <summary>
+    /// The stream the engine writes a file's content into: from the start, in order, and never more than the file's
+    /// size (more is refused as a broken download, as on Windows). Its length may be made shorter, should the download be.
+    /// </summary>
+    private sealed class Into(SafeFd file, long id, long size, Action<long> arrived) : Stream
+    {
+        private readonly FdStream _inner = new(file, writable: true, id) { WriteLimit = size, Room = DiskReserve.Spare };
+        private long _length = size;
+        private long _position;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => _length;
+
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            ThrowIfPastEnd(buffer.Length);
+            _inner.Write(buffer);
+            Advance(buffer.Length);
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ThrowIfPastEnd(buffer.Length);
+            await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            Advance(buffer.Length);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private void ThrowIfPastEnd(int count)
+        {
+            if (_position + count > _length)
+            {
+                throw new FileSystemClientException<long>("More arrived than the file holds", FileSystemErrorCode.IntegrityFailure, id);
+            }
+        }
+
+        private void Advance(int count)
+        {
+            _position += count;
+            arrived(_position);
+        }
+
+        public override void SetLength(long value)
+        {
+            if (value > _length || value < _position)
+            {
+                throw new NotSupportedException();
+            }
+
+            _length = value;
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            // The file is the fetch's, not the stream's: it stays open for the checks that follow.
+            base.Dispose(disposing);
+        }
+    }
+}

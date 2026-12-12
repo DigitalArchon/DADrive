@@ -61,8 +61,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         ILogger logger,
         DesktopTrash trash,
         IContentWitness? contentWitness = null,
-        bool replacesPlaceholder = false)
+        bool replacesPlaceholder = false,
+        OnDemand.OnDemandState? onDemandAfter = null)
     {
+        _onDemandAfter = onDemandAfter;
         _replacesPlaceholder = replacesPlaceholder;
         _contentWitness = contentWitness;
         _trash = trash;
@@ -80,6 +82,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     public NodeInfo<long> FileInfo { get; }
 
     public NodeInfo<long> BackupInfo { get; set; } = NodeInfo<long>.Empty();
+
+    /// <summary>Where a replaced file is said to have been, in the Trash: in a folder with files on demand, its place on the mount.</summary>
+    public Func<string, string>? TrashedPath { get; init; }
 
     public bool ImmediateHydrationRequired => true;
 
@@ -190,6 +195,11 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         // the Drive's copy (LateAdoption). A file whose rename then fails is gone; its record is dropped with the next pass.
         var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
         _contentWitness?.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
+        if (_onDemandAfter is { } after)
+        {
+            after.InSyncAt(stat.Size, stat.LastWriteTimeUtc).Write(_file, FileInfo.Id);
+            stat = OnDemand.OnDemandView.Of(_file, stat);
+        }
 
         Promote(hashes, stat);
         _succeeded = true;
@@ -200,9 +210,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             .WithId(stat.Id)
             .WithName(_finalName)
             .WithParentId(_finalInfo.ParentId)
-            .WithAttributes(LinuxAttributes.Of(stat.Kind))
+            .WithAttributes(LinuxAttributes.Of(stat.Kind) | stat.Marks)
             .WithLastWriteTimeUtc(stat.LastWriteTimeUtc)
-            .WithSize(stat.Size);
+            .WithSize(stat.Size)
+            .WithPlaceholderState(stat.Placeholder);
     }
 
     /// <summary>Reads the written file back, checks it against the expected SHA-1 (when there is one), and returns its hashes.</summary>
@@ -238,6 +249,13 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         times[1] = LinuxFs.ToTimespec(_finalInfo.LastWriteTimeUtc);
         Check(Libc.FUtimeNs(_file.Value, times), "futimens");
     }
+
+    /// <summary>
+    /// In a folder with files on demand, the state the download gets (its content here, in sync at its size and time,
+    /// the file's "keep" mark kept): null elsewhere. The file it replaces is then seen as the engine sees it, and is
+    /// removed rather than kept in the Trash when its content was not here (it held nothing).
+    /// </summary>
+    private readonly OnDemand.OnDemandState? _onDemandAfter;
 
     /// <summary>Whether what is being finished is a document's placeholder.</summary>
     private bool _isPlaceholder;
@@ -307,8 +325,16 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             var replaced = DescribeOriginal(_tempName);
             ThrowIfNotExpected(replaced, _initialInfo);
 
+            if (_onDemandAfter is not null && replaced.Placeholder.HasFlag(PlaceholderState.Partial))
+            {
+                // A placeholder held nothing of its own: there is nothing to keep.
+                Check(Libc.UnlinkAt(_parent.Value, _tempName, 0), "unlink");
+
+                return;
+            }
+
             // The version replaced is kept in the Trash, under its own name and with its own place recorded.
-            Errors.Mapped(() => _trash.MoveToTrash(_parent, _tempName, _finalInfo.Path, replaced.Device, trashedAs: _finalName), _initialInfo.Id);
+            Errors.Mapped(() => _trash.MoveToTrash(_parent, _tempName, TrashedPath?.Invoke(_finalInfo.Path) ?? _finalInfo.Path, replaced.Device, trashedAs: _finalName), _initialInfo.Id);
         }
         catch
         {
@@ -417,7 +443,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             throw new FileSystemClientException<long>("The file to replace is no longer there", FileSystemErrorCode.PathNotFound, id);
         }
 
-        return stat;
+        return _onDemandAfter is not null ? OnDemand.OnDemandView.Of(_parent.Value, name, stat) : stat;
     }
 
     private static void ThrowIfNotExpected(NodeStat actual, NodeInfo<long> expected)

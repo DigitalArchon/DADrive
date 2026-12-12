@@ -34,7 +34,7 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// <item>Names are checked before use, so a name from the remote side cannot point outside its folder.</item>
 /// </list>
 /// </remarks>
-internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
+internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
 {
     /// <summary>How long a listing waits for the watcher to have looked through the whole folder.</summary>
     private static readonly TimeSpan FurtherNamesWait = TimeSpan.FromSeconds(30);
@@ -77,8 +77,10 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         SkippedEntries? skipped = null,
         string? syncRootPath = null,
         WatchingState? watchingState = null,
-        ulong syncRootFileSystemId = 0)
+        ulong syncRootFileSystemId = 0,
+        OnDemand.OnDemandStore? onDemand = null)
     {
+        _onDemand = onDemand;
         _watchingState = watchingState;
         _syncRootFileSystemId = syncRootFileSystemId;
         _contentWitness = contentWitness;
@@ -100,10 +102,16 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
     public void Connect(string syncRootPath, IFileHydrationDemandHandler<long> fileHydrationDemandHandler)
     {
-        // Nothing to connect to: files are always fully present.
+        // In a folder with files on demand, the store takes fetches from here on; elsewhere files are always whole.
+        _onDemand?.Connect(fileHydrationDemandHandler);
     }
 
-    public Task DisconnectAsync() => Task.CompletedTask;
+    public Task DisconnectAsync()
+    {
+        _onDemand?.Disconnect();
+
+        return Task.CompletedTask;
+    }
 
     public Task<NodeInfo<long>> GetInfoAsync(NodeInfo<long> info, CancellationToken cancellationToken)
     {
@@ -117,6 +125,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             var directoryStat = Describe(directory, info.Id);
             ThrowIfNot(NodeKind.Directory, directoryStat, info.Id);
             ThrowIfIdentityMismatch(directoryStat.Id, info.Id);
+            if (_onDemand is not null)
+            {
+                // Folders are always in sync (see OnDemandView); the root's own state the engine never reads.
+                directoryStat = directoryStat with { Placeholder = PlaceholderState.Placeholder | PlaceholderState.InSync };
+            }
 
             return Task.FromResult(ToNodeInfo(directoryStat, string.Empty));
         }
@@ -153,7 +166,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             NodeStat stat = default;
             var cannotList = false;
             var onAnotherFileSystem = false;
-            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList, out onAnotherFileSystem), info.Id))
+            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList, out onAnotherFileSystem, onDemand: _onDemand is not null), info.Id))
             {
                 if (cannotList)
                 {
@@ -204,6 +217,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             var stat = Describe(file, info.Id);
             ThrowIfNot(NodeKind.File, stat, info.Id);
             ThrowIfIdentityMismatch(stat.Id, info.Id);
+            if (_onDemand is not null)
+            {
+                // A file whose content is not here is never read for an upload: the engine fetches it first.
+                stat = OnDemand.OnDemandView.Of(file, stat);
+                ThrowIfNotHere(stat, info.Id);
+            }
+
             ThrowIfMetadataMismatch(stat, info);
 
             return Task.FromResult<ISourceRevision>(new LinuxFileRevision(file, stat, info.Path, _thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _contentWitness));
@@ -229,7 +249,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
 
         WriteThrough(parent);
+        if (_onDemand is not null)
+        {
+            InheritMarks(parent, name);
+        }
+
         var stat = DescribeEntry(parent, parentStat, name, 0);
+        Changed(parentStat.Id, name, stat.Id, gone: false);
 
         return Task.FromResult(ToNodeInfo(stat, name).WithParentId(parentStat.Id));
     }
@@ -246,6 +272,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
         var name = GetValidatedName(info);
         var tempName = GetTempName(tempFileName);
+        if (_onDemand is not null)
+        {
+            return Task.FromResult(CreatePlaceholder(info, name, tempName));
+        }
+
         var parent = OpenParent(info, out var parentStat);
 
         try
@@ -283,6 +314,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
         // The Archive attribute is how the engine asks for the existing file to be backed up first; it is not a property of the file.
         info = info.Copy().WithAttributes(info.Attributes & ~FileAttributes.Archive);
+        if (_onDemand is not null)
+        {
+            return Task.FromResult(CreateRevisionOnDemand(info, name, tempName, size, lastWriteTime, progressCallback));
+        }
+
         var parent = OpenParent(info, out var parentStat);
 
         try
@@ -354,6 +390,9 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             WriteThrough(newParent);
         }
 
+        Changed(parentStat.Id, name, stat.Id, gone: true);
+        Changed(newParent is null ? parentStat.Id : Describe(newParent, destinationInfo.ParentId).Id, newName, stat.Id, gone: false);
+
         return Task.CompletedTask;
     }
 
@@ -361,7 +400,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     /// Writes a folder's entries through to the disk, so that a new name, a move or a removal done for the engine
     /// survives a crash as the engine records it. A failure is logged: the change itself is done.
     /// </summary>
-    private void WriteThrough(SafeFd folder)
+    internal void WriteThrough(SafeFd folder)
     {
         try
         {
@@ -390,6 +429,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         var name = Path.GetFileName(info.Path);
         var stat = CheckBeforeRemoval(parent, parentStat, name, info);
 
+        if (_onDemand is not null && DeleteOnDemand(parent, parentStat, name, stat, info, cancellationToken))
+        {
+            return Task.CompletedTask;
+        }
+
         // A folder goes to the Trash whole: nothing in it that was never on the Drive may go along unseen.
         if (stat.Kind == NodeKind.Directory)
         {
@@ -403,7 +447,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
             Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
-            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced), info.Id) is { } found)
+            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced, onDemand: _onDemand is not null), info.Id) is { } found)
             {
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive as it is", found);
 
@@ -420,8 +464,23 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             }
         }
 
-        Errors.Mapped(() => _trash.MoveToTrash(parent, name, info.Path, stat.Device, expectedId: stat.Id), info.Id);
+        if (_onDemand is not null && stat.Kind == NodeKind.Directory)
+        {
+            // What is in it of the Drive's and not here is in the Drive's trash already: only what was fetched goes on.
+            using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
+            if (RemoveAway(folder, stat.Device, cancellationToken))
+            {
+                Errors.Mapped(() => RemoveEmptyFolder(parent, name), info.Id);
+                WriteThrough(parent);
+                Changed(parentStat.Id, name, stat.Id, gone: true);
+
+                return Task.CompletedTask;
+            }
+        }
+
+        Errors.Mapped(() => _trash.MoveToTrash(parent, name, TrashedPath(info.Path), stat.Device, expectedId: stat.Id), info.Id);
         WriteThrough(parent);
+        Changed(parentStat.Id, name, stat.Id, gone: true);
 
         return Task.CompletedTask;
     }
@@ -453,10 +512,15 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
     public void SetInSyncState(NodeInfo<long> info)
     {
-        // There is no per-file sync mark on Linux.
+        // There is no per-file sync mark on Linux, but in a folder with files on demand (DA Drive's own, in the store).
+        if (_onDemand is not null)
+        {
+            SetInSyncOnDemand(info);
+        }
     }
 
-    public Task HydrateFileAsync(NodeInfo<long> info, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task HydrateFileAsync(NodeInfo<long> info, CancellationToken cancellationToken) =>
+        _onDemand is not null ? _onDemand.FetchForEngineAsync(info.Path, info.Id, cancellationToken) : Task.CompletedTask;
 
     internal static void ThrowIfMetadataMismatch(NodeStat actual, NodeInfo<long> expected)
     {
@@ -477,14 +541,15 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
     }
 
-    private static NodeInfo<long> ToNodeInfo(NodeStat stat, string name)
+    internal static NodeInfo<long> ToNodeInfo(NodeStat stat, string name)
     {
         return new NodeInfo<long>()
             .WithId(stat.Id)
             .WithName(name)
-            .WithAttributes(LinuxAttributes.Of(stat.Kind))
+            .WithAttributes(LinuxAttributes.Of(stat.Kind) | stat.Marks)
             .WithLastWriteTimeUtc(stat.LastWriteTimeUtc)
-            .WithSize(stat.Size);
+            .WithSize(stat.Size)
+            .WithPlaceholderState(stat.Placeholder);
     }
 
     private static string GetValidatedName(NodeInfo<long> info)
@@ -524,7 +589,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
     }
 
-    private static void ThrowIfIdentityMismatch(long actualId, long expectedId)
+    internal static void ThrowIfIdentityMismatch(long actualId, long expectedId)
     {
         if (expectedId != 0 && actualId != expectedId)
         {
@@ -711,7 +776,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
     {
         NodeStat stat = default;
-        if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(parent.Value, name, parentStat.Device, IsSyncRoot(parentStat.Id), out stat, out _), id))
+        if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(parent.Value, name, parentStat.Device, IsSyncRoot(parentStat.Id), out stat, out _, onDemand: _onDemand is not null), id))
         {
             throw new FileSystemClientException<long>("Could not find file system object at the provided path", FileSystemErrorCode.PathNotFound, id);
         }
@@ -753,7 +818,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         NodeInfo<long> finalInfo,
         uint mode,
         Action<Progress>? progressCallback,
-        bool replacesPlaceholder = false)
+        bool replacesPlaceholder = false,
+        OnDemand.OnDemandState? onDemandAfter = null)
     {
         var file = Errors.Mapped(
             () => LinuxFs.Open(parent.Value, tempName, Libc.O_RDWR | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "create", mode),
@@ -782,7 +848,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 _loggerFactory.CreateLogger<LinuxRevisionCreationProcess>(),
                 _trash,
                 _contentWitness,
-                replacesPlaceholder);
+                replacesPlaceholder,
+                onDemandAfter)
+            {
+                TrashedPath = _onDemand is null ? null : TrashedPath,
+            };
         }
         catch
         {

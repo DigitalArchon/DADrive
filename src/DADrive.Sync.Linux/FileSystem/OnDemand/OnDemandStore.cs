@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.IO;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
+
+namespace DADrive.Sync.Linux.FileSystem.OnDemand;
+
+/// <summary>
+/// One folder with files on demand: its store (the folder the engine syncs, which the mount shows), and what its file
+/// layer, its watcher and DA Drive's service share about it. A file's content is fetched here, by the engine, when a
+/// program opens it through the mount (<see cref="FetchAsync"/>) or when it is to be kept on this computer.
+/// </summary>
+public sealed class OnDemandStore
+{
+    /// <summary>How long a fetch may go without a byte arriving before it is given up.</summary>
+    public static readonly TimeSpan DefaultNoProgressLimit = TimeSpan.FromSeconds(60);
+
+    private readonly ConcurrentDictionary<long, int> _held = new();
+    private readonly Dictionary<long, Fetch> _fetches = [];
+    private readonly Lock _lock = new();
+    private readonly ILogger _logger;
+    private IFileHydrationDemandHandler<long>? _handler;
+
+    /// <param name="path">The store's full path.</param>
+    public OnDemandStore(string path, ILogger logger, IContentWitness? contentWitness = null, TimeSpan? noProgressLimit = null)
+    {
+        if (!Path.IsPathRooted(path) || Path.TrimEndingDirectorySeparator(path).Length < 2)
+        {
+            throw new ArgumentException("A store's path must be a full path below the file system root", nameof(path));
+        }
+
+        StorePath = Path.TrimEndingDirectorySeparator(path);
+        _logger = logger;
+        ContentWitness = contentWitness;
+        NoProgressLimit = noProgressLimit ?? DefaultNoProgressLimit;
+    }
+
+    /// <summary>The store's full path.</summary>
+    public string StorePath { get; }
+
+    internal IContentWitness? ContentWitness { get; }
+
+    internal TimeSpan NoProgressLimit { get; }
+
+    /// <summary>
+    /// Told of each item the file layer made, moved, removed or emptied in the store, behind the mount: the file ID of the
+    /// folder it is (or was) in (0 when only the item itself changed), its name there, its own file ID, and whether it is
+    /// gone from there. The mount is to drop what it knew of it.
+    /// </summary>
+    public event Action<long, string, long, bool>? Changed;
+
+    internal void OnChanged(long parentId, string name, long id, bool gone) => Changed?.Invoke(parentId, name, id, gone);
+
+    /// <summary>Where the store is shown, while it is; null while it is not.</summary>
+    public string? MountPath { get; set; }
+
+    /// <summary>The place on the mount of an item of the store, by its store path; the store path while nothing is mounted.</summary>
+    public string ShownPath(string path)
+    {
+        if (MountPath is not { } mount)
+        {
+            return path;
+        }
+
+        var relative = Path.GetRelativePath(StorePath, path);
+
+        return relative == "." ? mount : relative.StartsWith("..", StringComparison.Ordinal) ? path : Path.Combine(mount, relative);
+    }
+
+    /// <summary>Whether the engine is running over the store, so that content can be fetched.</summary>
+    public bool IsConnected => Volatile.Read(ref _handler) is not null;
+
+    internal IFileHydrationDemandHandler<long>? Handler => Volatile.Read(ref _handler);
+
+    internal void Connect(IFileHydrationDemandHandler<long> handler) => Volatile.Write(ref _handler, handler);
+
+    internal void Disconnect()
+    {
+        Volatile.Write(ref _handler, null);
+        Fetch[] running;
+        lock (_lock)
+        {
+            running = [.. _fetches.Values];
+        }
+
+        foreach (var fetch in running)
+        {
+            fetch.Cancel();
+        }
+    }
+
+    // ---- What the watcher does not pass on --------------------------------------------------------------------------
+
+    /// <summary>
+    /// While the file layer changes a file itself (fetching it, emptying it, giving it the Drive's newer size and time),
+    /// the watcher's reports of it are not passed on: in between, the file has neither its old size and time nor its new
+    /// ones, and the engine would take that for an edit. The file layer causes one report when it is done.
+    /// </summary>
+    internal IDisposable Hold(long id)
+    {
+        _held.AddOrUpdate(id, 1, (_, n) => n + 1);
+
+        return new Release(this, id);
+    }
+
+    internal bool IsHeld(long id) => _held.ContainsKey(id);
+
+    private sealed class Release(OnDemandStore store, long id) : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                store._held.AddOrUpdate(id, 0, (_, n) => n - 1);
+                store._held.TryRemove(new KeyValuePair<long, int>(id, 0));
+            }
+        }
+    }
+
+    // ---- Fetching ----------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Fetches the content of a file of the store, by its path below the store and its inode number (what the mount knows
+    /// it by), and returns once it is here and checked whole. Several callers for one file share one fetch, which is given
+    /// up only when all of them have given up. A file whose content is here already returns at once.
+    /// </summary>
+    /// <param name="progress">Told the bytes that have arrived, as they arrive.</param>
+    /// <exception cref="FileSystemClientException{TId}">The content could not be fetched; the code says why.</exception>
+    public Task FetchAsync(string relativePath, ulong inode, IProgress<long>? progress, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(relativePath) || relativePath.StartsWith('/') || relativePath.Split('/').Any(part => !NameValidator.IsValid(part)))
+        {
+            throw new FileSystemClientException<long>("The path is not acceptable", FileSystemErrorCode.InvalidName, 0);
+        }
+
+        var path = Path.Combine(StorePath, relativePath);
+        var id = Hydration.IdOf(StorePath, path, expectedInode: inode, expectedId: null);
+
+        return JoinAsync(id, path, progress, cancellationToken);
+    }
+
+    private async Task JoinAsync(long id, string path, IProgress<long>? progress, CancellationToken cancellationToken)
+    {
+        Fetch fetch;
+        object waiter;
+        lock (_lock)
+        {
+            if (!_fetches.TryGetValue(id, out fetch!))
+            {
+                fetch = new Fetch(this, id, path);
+                _fetches[id] = fetch;
+                fetch.Start();
+            }
+
+            waiter = fetch.Join(progress);
+        }
+
+        try
+        {
+            await fetch.Done.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            fetch.Leave(waiter);
+            throw;
+        }
+        finally
+        {
+            fetch.Forget(waiter);
+        }
+    }
+
+    /// <summary>The engine's own wish to fetch a file (it is to be kept here): as a program's, with no one to tell.</summary>
+    internal Task FetchForEngineAsync(string path, long id, CancellationToken cancellationToken)
+    {
+        var relative = Path.GetRelativePath(StorePath, path);
+        if (relative == "." || relative.StartsWith("../", StringComparison.Ordinal) || relative.Split('/').Any(part => !NameValidator.IsValid(part)))
+        {
+            throw new FileSystemClientException<long>("The path is not inside the folder", FileSystemErrorCode.InvalidName, id);
+        }
+
+        _ = Hydration.IdOf(StorePath, path, expectedInode: null, expectedId: id);
+
+        return JoinAsync(id, path, progress: null, cancellationToken);
+    }
+
+    private void Finished(Fetch fetch)
+    {
+        lock (_lock)
+        {
+            if (_fetches.TryGetValue(fetch.Id, out var current) && current == fetch)
+            {
+                _fetches.Remove(fetch.Id);
+            }
+        }
+    }
+
+    /// <summary>One file being fetched, and who waits for it.</summary>
+    private sealed class Fetch(OnDemandStore store, long id, string path)
+    {
+        private readonly CancellationTokenSource _cancel = new();
+        private readonly List<Waiter> _waiting = [];
+        private long _arrived;
+
+        public long Id => id;
+
+        public Task Done { get; private set; } = Task.CompletedTask;
+
+        public void Start() => Done = Task.Run(RunAsync);
+
+        private sealed class Waiter(IProgress<long>? progress)
+        {
+            public IProgress<long>? Progress => progress;
+        }
+
+        public object Join(IProgress<long>? progress)
+        {
+            var waiter = new Waiter(progress);
+            lock (_waiting)
+            {
+                _waiting.Add(waiter);
+            }
+
+            return waiter;
+        }
+
+        /// <summary>A caller no longer waits: when none does, the fetch is given up.</summary>
+        public void Leave(object waiter)
+        {
+            bool none;
+            lock (_waiting)
+            {
+                _waiting.Remove((Waiter)waiter);
+                none = _waiting.Count == 0;
+            }
+
+            if (none)
+            {
+                Cancel();
+            }
+        }
+
+        public void Forget(object waiter)
+        {
+            lock (_waiting)
+            {
+                _waiting.Remove((Waiter)waiter);
+            }
+        }
+
+        public void Cancel()
+        {
+            try
+            {
+                _cancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private void Arrived(long bytes)
+        {
+            Interlocked.Exchange(ref _arrived, bytes);
+            Waiter[] waiting;
+            lock (_waiting)
+            {
+                waiting = [.. _waiting];
+            }
+
+            foreach (var waiter in waiting)
+            {
+                waiter.Progress?.Report(bytes);
+            }
+        }
+
+        private async Task RunAsync()
+        {
+            try
+            {
+                await new Hydration(store, id, path, Arrived, store._logger).RunAsync(_cancel.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                store.Finished(this);
+                _cancel.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Tells how much room a fetch of <paramref name="size"/> bytes would leave on the store's disk: an exception if it
+    /// would leave less than every download leaves (<see cref="DiskReserve"/>).
+    /// </summary>
+    internal static void ThrowIfNoRoom(SafeFd file, long size, long id)
+    {
+        if (DiskReserve.Spare(file) is { } spare && spare < size)
+        {
+            throw new FileSystemClientException<long>(DiskReserve.NoRoomText, FileSystemErrorCode.FreeSpaceExceeded, id);
+        }
+    }
+
+    internal static void Check(int result, string operation, long id)
+    {
+        if (result != 0)
+        {
+            throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), operation), id);
+        }
+    }
+}

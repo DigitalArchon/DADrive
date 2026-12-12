@@ -21,7 +21,9 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly string? _syncRootPath;
     private readonly WatchingState? _watchingState;
     private readonly ulong _syncRootFileSystemId;
+    private readonly OnDemand.OnDemandStore? _onDemand;
 
+    /// <param name="onDemand">For a folder with files on demand, its store: the engine then asks for the on-demand client.</param>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only.</param>
     /// <param name="furtherNames">The sync folder's further names, kept by its watcher: left out of listings.</param>
     /// <param name="skipped">Told what listings leave out that the user would expect synced.</param>
@@ -40,8 +42,10 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         SkippedEntries? skipped = null,
         string? syncRootPath = null,
         WatchingState? watchingState = null,
-        ulong syncRootFileSystemId = 0)
+        ulong syncRootFileSystemId = 0,
+        OnDemand.OnDemandStore? onDemand = null)
     {
+        _onDemand = onDemand;
         _watchingState = watchingState;
         _syncRootFileSystemId = syncRootFileSystemId;
         _syncRootPath = syncRootPath;
@@ -61,10 +65,15 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId);
     }
 
-    /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>
+    /// <summary>The client for a folder with files on demand: DA Drive's store of it, which its mount shows (see OnDemandStore).</summary>
     public IFileSystemClient<long> CreateOnDemandHydrationClient()
     {
-        throw new NotSupportedException("On-demand files are not supported; every synced file is fully present on disk.");
+        if (_onDemand is null)
+        {
+            throw new NotSupportedException("This sync folder is not one with files on demand");
+        }
+
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId, _onDemand);
     }
 
     public IPhotoFileSystemClient<long> CreatePhotoClient()
@@ -82,7 +91,9 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
     private readonly DateTime? _staleTemporariesBefore;
     private readonly WatchingState? _watchingState;
     private readonly ulong _rootFileSystemId;
+    private readonly OnDemand.OnDemandStore? _onDemand;
 
+    /// <param name="onDemand">For a folder with files on demand, its store, shared with its file client factory.</param>
     /// <param name="furtherNames">The sync folder's further names, shared with its file client factory.</param>
     /// <param name="watchingObserver">Told when watching the folder stops and when it starts again.</param>
     /// <param name="staleTemporariesBefore">When this run of the folder's sync began: unfinished downloads from before it are removed.</param>
@@ -95,8 +106,10 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
         IWatchingObserver? watchingObserver = null,
         DateTime? staleTemporariesBefore = null,
         WatchingState? watchingState = null,
-        ulong rootFileSystemId = 0)
+        ulong rootFileSystemId = 0,
+        OnDemand.OnDemandStore? onDemand = null)
     {
+        _onDemand = onDemand;
         _watchingState = watchingState;
         _rootFileSystemId = rootFileSystemId;
         _staleTemporariesBefore = staleTemporariesBefore;
@@ -106,5 +119,5 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
         _watchingObserver = watchingObserver;
     }
 
-    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames, _watchingObserver, _staleTemporariesBefore, _watchingState, _rootFileSystemId);
+    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames, _watchingObserver, _staleTemporariesBefore, _watchingState, _rootFileSystemId, _onDemand);
 }

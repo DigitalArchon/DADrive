@@ -38,7 +38,8 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
 
     public IFileSystemClient<long> CreateClassicClient() => new GuardedClient(_inner.CreateClassicClient(), _gate, _folderId, _countContents, _uploadRefusal);
 
-    public IFileSystemClient<long> CreateOnDemandHydrationClient() => _inner.CreateOnDemandHydrationClient();
+    /// <summary>A folder with files on demand is guarded as any other: removals held, damaged files not read for an upload.</summary>
+    public IFileSystemClient<long> CreateOnDemandHydrationClient() => new GuardedClient(_inner.CreateOnDemandHydrationClient(), _gate, _folderId, _countContents, _uploadRefusal);
 
     public IPhotoFileSystemClient<long> CreatePhotoClient() => _inner.CreatePhotoClient();
 

@@ -76,6 +76,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _rootPath;
+
+    /// <summary>Whether the tree is the store of a folder with files on demand: items are then seen as the engine sees them there.</summary>
+    private readonly bool _onDemand;
     private readonly Action<string>? _onUnnamable;
     private readonly DateTime? _staleTemporariesBefore;
     private readonly long _expectedRootId;
@@ -170,8 +173,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         FurtherNames? furtherNames = null,
         Action<string>? onUnnamable = null,
         DateTime? staleTemporariesBefore = null,
-        ulong expectedFileSystemId = 0)
+        ulong expectedFileSystemId = 0,
+        bool onDemand = false)
     {
+        _onDemand = onDemand;
         _expectedFileSystemId = expectedFileSystemId;
         _onUnnamable = onUnnamable;
         _staleTemporariesBefore = staleTemporariesBefore;
@@ -862,7 +867,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             }
         }
 
-        Emit(new WatcherEvent(change, id, directory.Id, name, isDirectory, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name), oldPath));
+        Emit(new WatcherEvent(change, id, directory.Id, name, isDirectory, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name), oldPath, Placeholder: stat.Placeholder, Marks: stat.Marks));
     }
 
     /// <summary>What was at <paramref name="name"/> in <paramref name="directory"/> is no longer there.</summary>
@@ -1220,7 +1225,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     ReportBackupSave(backupId);
                 }
 
-                Emit(new WatcherEvent(WatcherChange.CreatedOrMovedTo, id, directory.Id, newFile.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, newFile.Name)));
+                Emit(new WatcherEvent(WatcherChange.CreatedOrMovedTo, id, directory.Id, newFile.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, newFile.Name), Placeholder: stat.Placeholder, Marks: stat.Marks));
             }
         }
     }
@@ -1252,7 +1257,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         Volatile.Write(ref _newFilesHeld, _newFiles.Count + _backupSaves.Count);
         if (!backup.Removed && TryDescribe(directory, backup.BackupName, out var stat) && stat.Id == id)
         {
-            Emit(new WatcherEvent(WatcherChange.Moved, id, directory.Id, backup.BackupName, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, backup.BackupName), RelativePath(directory, backup.Name)));
+            Emit(new WatcherEvent(WatcherChange.Moved, id, directory.Id, backup.BackupName, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, backup.BackupName), RelativePath(directory, backup.Name), Placeholder: stat.Placeholder, Marks: stat.Marks));
 
             return;
         }
@@ -1321,7 +1326,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _recentChanges[id] = new RecentChange(now, directory.Id, name, Pending: false);
-        Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name)));
+        Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name), Placeholder: stat.Placeholder, Marks: stat.Marks));
     }
 
     private void FlushTrailingChanges()
@@ -1358,7 +1363,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 && stat.Kind == NodeKind.File)
             {
                 _recentChanges[id] = new RecentChange(now, directory.Id, recent.Name, Pending: false);
-                Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, recent.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, recent.Name)));
+                Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, recent.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, recent.Name), Placeholder: stat.Placeholder, Marks: stat.Marks));
             }
         }
     }
@@ -1613,7 +1618,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     {
         try
         {
-            return SyncExclusions.TryDescribeSyncable(directory.Fd.Value, name, _device, inSyncRoot: directory == _root, out stat, out _);
+            return SyncExclusions.TryDescribeSyncable(directory.Fd.Value, name, _device, inSyncRoot: directory == _root, out stat, out _, onDemand: _onDemand);
         }
         catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
         {

@@ -12,6 +12,7 @@ using DADrive.Encryption;
 using DADrive.Sync.Journal;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
 using DADrive.Sync.Linux.Tests;
 using DADrive.Sync.Safety;
 using DADrive.Sync.TestDrive;
@@ -41,7 +42,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     private readonly ulong _rootFileSystemId;
     private FolderSync? _sync;
 
-    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal, FakeDrive? drive = null, FolderKey? encrypted = null, Action<string>? makeRoot = null)
+    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal, FakeDrive? drive = null, FolderKey? encrypted = null, Action<string>? makeRoot = null, bool onDemand = false)
     {
         Drive = drive ?? new FakeDrive();
         EncryptionKey = encrypted;
@@ -56,6 +57,11 @@ internal sealed class EngineHarness : IAsyncDisposable
         _rootFolderId = root.FolderId;
         _rootFileSystemId = root.FileSystemId;
 
+        if (onDemand)
+        {
+            OnDemand = new OnDemandStore(LocalRoot, _log.CreateLogger<OnDemandStore>(), Content);
+        }
+
         Gate = new RemovalGate(
             () => [new SyncRootIdentity(LocalRoot, _rootFolderId, _rootFileSystemId)],
             new LinuxRootInspector(),
@@ -68,6 +74,9 @@ internal sealed class EngineHarness : IAsyncDisposable
             JournalOn = true;
         }
     }
+
+    /// <summary>For a folder with files on demand, its store (the local folder): what was fetched, and how.</summary>
+    public OnDemandStore? OnDemand { get; }
 
     /// <summary>The change journal, when the test turned it on.</summary>
     public ChangeJournal? Journal { get; }
@@ -116,9 +125,10 @@ internal sealed class EngineHarness : IAsyncDisposable
         bool journal = false,
         FakeDrive? drive = null,
         FolderKey? encrypted = null,
-        Action<string>? makeRoot = null)
+        Action<string>? makeRoot = null,
+        bool onDemand = false)
     {
-        var harness = new EngineHarness(brakeOptions, journal, drive, encrypted, makeRoot);
+        var harness = new EngineHarness(brakeOptions, journal, drive, encrypted, makeRoot, onDemand);
         try
         {
             prepare?.Invoke(harness);
@@ -228,6 +238,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         {
             Encrypted = EncryptionKey is null ? null : new EncryptedFolder(Drive.RootId, EncryptionKey),
             EncryptionWitness = Witness,
+            OnDemand = OnDemand,
         };
 
         sync.RootGone += (_, _) =>

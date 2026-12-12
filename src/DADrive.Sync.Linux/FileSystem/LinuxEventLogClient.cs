@@ -21,6 +21,9 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private readonly DateTime? _staleTemporariesBefore;
     private readonly ulong _rootFileSystemId;
     private readonly WatchingState? _watchingState;
+
+    /// <summary>The folder with files on demand whose store this watches; null for any other sync folder.</summary>
+    private readonly OnDemand.OnDemandStore? _onDemand;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
     private IRootDirectory<long>? _rootDirectory;
@@ -39,8 +42,10 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         IWatchingObserver? watchingObserver = null,
         DateTime? staleTemporariesBefore = null,
         WatchingState? watchingState = null,
-        ulong rootFileSystemId = 0)
+        ulong rootFileSystemId = 0,
+        OnDemand.OnDemandStore? onDemand = null)
     {
+        _onDemand = onDemand;
         _rootFileSystemId = rootFileSystemId;
         _staleTemporariesBefore = staleTemporariesBefore;
         _watchingState = watchingState;
@@ -125,7 +130,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private DirectoryTreeWatcher StartWatcher(IRootDirectory<long> rootDirectory)
     {
         DirectoryTreeWatcher? watcher = null;
-        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder), _staleTemporariesBefore, _rootFileSystemId);
+        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder), _staleTemporariesBefore, _rootFileSystemId, onDemand: _onDemand is not null);
         try
         {
             watcher.Start();
@@ -238,7 +243,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         });
     }
 
-    private static EventLogEntry<long> ToEntry(WatcherEvent e)
+    private EventLogEntry<long> ToEntry(WatcherEvent e)
     {
         var changeType = e.Change switch
         {
@@ -263,10 +268,61 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             OldPath = e.OldPath,
             Id = e.Id,
             ParentId = e.ParentId,
-            Attributes = LinuxAttributes.Of(e.IsDirectory),
+            Attributes = LinuxAttributes.Of(e.IsDirectory) | e.Marks,
             LastWriteTimeUtc = e.LastWriteTimeUtc,
             Size = e.IsDirectory ? null : e.Size,
+            PlaceholderState = _onDemand is null ? Proton.Drive.Shared.IO.PlaceholderState.NoStates
+                : e.IsDirectory ? Proton.Drive.Shared.IO.PlaceholderState.Placeholder | Proton.Drive.Shared.IO.PlaceholderState.InSync
+                : e.Placeholder,
         };
+    }
+
+    /// <summary>
+    /// In the store of a folder with files on demand: a report of a file the file layer is changing itself just now is not
+    /// passed on (it would show the file half way: see <see cref="OnDemand.OnDemandStore.Hold"/>), and every other report
+    /// of a file is brought up to date as it is passed on. The watcher looked at the file when it saw the change; the file
+    /// layer may have finished with it since, and a look taken half way through must not reach the engine after it.
+    /// Null for a report not passed on.
+    /// </summary>
+    private WatcherEvent? AsItIsNow(WatcherEvent e)
+    {
+        if (_onDemand is null || e.IsDirectory || e.Id == 0 || e.Change is not (WatcherChange.Changed or WatcherChange.CreatedOrMovedTo or WatcherChange.Moved))
+        {
+            return e;
+        }
+
+        if (_onDemand.IsHeld(e.Id))
+        {
+            return e.Change == WatcherChange.Moved ? e : null;
+        }
+
+        if (e.Path is not { Length: > 0 } relative || Path.GetFileName(relative) is not { Length: > 0 } name)
+        {
+            return e;
+        }
+
+        var parentPath = Path.GetDirectoryName(Path.Combine(_rootPath, relative))!;
+        var fd = Libc.OpenAt(Libc.AT_FDCWD, parentPath, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW | Libc.O_CLOEXEC, 0);
+        if (fd < 0)
+        {
+            return e;
+        }
+
+        using var parent = new SafeFd(fd);
+        try
+        {
+            var device = LinuxFs.Describe(parent).Device;
+            if (SyncExclusions.TryDescribeSyncable(parent.Value, name, device, inSyncRoot: false, out var now, out _, onDemand: true) && now.Id == e.Id && now.Kind == NodeKind.File)
+            {
+                // Looked at again: if the file layer took it up meanwhile, this report is not passed on either.
+                return _onDemand.IsHeld(e.Id) ? null : e with { Size = now.Size, LastWriteTimeUtc = now.LastWriteTimeUtc, Placeholder = now.Placeholder, Marks = now.Marks };
+            }
+        }
+        catch (LinuxIoException)
+        {
+        }
+
+        return e;
     }
 
     private void OnEvents(DirectoryTreeWatcher watcher, IReadOnlyList<WatcherEvent> events)
@@ -285,7 +341,12 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
                 _watchingObserver.Written(Path.Combine(_rootPath, written));
             }
 
-            entries[i] = ToEntry(events[i]);
+            entries[i] = AsItIsNow(events[i]) is { } passed ? ToEntry(passed) : null!;
+        }
+
+        if (entries.Any(entry => entry is null))
+        {
+            entries = [.. entries.Where(entry => entry is not null)];
         }
 
         LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<long>(entries));

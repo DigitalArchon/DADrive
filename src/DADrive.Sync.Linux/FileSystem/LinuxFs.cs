@@ -2,6 +2,7 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
+using Proton.Drive.Shared.IO;
 using DADrive.Sync.Linux.Interop;
 
 namespace DADrive.Sync.Linux.FileSystem;
@@ -48,6 +49,11 @@ internal enum NodeKind
 /// <summary>What one look at a file or folder found.</summary>
 /// <param name="Id">The file ID (see <see cref="FileId"/>); zero when <paramref name="Kind"/> is <see cref="NodeKind.Other"/>.</param>
 /// <param name="Device">The device number, which differs across mount points and btrfs subvolumes.</param>
+/// <param name="Placeholder">
+/// In a folder with files on demand, how the item stands (see <see cref="OnDemand.OnDemandView"/>): whether its content is
+/// here, and whether it is in sync. <see cref="PlaceholderState.NoStates"/> everywhere else.
+/// </param>
+/// <param name="Marks">In a folder with files on demand, "keep on this computer" and "free up space", as the engine's attributes.</param>
 internal readonly record struct NodeStat(
     long Id,
     NodeKind Kind,
@@ -56,7 +62,9 @@ internal readonly record struct NodeStat(
     ulong Device,
     uint Mode,
     uint LinkCount,
-    bool MountRoot = false);
+    bool MountRoot = false,
+    PlaceholderState Placeholder = PlaceholderState.NoStates,
+    FileAttributes Marks = 0);
 
 /// <summary>
 /// Thin, exact wrappers over the Linux file calls. Every lookup is relative to an open directory

@@ -32,6 +32,8 @@ internal enum WatcherChange
 /// <param name="Name">Its name now (for a deletion: the name it had).</param>
 /// <param name="Path">Its path relative to the watched root. For reading logs only; it can be out of date by the time it is used.</param>
 /// <param name="OldPath">For <see cref="WatcherChange.Moved"/>, the relative path it had before.</param>
+/// <param name="Placeholder">In the store of a folder with files on demand, how a file stands (see OnDemandView).</param>
+/// <param name="Marks">There, its "keep" and "free up space" marks.</param>
 internal readonly record struct WatcherEvent(
     WatcherChange Change,
     long Id = 0,
@@ -41,4 +43,6 @@ internal readonly record struct WatcherEvent(
     long Size = 0,
     DateTime LastWriteTimeUtc = default,
     string? Path = null,
-    string? OldPath = null);
+    string? OldPath = null,
+    Proton.Drive.Shared.IO.PlaceholderState Placeholder = Proton.Drive.Shared.IO.PlaceholderState.NoStates,
+    FileAttributes Marks = 0);

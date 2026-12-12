@@ -38,15 +38,19 @@ internal static class SyncExclusions
     /// </summary>
     /// <param name="unreadable">Set when the entry is a folder left out because it cannot be listed.</param>
     /// <returns>False if there is no such entry, or it does not take part in sync.</returns>
-    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable) =>
-        TryDescribeSyncable(dirFd, name, containingDevice, inSyncRoot, out stat, out unreadable, out _);
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, bool onDemand = false) =>
+        TryDescribeSyncable(dirFd, name, containingDevice, inSyncRoot, out stat, out unreadable, out _, onDemand);
 
     /// <param name="elsewhere">
     /// Set when the entry is a folder left out because it is the start of another file system: another disk or a
     /// network share mounted there, or a btrfs subvolume of its own. What is in it is the user's all the same, and
     /// they are told that it is not synced.
     /// </param>
-    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, out bool elsewhere)
+    /// <param name="onDemand">
+    /// Whether the folder is the store of a folder with files on demand: the entry is then described as the engine sees
+    /// it there (<see cref="OnDemand.OnDemandView"/>).
+    /// </param>
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, out bool elsewhere, bool onDemand = false)
     {
         unreadable = false;
         elsewhere = false;
@@ -73,6 +77,11 @@ internal static class SyncExclusions
         if (stat.Kind == NodeKind.File && stat.Size == DocumentPlaceholders.NoteBytes.Length)
         {
             _ = DocumentPlaceholders.PutBackTime(dirFd, name, ref stat);
+        }
+
+        if (onDemand)
+        {
+            stat = OnDemand.OnDemandView.Of(dirFd, name, stat);
         }
 
         return true;

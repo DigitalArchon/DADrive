@@ -1,0 +1,966 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The mount: DA Drive's store of an on-demand folder, passed through as it is, with one exception. A file whose
+//! content is not here yet (a placeholder: an empty file in the store, its Drive size in an extended attribute) shows
+//! its Drive size, and opening it waits until DA Drive has fetched and checked the whole file. Nothing ever reads a
+//! placeholder as a file full of zeros, and nothing sees a file while it is being fetched.
+//!
+//! Every item the kernel knows is held by an `O_PATH` descriptor, so a rename in the store (DA Drive's, or one made
+//! through the mount) never makes the mount act on another item than the one it was given. Each item is known by the
+//! inode number it has in the store, so a file ID on the mount is the file's ID in the store too.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, OsStr};
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use fuser::{
+    AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig,
+    LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
+};
+
+use crate::link::{Answer, Link};
+use crate::sys;
+
+/// What DA Drive knows of an item (DADrive.Sync.Linux's OnDemandState): `v1`, then words; `p=SIZE:TICKS` while the
+/// content is not here, SIZE and the time (in .NET ticks) being the Drive's.
+pub const STATE: &CStr = c"user.dadrive.state";
+
+/// The mark of a download in progress (the engine's temporary files, and DA Drive's own): such a file is not shown.
+pub const DOWNLOADING: &CStr = c"user.dadrive.download-in-progress";
+
+/// DA Drive's own attributes: never shown through the mount, never set through it.
+const OWN_PREFIX: &[u8] = b"user.dadrive.";
+
+/// How long the kernel may keep what it was told of an item before asking again. Short: DA Drive changes the store
+/// behind the mount, and says so, but a word that is lost must not leave the mount wrong for long.
+const TTL: Duration = Duration::from_secs(1);
+
+/// How long a fetch may go without word from the service before the program waiting for it is told it failed.
+const NO_WORD_LIMIT: Duration = Duration::from_secs(60);
+
+/// How often a program waiting for a fetch is looked at, to learn whether it gave up.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// The most programs that may wait for fetches at once; more are told to try again.
+const MOST_WAITING: usize = 256;
+
+struct Node {
+    fd: Arc<OwnedFd>,
+    lookups: u64,
+}
+
+struct Handle {
+    fd: OwnedFd,
+}
+
+pub struct Store {
+    root: Arc<OwnedFd>,
+    root_inode: u64,
+    device: u64,
+    root_path: Vec<u8>,
+    nodes: Mutex<HashMap<u64, Node>>,
+    handles: Mutex<HashMap<u64, Arc<Handle>>>,
+    directories: Mutex<HashMap<u64, Arc<Vec<(Vec<u8>, FileType, u64)>>>>,
+    next_handle: AtomicU64,
+    waiting: Arc<AtomicUsize>,
+    link: Arc<Link>,
+    uid: u32,
+    gid: u32,
+}
+
+fn errno(error: io::Error) -> Errno {
+    Errno::from_i32(error.raw_os_error().unwrap_or(libc::EIO))
+}
+
+fn to_time(seconds: i64, nanoseconds: i64) -> SystemTime {
+    if seconds >= 0 {
+        UNIX_EPOCH + Duration::new(seconds as u64, nanoseconds as u32)
+    } else {
+        UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()) + Duration::from_nanos(nanoseconds as u64)
+    }
+}
+
+fn to_timespec(time: Option<TimeOrNow>) -> libc::timespec {
+    match time {
+        None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        Some(TimeOrNow::Now) => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
+        Some(TimeOrNow::SpecificTime(time)) => match time.duration_since(UNIX_EPOCH) {
+            Ok(since) => libc::timespec { tv_sec: since.as_secs() as libc::time_t, tv_nsec: since.subsec_nanos() as libc::c_long },
+            Err(before) => {
+                let before = before.duration();
+                let mut seconds = -(before.as_secs() as i64);
+                let mut nanoseconds = -(before.subsec_nanos() as i64);
+                if nanoseconds < 0 {
+                    seconds -= 1;
+                    nanoseconds += 1_000_000_000;
+                }
+                libc::timespec { tv_sec: seconds as libc::time_t, tv_nsec: nanoseconds as libc::c_long }
+            }
+        },
+    }
+}
+
+fn kind_of(mode: libc::mode_t) -> FileType {
+    match mode & libc::S_IFMT {
+        libc::S_IFDIR => FileType::Directory,
+        libc::S_IFREG => FileType::RegularFile,
+        libc::S_IFLNK => FileType::Symlink,
+        libc::S_IFIFO => FileType::NamedPipe,
+        libc::S_IFSOCK => FileType::Socket,
+        libc::S_IFCHR => FileType::CharDevice,
+        _ => FileType::BlockDevice,
+    }
+}
+
+fn kind_of_entry(kind: u8) -> FileType {
+    match kind {
+        libc::DT_DIR => FileType::Directory,
+        libc::DT_LNK => FileType::Symlink,
+        libc::DT_FIFO => FileType::NamedPipe,
+        libc::DT_SOCK => FileType::Socket,
+        libc::DT_CHR => FileType::CharDevice,
+        libc::DT_BLK => FileType::BlockDevice,
+        _ => FileType::RegularFile,
+    }
+}
+
+/// Whether a name is one the engine (or DA Drive) gives a download while it is written: `.~name-Temp-ab12cd.tmp`.
+pub fn named_as_download(name: &[u8]) -> bool {
+    if name.len() < 16 || !name.starts_with(b".~") || !name.ends_with(b".tmp") {
+        return false;
+    }
+    let stem = &name[..name.len() - 4];
+    let Some(at) = stem.windows(6).rposition(|w| w == b"-Temp-") else {
+        return false;
+    };
+    let suffix = &stem[at + 6..];
+    (6..=12).contains(&suffix.len()) && suffix.iter().all(u8::is_ascii_alphanumeric)
+}
+
+/// The Drive size a placeholder carries, if `fd` holds one. A state that cannot be read is taken for a placeholder
+/// of no size: opening it asks DA Drive, which refuses, rather than showing an empty file as the Drive's.
+pub fn placeholder_size(fd: RawFd) -> Option<u64> {
+    let value = match sys::get_xattr(fd, STATE) {
+        Ok(Some(value)) => value,
+        Ok(None) => return None,
+        Err(_) => return Some(0),
+    };
+    parse_state(&value).unwrap_or(Some(0))
+}
+
+/// The Drive size in a state (None if the content is here), or None if the state cannot be read.
+fn parse_state(value: &[u8]) -> Option<Option<u64>> {
+    let text = std::str::from_utf8(value).ok()?;
+    let mut words = text.split(' ');
+    if words.next()? != "v1" {
+        return None;
+    }
+    let mut size = None;
+    for word in words {
+        if let Some(pair) = word.strip_prefix("p=") {
+            let (number, ticks) = pair.split_once(':')?;
+            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            if size.is_some() || !digits(number) || !digits(ticks) {
+                return None;
+            }
+            size = Some(number.parse().ok()?);
+        }
+    }
+    Some(size)
+}
+
+/// Whether the program (a thread of it) that waits for a fetch has ended, or been told to end: killed, or sent a
+/// signal that ends it, which it neither blocks nor catches. A signal it catches is no reason to give up: the
+/// fetch goes on, and the program gets its file.
+fn gave_up(pid: u32) -> bool {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return true;
+    };
+
+    let field = |name: &str| -> u64 {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|value| u64::from_str_radix(value.trim(), 16).ok())
+            .unwrap_or(0)
+    };
+
+    if status.lines().any(|line| line.starts_with("State:") && (line.contains("zombie") || line.contains("dead"))) {
+        return true;
+    }
+
+    let pending = (field("SigPnd:") | field("ShdPnd:")) & !field("SigBlk:");
+    let bit = |signal: i32| 1u64 << (signal - 1);
+    if pending & bit(libc::SIGKILL) != 0 {
+        return true;
+    }
+
+    let ending = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGPIPE, libc::SIGALRM, libc::SIGUSR1, libc::SIGUSR2]
+        .iter()
+        .fold(0u64, |all, signal| all | bit(*signal));
+    pending & ending & !field("SigCgt:") & !field("SigIgn:") != 0
+}
+
+fn program_of(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|name| name.trim().to_string()).unwrap_or_default()
+}
+
+impl Store {
+    pub fn open(store: &Path, link: Arc<Link>) -> io::Result<Store> {
+        let path = sys::cstr(store.as_os_str())?;
+        let root = sys::open_at(libc::AT_FDCWD, &path, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0)?;
+        let stat = sys::stat_fd(root.as_raw_fd())?;
+        let root_path = sys::path_of(root.as_raw_fd())?;
+        let root = Arc::new(root);
+
+        let mut nodes = HashMap::new();
+        nodes.insert(INodeNo::ROOT.0, Node { fd: root.clone(), lookups: u64::MAX / 2 });
+
+        Ok(Store {
+            root,
+            root_inode: stat.st_ino,
+            device: stat.st_dev,
+            root_path,
+            nodes: Mutex::new(nodes),
+            handles: Mutex::new(HashMap::new()),
+            directories: Mutex::new(HashMap::new()),
+            next_handle: AtomicU64::new(1),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            link,
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        })
+    }
+
+    /// The number the kernel knows a store inode by: its own, but the store's top is always 1, and an item whose
+    /// number is 1 (no file system DA Drive takes gives one) takes the top's.
+    fn to_kernel(&self, inode: u64) -> u64 {
+        if inode == self.root_inode {
+            INodeNo::ROOT.0
+        } else if inode == INodeNo::ROOT.0 {
+            self.root_inode
+        } else {
+            inode
+        }
+    }
+
+    pub fn known(&self, store_inode: u64) -> Option<INodeNo> {
+        let inode = self.to_kernel(store_inode);
+        self.nodes.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&inode).then_some(INodeNo(inode))
+    }
+
+    fn node(&self, inode: INodeNo) -> Result<Arc<OwnedFd>, Errno> {
+        self.nodes.lock().unwrap_or_else(|e| e.into_inner()).get(&inode.0).map(|n| n.fd.clone()).ok_or(Errno::ENOENT)
+    }
+
+    fn handle(&self, fh: FileHandle) -> Result<Arc<Handle>, Errno> {
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).get(&fh.0).cloned().ok_or(Errno::EBADF)
+    }
+
+    fn add_handle(&self, fd: OwnedFd) -> FileHandle {
+        let id = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Handle { fd }));
+        FileHandle(id)
+    }
+
+    /// What the kernel is told of an item. The store's top is item 1 to the kernel, but shows its own inode number, as
+    /// every other item does: a file ID read on the mount is the one read in the store.
+    fn attr(&self, st: &libc::stat, fd: RawFd) -> FileAttr {
+        let kind = kind_of(st.st_mode);
+        let (size, blocks) = match (kind, placeholder_size_of(kind, fd)) {
+            (FileType::RegularFile, Some(size)) => (size, 0),
+            _ => (st.st_size as u64, st.st_blocks as u64),
+        };
+
+        FileAttr {
+            ino: INodeNo(self.to_kernel(st.st_ino)),
+            size,
+            blocks,
+            atime: to_time(st.st_atime, st.st_atime_nsec),
+            mtime: to_time(st.st_mtime, st.st_mtime_nsec),
+            ctime: to_time(st.st_ctime, st.st_ctime_nsec),
+            crtime: UNIX_EPOCH,
+            kind,
+            perm: (st.st_mode & 0o7777) as u16,
+            nlink: st.st_nlink as u32,
+            uid: st.st_uid,
+            gid: st.st_gid,
+            rdev: st.st_rdev as u32,
+            blksize: st.st_blksize as u32,
+            flags: 0,
+        }
+    }
+
+    /// Whether an entry of a folder is left out of its listing: a download still being written. It can still be
+    /// looked up by its name, which only DA Drive knows: DA Drive renames a file it made in the store into its place
+    /// through the mount, so that programs watching the folder see it arrive.
+    fn hidden(&self, dir: RawFd, name: &[u8]) -> bool {
+        if !named_as_download(name) {
+            return false;
+        }
+        let Ok(name) = CString::new(name) else {
+            return true;
+        };
+        match sys::open_at(dir, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+            Ok(fd) => matches!(sys::get_xattr(fd.as_raw_fd(), DOWNLOADING), Ok(Some(_))),
+            Err(_) => true,
+        }
+    }
+
+    /// Looks up a name in a folder and makes the kernel know it (one more lookup to forget).
+    fn enter(&self, parent: &OwnedFd, name: &OsStr) -> Result<FileAttr, Errno> {
+        let cname = sys::cstr(name).map_err(errno)?;
+        let fd = sys::open_at(parent.as_raw_fd(), &cname, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
+        let st = sys::stat_fd(fd.as_raw_fd()).map_err(errno)?;
+        if st.st_dev != self.device {
+            // Another file system mounted inside the store: never DA Drive's, never shown.
+            return Err(Errno::ENOENT);
+        }
+
+        let attr = self.attr(&st, fd.as_raw_fd());
+        let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        nodes
+            .entry(attr.ino.0)
+            .and_modify(|node| node.lookups += 1)
+            .or_insert_with(|| Node { fd: Arc::new(fd), lookups: 1 });
+        Ok(attr)
+    }
+
+    /// The path of an item below the store's top, for the service: None if it is not there any more.
+    fn relative_path(&self, fd: RawFd) -> Option<String> {
+        let path = sys::path_of(fd).ok()?;
+        if path.ends_with(b" (deleted)") {
+            return None;
+        }
+        let rest = path.strip_prefix(self.root_path.as_slice())?.strip_prefix(b"/")?;
+        String::from_utf8(rest.to_vec()).ok()
+    }
+
+    /// Opens a file of the store for a program, once its content is here: what `then` is given is the open file.
+    /// A placeholder is fetched first, on a thread of its own; the kernel thread that asked is free meanwhile.
+    fn when_here<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, then: F)
+    where
+        F: FnOnce(Result<OwnedFd, Errno>) + Send + 'static,
+    {
+        match self.open_present(&node, flags) {
+            Ok(Some(fd)) => return then(Ok(fd)),
+            Ok(None) => {}
+            Err(e) => return then(Err(e)),
+        }
+
+        if self.waiting.fetch_add(1, Ordering::AcqRel) >= MOST_WAITING {
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+            return then(Err(Errno::EAGAIN));
+        }
+
+        let store = self.clone();
+        let pid = req.pid();
+        let spawned = std::thread::Builder::new().name("fetch".into()).spawn(move || {
+            let result = store.fetch(&node, pid).and_then(|()| match store.open_present(&node, flags) {
+                Ok(Some(fd)) => Ok(fd),
+                // Emptied again at once (space freed): the program is told, rather than waiting on.
+                Ok(None) => Err(Errno::EAGAIN),
+                Err(e) => Err(e),
+            });
+            store.waiting.fetch_sub(1, Ordering::AcqRel);
+            then(result);
+        });
+        if spawned.is_err() {
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Opens a file whose content is here, holding a shared lock on it while it is open (DA Drive frees no space a
+    /// program is using). None if it is a placeholder.
+    fn open_present(&self, node: &OwnedFd, flags: i32) -> Result<Option<OwnedFd>, Errno> {
+        if placeholder_size(node.as_raw_fd()).is_some() {
+            return Ok(None);
+        }
+
+        let fd = sys::reopen(node.as_raw_fd(), flags).map_err(errno)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match sys::flock(fd.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) {
+                Ok(()) => break,
+                Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => return Err(Errno::EBUSY),
+                Err(e) => return Err(errno(e)),
+            }
+        }
+
+        // Emptied while the lock was waited for: fetched again.
+        if placeholder_size(node.as_raw_fd()).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(fd))
+    }
+
+    /// Asks the service for a placeholder's content and waits for it: while the service says it is on its way, and
+    /// while the program waiting still wants it.
+    fn fetch(&self, node: &OwnedFd, pid: u32) -> Result<(), Errno> {
+        let Some(path) = self.relative_path(node.as_raw_fd()) else {
+            return Err(Errno::ENOENT);
+        };
+        let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
+        let (id, answers) = self.link.fetch(st.st_ino, &path, pid, &program_of(pid));
+        let mut last_word = Instant::now();
+        loop {
+            match answers.recv_timeout(LOOK_EVERY) {
+                Ok(Answer::Done) => return Ok(()),
+                Ok(Answer::Failed(code)) => return Err(Errno::from_i32(code)),
+                Ok(Answer::Progress) => last_word = Instant::now(),
+                Err(RecvTimeoutError::Disconnected) => return Err(Errno::EIO),
+                Err(RecvTimeoutError::Timeout) => {
+                    if gave_up(pid) {
+                        self.link.give_up(id);
+                        return Err(Errno::EINTR);
+                    }
+                    if last_word.elapsed() > NO_WORD_LIMIT {
+                        self.link.give_up(id);
+                        return Err(Errno::ETIMEDOUT);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The kernel's knowledge of an item DA Drive changed in the store is dropped, so that it is asked anew.
+    pub fn forget_changed(&self, notifier: &fuser::Notifier, parent: u64, name: &[u8], inode: u64, gone: bool) {
+        let name = OsStr::from_bytes(name);
+        let parent = if parent == 0 { Some(INodeNo::ROOT) } else { self.known(parent) };
+        let child = if inode == 0 { None } else { self.known(inode) };
+        if let Some(parent) = parent {
+            match (gone, child) {
+                // Tells programs watching the folder that the item is gone, as a removal through the mount would.
+                (true, Some(child)) => {
+                    let _ = notifier.delete(parent, child, name);
+                }
+                _ => {
+                    let _ = notifier.inval_entry(parent, name);
+                }
+            }
+        }
+        if let Some(child) = child {
+            let _ = notifier.inval_inode(child, 0, 0);
+        }
+    }
+}
+
+fn placeholder_size_of(kind: FileType, fd: RawFd) -> Option<u64> {
+    if kind == FileType::RegularFile {
+        placeholder_size(fd)
+    } else {
+        None
+    }
+}
+
+fn own_name(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(OWN_PREFIX)
+}
+
+/// Only a program's own attributes in the user namespace go through: the store's own are DA Drive's, and others
+/// (access lists, security labels) mean nothing on the mount.
+fn passed_name(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b"user.") && !own_name(name)
+}
+
+/// The filesystem the kernel is given: the store, shared by every request thread.
+pub struct Mount(pub Arc<Store>);
+
+impl Filesystem for Mount {
+    fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
+        let _ = config.set_max_write(1024 * 1024);
+        let _ = config.set_max_readahead(1024 * 1024);
+        Ok(())
+    }
+
+    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        let store = &self.0;
+        match store.node(parent).and_then(|p| store.enter(&p, name)) {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
+        if ino == INodeNo::ROOT {
+            return;
+        }
+        let mut nodes = self.0.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(node) = nodes.get_mut(&ino.0) {
+            node.lookups = node.lookups.saturating_sub(nlookup);
+            if node.lookups == 0 {
+                nodes.remove(&ino.0);
+            }
+        }
+    }
+
+    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        let store = &self.0;
+        match store.node(ino).and_then(|fd| sys::stat_fd(fd.as_raw_fd()).map(|st| store.attr(&st, fd.as_raw_fd())).map_err(errno)) {
+            Ok(mut attr) => {
+                if ino == INodeNo::ROOT {
+                    attr.ino = INodeNo(store.root_inode);
+                }
+                reply.attr(&TTL, &attr)
+            }
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn setattr(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        _ctime: Option<SystemTime>,
+        fh: Option<FileHandle>,
+        _crtime: Option<SystemTime>,
+        _chgtime: Option<SystemTime>,
+        _bkuptime: Option<SystemTime>,
+        _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
+        reply: ReplyAttr,
+    ) {
+        let store = self.0.clone();
+        let node = match store.node(ino) {
+            Ok(node) => node,
+            Err(e) => return reply.error(e),
+        };
+
+        if uid.is_some_and(|u| u != store.uid) || gid.is_some_and(|g| g != store.gid) {
+            return reply.error(Errno::EPERM);
+        }
+
+        if let Some(mode) = mode {
+            if let Err(e) = sys::chmod(node.as_raw_fd(), mode & 0o7777) {
+                return reply.error(errno(e));
+            }
+        }
+
+        let finish = {
+            let store = store.clone();
+            let node = node.clone();
+            move |opened: Option<&OwnedFd>| -> Result<FileAttr, Errno> {
+                if let Some(size) = size {
+                    match (opened, fh.and_then(|fh| store.handle(fh).ok())) {
+                        (_, Some(handle)) => sys::truncate(handle.fd.as_raw_fd(), size).map_err(errno)?,
+                        (Some(fd), None) => sys::truncate(fd.as_raw_fd(), size).map_err(errno)?,
+                        (None, None) => {
+                            let fd = sys::reopen(node.as_raw_fd(), libc::O_WRONLY).map_err(errno)?;
+                            sys::truncate(fd.as_raw_fd(), size).map_err(errno)?;
+                        }
+                    }
+                }
+                if atime.is_some() || mtime.is_some() {
+                    sys::set_times(node.as_raw_fd(), to_timespec(atime), to_timespec(mtime)).map_err(errno)?;
+                }
+                let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
+                Ok(store.attr(&st, node.as_raw_fd()))
+            }
+        };
+
+        // A file's length or times are its content's: a placeholder's is fetched before either is changed.
+        let changes_content = size.is_some() || atime.is_some() || mtime.is_some();
+        let st = match sys::stat_fd(node.as_raw_fd()) {
+            Ok(st) => st,
+            Err(e) => return reply.error(errno(e)),
+        };
+        if changes_content && kind_of(st.st_mode) == FileType::RegularFile && placeholder_size(node.as_raw_fd()).is_some() {
+            let flags = if size.is_some() { libc::O_WRONLY } else { libc::O_RDONLY };
+            store.when_here(req, node, flags, move |opened| match opened.and_then(|fd| finish(Some(&fd))) {
+                Ok(attr) => reply.attr(&TTL, &attr),
+                Err(e) => reply.error(e),
+            });
+            return;
+        }
+
+        match finish(None) {
+            Ok(attr) => reply.attr(&TTL, &attr),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        match self.0.node(ino).and_then(|fd| sys::read_link(fd.as_raw_fd()).map_err(errno)) {
+            Ok(target) => reply.data(&target),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn mknod(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _rdev: u32, _owner: fuser::Owner, reply: ReplyEntry) {
+        // Only plain files: pipes, sockets and devices are never synced, and have no place on a drive.
+        if mode & libc::S_IFMT != libc::S_IFREG {
+            return reply.error(Errno::EPERM);
+        }
+        let store = &self.0;
+        let result = store.node(parent).and_then(|p| {
+            let cname = sys::cstr(name).map_err(errno)?;
+            sys::open_at(p.as_raw_fd(), &cname, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
+            store.enter(&p, name)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _owner: fuser::Owner, reply: ReplyEntry) {
+        let store = &self.0;
+        let result = store.node(parent).and_then(|p| {
+            let cname = sys::cstr(name).map_err(errno)?;
+            sys::mkdir_at(p.as_raw_fd(), &cname, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
+            store.enter(&p, name)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, 0, reply);
+    }
+
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, libc::AT_REMOVEDIR, reply);
+    }
+
+    fn symlink(&self, _req: &Request, parent: INodeNo, link_name: &OsStr, target: &Path, _owner: fuser::Owner, reply: ReplyEntry) {
+        let store = &self.0;
+        let result = store.node(parent).and_then(|p| {
+            let cname = sys::cstr(link_name).map_err(errno)?;
+            let ctarget = sys::cstr(target.as_os_str()).map_err(errno)?;
+            sys::symlink_at(&ctarget, p.as_raw_fd(), &cname).map_err(errno)?;
+            store.enter(&p, link_name)
+        });
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn rename(&self, _req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, _owner: Option<fuser::Owner>, reply: ReplyEmpty) {
+        if flags.contains(RenameFlags::RENAME_WHITEOUT) {
+            return reply.error(Errno::EINVAL);
+        }
+        let store = &self.0;
+        let result = (|| {
+            let from = store.node(parent)?;
+            let to = store.node(newparent)?;
+            // Nothing is put in the place of a download in progress.
+            if store.hidden(to.as_raw_fd(), newname.as_bytes()) {
+                return Err(Errno::EEXIST);
+            }
+            let cname = sys::cstr(name).map_err(errno)?;
+            let cnew = sys::cstr(newname).map_err(errno)?;
+            sys::rename_at(from.as_raw_fd(), &cname, to.as_raw_fd(), &cnew, flags.bits()).map_err(errno)
+        })();
+        match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry) {
+        let store = &self.0;
+        let result = (|| {
+            let fd = store.node(ino)?;
+            let parent = store.node(newparent)?;
+            let cname = sys::cstr(newname).map_err(errno)?;
+            sys::link_at(fd.as_raw_fd(), parent.as_raw_fd(), &cname).map_err(errno)?;
+            store.enter(&parent, newname)
+        })();
+        match result {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn open(&self, req: &Request, ino: INodeNo, flags: OpenFlags, _kill_suid_gid: bool, reply: ReplyOpen) {
+        let store = self.0.clone();
+        let node = match store.node(ino) {
+            Ok(node) => node,
+            Err(e) => return reply.error(e),
+        };
+        let registered = store.clone();
+        store.when_here(req, node, flags.0, move |opened| match opened {
+            Ok(fd) => reply.opened(registered.add_handle(fd), FopenFlags::empty()),
+            Err(e) => reply.error(e),
+        });
+    }
+
+    fn read(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, size: u32, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyData) {
+        let result = self.0.handle(fh).and_then(|handle| {
+            let mut buffer = vec![0u8; size as usize];
+            let length = sys::pread(handle.fd.as_raw_fd(), &mut buffer, offset).map_err(errno)?;
+            buffer.truncate(length);
+            Ok(buffer)
+        });
+        match result {
+            Ok(data) => reply.data(&data),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn write(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyWrite) {
+        match self.0.handle(fh).and_then(|handle| sys::pwrite(handle.fd.as_raw_fd(), data, offset).map_err(errno)) {
+            Ok(written) => reply.written(written as u32),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lock_owner: LockOwner, reply: ReplyEmpty) {
+        reply.ok();
+    }
+
+    fn release(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, _flags: OpenFlags, _lock_owner: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
+        self.0.handles.lock().unwrap_or_else(|e| e.into_inner()).remove(&fh.0);
+        reply.ok();
+    }
+
+    fn fsync(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, datasync: bool, reply: ReplyEmpty) {
+        match self.0.handle(fh).and_then(|handle| sys::fsync(handle.fd.as_raw_fd(), datasync).map_err(errno)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        let store = &self.0;
+        let result = store.node(ino).and_then(|fd| {
+            let entries = sys::read_dir(fd.as_raw_fd()).map_err(errno)?;
+            let shown: Vec<(Vec<u8>, FileType, u64)> = entries
+                .into_iter()
+                .filter(|(name, _, _)| !store.hidden(fd.as_raw_fd(), name))
+                .map(|(name, kind, inode)| (name, kind_of_entry(kind), store.to_kernel(inode)))
+                .collect();
+            let id = store.next_handle.fetch_add(1, Ordering::Relaxed);
+            store.directories.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(shown));
+            Ok(FileHandle(id))
+        });
+        match result {
+            Ok(fh) => reply.opened(fh, FopenFlags::empty()),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn readdir(&self, _req: &Request, ino: INodeNo, fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
+        let Some(entries) = self.0.directories.lock().unwrap_or_else(|e| e.into_inner()).get(&fh.0).cloned() else {
+            return reply.error(Errno::EBADF);
+        };
+
+        let mut at = offset;
+        if at == 0 {
+            if reply.add(ino, 1, FileType::Directory, ".") {
+                return reply.ok();
+            }
+            at = 1;
+        }
+        if at == 1 {
+            if reply.add(INodeNo::ROOT, 2, FileType::Directory, "..") {
+                return reply.ok();
+            }
+            at = 2;
+        }
+        for (index, (name, kind, inode)) in entries.iter().enumerate().skip((at - 2) as usize) {
+            if reply.add(INodeNo(*inode), index as u64 + 3, *kind, OsStr::from_bytes(name)) {
+                break;
+            }
+        }
+        reply.ok();
+    }
+
+    fn releasedir(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, _flags: OpenFlags, reply: ReplyEmpty) {
+        self.0.directories.lock().unwrap_or_else(|e| e.into_inner()).remove(&fh.0);
+        reply.ok();
+    }
+
+    fn fsyncdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, datasync: bool, reply: ReplyEmpty) {
+        let result = self.0.node(ino).and_then(|fd| {
+            let dir = sys::reopen(fd.as_raw_fd(), libc::O_RDONLY | libc::O_DIRECTORY).map_err(errno)?;
+            sys::fsync(dir.as_raw_fd(), datasync).map_err(errno)
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
+        match sys::statvfs(self.0.root.as_raw_fd()) {
+            Ok(st) => reply.statfs(st.f_blocks, st.f_bfree, st.f_bavail, st.f_files, st.f_ffree, st.f_bsize as u32, st.f_namemax as u32, st.f_frsize as u32),
+            Err(e) => reply.error(errno(e)),
+        }
+    }
+
+    fn setxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, value: &[u8], flags: i32, _position: u32, reply: ReplyEmpty) {
+        if !passed_name(name) {
+            return reply.error(if own_name(name) { Errno::EPERM } else { Errno::ENOTSUP });
+        }
+        let result = self.0.node(ino).and_then(|fd| {
+            let cname = sys::cstr(name).map_err(errno)?;
+            sys::set_xattr(fd.as_raw_fd(), &cname, value, flags).map_err(errno)
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
+        if !passed_name(name) {
+            return reply.error(Errno::NO_XATTR);
+        }
+        let result = self.0.node(ino).and_then(|fd| {
+            let cname = sys::cstr(name).map_err(errno)?;
+            let mut buffer = vec![0u8; size as usize];
+            let length = sys::get_xattr_raw(fd.as_raw_fd(), &cname, &mut buffer).map_err(errno)?;
+            buffer.truncate(length);
+            Ok((length, buffer))
+        });
+        match result {
+            Ok((length, _)) if size == 0 => reply.size(length as u32),
+            Ok((_, data)) => reply.data(&data),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+        let result = self.0.node(ino).and_then(|fd| {
+            let mut buffer = vec![0u8; 64 * 1024];
+            let length = sys::list_xattr_raw(fd.as_raw_fd(), &mut buffer).map_err(errno)?;
+            let shown: Vec<u8> = buffer[..length]
+                .split(|b| *b == 0)
+                .filter(|name| !name.is_empty() && passed_name(OsStr::from_bytes(name)))
+                .flat_map(|name| name.iter().copied().chain(std::iter::once(0)))
+                .collect();
+            Ok(shown)
+        });
+        match result {
+            Ok(list) if size == 0 => reply.size(list.len() as u32),
+            Ok(list) if list.len() > size as usize => reply.error(Errno::ERANGE),
+            Ok(list) => reply.data(&list),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if !passed_name(name) {
+            return reply.error(if own_name(name) { Errno::EPERM } else { Errno::NO_XATTR });
+        }
+        let result = self.0.node(ino).and_then(|fd| {
+            let cname = sys::cstr(name).map_err(errno)?;
+            sys::remove_xattr(fd.as_raw_fd(), &cname).map_err(errno)
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn access(&self, _req: &Request, _ino: INodeNo, _mask: AccessFlags, reply: ReplyEmpty) {
+        // The kernel checks permissions itself (default_permissions).
+        reply.ok();
+    }
+
+    fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, flags: i32, _kill_suid_gid: bool, _owner: fuser::Owner, reply: ReplyCreate) {
+        let store = &self.0;
+        let result = (|| {
+            let p = store.node(parent)?;
+            let cname = sys::cstr(name).map_err(errno)?;
+            let fd = sys::open_at(p.as_raw_fd(), &cname, flags | libc::O_CREAT | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
+            // Created now, or there already: either way the program holds it open from here, as any program would.
+            let attr = store.enter(&p, name)?;
+            if placeholder_size(fd.as_raw_fd()).is_some() {
+                // A placeholder opened by its name with O_CREAT: as a plain open, it waits for its content.
+                return Err(Errno::EAGAIN);
+            }
+            sys::flock(fd.as_raw_fd(), libc::LOCK_SH).map_err(errno)?;
+            Ok((attr, store.add_handle(fd)))
+        })();
+        match result {
+            Ok((attr, fh)) => reply.created(&TTL, &attr, Generation(0), fh, FopenFlags::empty()),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn fallocate(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, length: u64, mode: i32, reply: ReplyEmpty) {
+        match self.0.handle(fh).and_then(|handle| sys::fallocate(handle.fd.as_raw_fd(), mode, offset, length).map_err(errno)) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn lseek(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: i64, whence: i32, reply: ReplyLseek) {
+        match self.0.handle(fh).and_then(|handle| sys::lseek(handle.fd.as_raw_fd(), offset, whence).map_err(errno)) {
+            Ok(at) => reply.offset(at),
+            Err(e) => reply.error(e),
+        }
+    }
+}
+
+impl Mount {
+    fn remove(&self, parent: INodeNo, name: &OsStr, flags: i32, reply: ReplyEmpty) {
+        let store = &self.0;
+        let result = store.node(parent).and_then(|p| {
+            if store.hidden(p.as_raw_fd(), name.as_bytes()) {
+                return Err(Errno::ENOENT);
+            }
+            let cname = sys::cstr(name).map_err(errno)?;
+            sys::unlink_at(p.as_raw_fd(), &cname, flags).map_err(errno)
+        });
+        match result {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_are_told_by_their_names() {
+        assert!(named_as_download(b".~photo.jpg-Temp-ab12CD.tmp"));
+        assert!(named_as_download(b".~a-Temp-abcdef123456.tmp"));
+        assert!(!named_as_download(b".~a-Temp-abc.tmp"));
+        assert!(!named_as_download(b"photo.jpg"));
+        assert!(!named_as_download(b".~a-Temp-ab_2cd.tmp"));
+        assert!(!named_as_download(b"~a-Temp-ab12cd.tmp"));
+    }
+
+    #[test]
+    fn states_are_read_as_dadrive_writes_them() {
+        assert_eq!(parse_state(b"v1"), Some(None));
+        assert_eq!(parse_state(b"v1 p=12345:638000000000000000 k s=12345:638000000000000000"), Some(Some(12345)));
+        assert_eq!(parse_state(b"v1 p=12345"), None);
+        assert_eq!(parse_state(b"v1 k f"), Some(None));
+        assert_eq!(parse_state(b"v2 p=1"), None);
+        assert_eq!(parse_state(b"v1 p="), None);
+        assert_eq!(parse_state(b"v1 p=-1"), None);
+        assert_eq!(parse_state(b"v1 p=1:0 p=2:0"), None);
+    }
+
+    #[test]
+    fn a_reader_that_ended_gave_up() {
+        assert!(gave_up(u32::MAX - 1));
+        assert!(!gave_up(std::process::id()));
+    }
+}

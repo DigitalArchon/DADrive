@@ -22,6 +22,7 @@ using DADrive.Core.Configuration;
 using DADrive.Sync.Journal;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
 using DADrive.Sync.Safety;
 
 namespace DADrive.Core.Sync;
@@ -255,6 +256,13 @@ public sealed class FolderSync : IAsyncDisposable
     internal IEncryptionWitness? EncryptionWitness { get; init; }
 
     /// <summary>
+    /// For a folder with files on demand: its store, which is the folder's local path (DA Drive's own folder, shown by its
+    /// mount where the user chose). The engine then runs in Proton's on-demand mode: what arrives from the Drive is made
+    /// as a placeholder, and fetched when opened. Null for a folder with real files. Set before the engine starts.
+    /// </summary>
+    public OnDemandStore? OnDemand { get; init; }
+
+    /// <summary>
     /// Looks at the Drive's change feed as Proton gives it, before anything of DA Drive's leaves a change out: an
     /// encrypted sync folder's own layer passes on only what is that folder's. It may look, and must pass on all of it.
     /// </summary>
@@ -398,7 +406,7 @@ public sealed class FolderSync : IAsyncDisposable
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
-            new LinuxFileSystemClientFactory(_folder.Encrypted ? nothing : DesktopThumbnailer.Instance, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId),
+            new LinuxFileSystemClientFactory(_folder.Encrypted ? nothing : DesktopThumbnailer.Instance, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId, OnDemand),
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,
@@ -421,7 +429,22 @@ public sealed class FolderSync : IAsyncDisposable
         var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
         Adoption? adoption = null;
         _hasBeenInSync = !firstStart && File.Exists(Path.Combine(_stateDirectory, InSyncOnceName));
-        if (Encrypted is not null)
+        if (OnDemand is not null)
+        {
+            if (OnDemand.StorePath != Path.TrimEndingDirectorySeparator(_folder.LocalPath))
+            {
+                throw new InvalidOperationException("A folder with files on demand is synced through its own store, and no other folder");
+            }
+
+            // Its store is made new and empty when the folder is added, and is DA Drive's alone: nothing is ever compared or
+            // adopted there. One found with something in it at the very first start was not made by this computer's DA Drive
+            // as it is, and its files would be taken for the user's: the folder does not start.
+            if (firstStart && Directory.EnumerateFileSystemEntries(_folder.LocalPath).Any())
+            {
+                throw new FolderStartRefusedException(OnDemandStoreNotEmpty);
+            }
+        }
+        else if (Encrypted is not null)
         {
             if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : Adoption.WasStarted(_stateDirectory)))
             {
@@ -454,7 +477,12 @@ public sealed class FolderSync : IAsyncDisposable
         // What turns up here later, the same as the Drive's file of its name in its place, is taken for that file too
         // (copied in while the folder was paused, say). In an encrypted folder too: there the Drive's file is fetched to
         // be compared, its SHA-1 on the Drive being of its encrypted content (see LateAdoption).
-        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching, _folder.LocalFileSystemId);
+        //
+        // Not in a folder with files on demand: what appears in its store is the engine's own placeholder, or a file made
+        // through the mount, never a copy of the Drive's file put there by hand. Kept back to be judged, a placeholder's
+        // later marks ("keep on this computer") were lost with it.
+        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching, _folder.LocalFileSystemId, OnDemand);
+        if (OnDemand is null)
         {
             var records = _contentWitness as Integrity.ContentRecords;
             var late = new LateAdoption(
@@ -517,7 +545,7 @@ public sealed class FolderSync : IAsyncDisposable
         {
             Id = MappingId,
             Type = MappingType.HostDeviceFolder,
-            SyncMethod = SyncMethod.Classic,
+            SyncMethod = OnDemand is null ? SyncMethod.Classic : SyncMethod.OnDemand,
             Status = MappingStatus.Complete,
             HasSetupSucceeded = true,
             Remote =
@@ -796,6 +824,10 @@ public sealed class FolderSync : IAsyncDisposable
 
         return false;
     }
+
+    /// <summary>Said on the card of a folder with files on demand whose store holds something at its very first start.</summary>
+    internal const string OnDemandStoreNotEmpty =
+        "DA Drive's own copy of this folder with files on demand already holds files, though it has never been synced: it was not made by DA Drive as it is. Nothing in it is synced. Stop syncing the folder and add it again.";
 
     /// <summary>Said on the card of an encrypted folder whose comparison by an earlier build is lost (see <see cref="StartAsync"/>).</summary>
     internal const string EncryptedComparisonLost =

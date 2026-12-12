@@ -30,7 +30,11 @@ internal static class NeverSynced
     /// Whether a file is as it was last synced (by its ID, size and time); null where that cannot be said. One that is
     /// not was saved here since (sync-failure review of 6 December, items 58 and 46): <see cref="Changed"/>.
     /// </param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null)
+    /// <param name="onDemand">
+    /// Whether the folder is in the store of a folder with files on demand: a file whose content is not here is then
+    /// synced by what it is (it holds nothing of its own).
+    /// </param>
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -66,6 +70,20 @@ internal static class NeverSynced
                 return "a temporary file";
             }
 
+            if (onDemand && entry.Kind == NodeKind.File)
+            {
+                entry = OnDemand.OnDemandView.Of(folder.Value, name, entry);
+                if (entry.Placeholder.HasFlag(Proton.Drive.Shared.IO.PlaceholderState.Partial) && entry.Placeholder != Proton.Drive.Shared.IO.PlaceholderState.Invalid)
+                {
+                    continue;
+                }
+
+                if (entry.Placeholder == Proton.Drive.Shared.IO.PlaceholderState.Invalid)
+                {
+                    return "a file DA Drive cannot read the state of";
+                }
+            }
+
             if (entry.Kind == NodeKind.File && asSynced?.Invoke(entry.Id, entry.Size, entry.LastWriteTimeUtc) == false)
             {
                 return Changed;
@@ -79,7 +97,7 @@ internal static class NeverSynced
                 }
 
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
-                if (FindIn(inner, device, cancellationToken, asSynced) is { } below)
+                if (FindIn(inner, device, cancellationToken, asSynced, onDemand) is { } below)
                 {
                     return below;
                 }

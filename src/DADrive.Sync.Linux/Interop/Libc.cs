@@ -206,6 +206,15 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "pwrite64", SetLastError = true)]
     public static partial nint PWrite(int fd, byte* buffer, nuint count, long offset);
 
+    public const int LOCK_SH = 1;
+    public const int LOCK_EX = 2;
+    public const int LOCK_NB = 4;
+    public const int LOCK_UN = 8;
+
+    /// <summary>A whole-file lock, as the mount takes (shared) on every file a program has open through it.</summary>
+    [LibraryImport(LibraryName, EntryPoint = "flock", SetLastError = true)]
+    public static partial int Flock(int fd, int operation);
+
     [LibraryImport(LibraryName, EntryPoint = "ftruncate64", SetLastError = true)]
     public static partial int FTruncate(int fd, long length);
 
