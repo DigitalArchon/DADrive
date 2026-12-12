@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Core.Configuration;
 using DADrive.Core.OnDemand;
 using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
 
 namespace DADrive.Core.Tests;
 
@@ -18,6 +20,40 @@ public sealed class OnDemandFolderTests : IDisposable
     private static bool CanMount => File.Exists("/dev/fuse") && MountTable.FindFuse3() is not null && File.Exists(Path.Combine(AppContext.BaseDirectory, "dadrive-mount"));
 
     public void Dispose() => _drive.Dispose();
+
+    [Fact]
+    public async Task Availability_is_marked_only_in_the_store_even_for_paths_through_links_or_with_extra_slashes()
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        var store = _drive.Paths.OnDemandStoreOf(1);
+        var shown = _drive.Folder.Combine("Shown");
+        var inside = Directory.CreateDirectory(Path.Combine(store, "inside")).FullName;
+        var outside = Directory.CreateDirectory(_drive.Folder.Combine("outside")).FullName;
+        var link = Directory.CreateSymbolicLink(Path.Combine(store, "link"), outside);
+        var local = Path.Combine(inside, "file");
+        var other = Path.Combine(outside, "file");
+        await File.WriteAllTextAsync(local, "inside", Ct);
+        await File.WriteAllTextAsync(other, "outside", Ct);
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, new OnDemandFolderList(
+            [new SyncFolder(1, store, 42, "remote", "Sync", Paused: true, MountPath: shown)]));
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([shown + "/" + other], "keep", Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([Path.Combine(shown, link.Name, "file")], "keep", Ct));
+        await service.SetAvailabilityAsync([shown], "keep", Ct);
+        Assert.True(State(local).Keep);
+        Assert.Equal(default, State(other));
+        await service.SetAvailabilityAsync([Path.Combine(shown, "inside", "file")], "free", Ct);
+        Assert.True(State(local).Free);
+        Assert.False(State(local).Keep);
+
+        static OnDemandState State(string path)
+        {
+            using var handle = File.OpenHandle(path);
+            Assert.True(OnDemandState.TryRead((int)handle.DangerousGetHandle(), out var state));
+            return state;
+        }
+    }
 
     [Fact]
     public async Task A_folder_added_with_files_on_demand_shows_the_Drive_fetches_what_is_opened_and_keeps_it_when_removed()

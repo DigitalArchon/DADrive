@@ -338,7 +338,13 @@ public sealed partial class DADriveService
 
         var relative = shownPath == folder.MountPath ? string.Empty : shownPath[(folder.MountPath!.Length + 1)..];
 
-        return relative.Split('/').Any(part => part is "." or "..") ? null : (relative.Length == 0 ? folder.LocalPath : Path.Combine(folder.LocalPath, relative), folder);
+        if (relative.Length == 0)
+        {
+            return (folder.LocalPath, folder);
+        }
+
+        return relative.Contains('\0') || relative.Split('/').Any(part => part is "" or "." or "..")
+            ? null : (Path.Combine(folder.LocalPath, relative), folder);
     }
 
     /// <summary>Where a path of a store is shown; any other path as it is.</summary>
@@ -685,65 +691,70 @@ public sealed partial class DADriveService
             throw new ServiceException("Give the full paths of the items.");
         }
 
-        var targets = new List<string>();
-        foreach (var path in paths)
-        {
-            var trimmed = Path.TrimEndingDirectorySeparator(path);
-            var folder = _folders.Folders.FirstOrDefault(f => f.OnDemand && (trimmed == f.MountPath || trimmed.StartsWith(f.MountPath + "/", StringComparison.Ordinal)))
-                ?? throw new ServiceException("That is not in a folder with files on demand.");
-            var relative = trimmed == folder.MountPath ? string.Empty : trimmed[(folder.MountPath!.Length + 1)..];
-            if (relative.Split('/').Any(part => part is "." or ".."))
-            {
-                throw new ServiceException("That path cannot be used.");
-            }
+        var targets = paths.Select(path => StorePathOf(Path.TrimEndingDirectorySeparator(path))
+            ?? throw new ServiceException("That is not a valid path in a folder with files on demand.")).ToList();
 
-            targets.Add(relative.Length == 0 ? folder.LocalPath : Path.Combine(folder.LocalPath, relative));
-        }
-
-        var marked = await Task.Run(() => targets.Sum(target => Mark(target, availability, cancellationToken)), cancellationToken)
-            .WaitAsync(TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
-        _logger.LogInformation("{Count} items of folders with files on demand marked {Availability}", marked, availability);
-    }
-
-    /// <summary>Marks an item of a store, and, if a folder, everything in it (never following a link). How many were marked.</summary>
-    private static int Mark(string path, string availability, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var info = new FileInfo(path);
-        if (info.LinkTarget is not null || (!info.Exists && !Directory.Exists(path)))
-        {
-            return 0;
-        }
-
-        var isFolder = Directory.Exists(path);
-        var count = 0;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromMinutes(2));
+        var token = limit.Token;
         try
         {
-            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | (isFolder ? Libc.O_DIRECTORY : 0), "open");
-            if (OnDemandState.TryRead(fd.Value, out var state))
-            {
-                var marked = availability switch
-                {
-                    "keep" => state with { Keep = true, Free = false },
-                    "free" => state with { Keep = false, Free = !isFolder },
-                    _ => state with { Keep = false, Free = false },
-                };
+            var marked = await Task.Run(() => targets.Sum(target => MarkTarget(target.Folder.LocalPath, target.Path, availability, token)), token)
+                .WaitAsync(token).ConfigureAwait(false);
+            _logger.LogInformation("{Count} items of folders with files on demand marked {Availability}", marked, availability);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ServiceException("Marking the folder took too long. Some items may not have been marked.");
+        }
+    }
 
-                // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
-                marked.Write(fd, 0);
-                count++;
-            }
+    private static int MarkTarget(string store, string path, string availability, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            using var parent = LinuxFs.OpenDirectoryBelow(store, path == store ? store : Path.GetDirectoryName(path)!);
+            return Mark(parent, path == store ? "." : Path.GetFileName(path), availability, cancellationToken);
         }
         catch (Exception ex) when (ex is LinuxIoException or Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
         {
-            return count;
+            throw new ServiceException("The item could not be marked. Check that it is still there and try again.");
+        }
+    }
+
+    /// <summary>Marks an item and its children relative to open directories, never following a link.</summary>
+    private static int Mark(SafeFd parent, string name, string availability, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var fd = LinuxFs.Open(parent.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+        var stat = LinuxFs.Describe(fd);
+        if (stat.Kind == NodeKind.Other || stat.MountRoot || !OnDemandState.TryRead(fd.Value, out var state))
+        {
+            throw new ServiceException("The item is not a file or folder whose availability can be read.");
         }
 
+        var isFolder = stat.Kind == NodeKind.Directory;
+        var marked = availability switch
+        {
+            "keep" => state with { Keep = true, Free = false },
+            "free" => state with { Keep = false, Free = !isFolder },
+            _ => state with { Keep = false, Free = false },
+        };
+
+        // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
+        cancellationToken.ThrowIfCancellationRequested();
+        marked.Write(fd, 0);
+        var count = 1;
         if (isFolder)
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+            foreach (var child in LinuxFs.ReadNames(fd))
             {
-                count += Mark(entry, availability, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (LinuxFs.TryDescribeAt(fd.Value, child, out var entry) && entry.Kind != NodeKind.Other && !entry.MountRoot)
+                {
+                    count += Mark(fd, child, availability, cancellationToken);
+                }
             }
         }
 
