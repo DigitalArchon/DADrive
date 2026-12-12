@@ -508,6 +508,34 @@ In `spikes/`, thrown away afterwards. Two halves that do not depend on each othe
 The trial ends with an answer to "A or B" and to the questions above, written into this
 document.
 
+### Found while building it (12 December 2026)
+
+The trial was folded into the building, each question answered by a test or on this machine:
+
+- **Proton's engine in its on-demand mode works on Linux**, over a store where a file not here is
+  an empty file whose one extended attribute (`user.dadrive.state`) carries the Drive's size and
+  time, the marks and when it was last in sync. The engine is told every item's state and marks in
+  every listing and report, and asks the file layer to fetch (on open, or for "keep") or empty
+  ("free up space"). Its own changes are not taken for edits: while DA Drive fetches or empties a
+  file, the watcher's reports of it are held back, and each report is looked at again as it is
+  passed on.
+- **The engine's file IDs on ext4 hold the inode's generation**: the mount, which knows inode
+  numbers only, asks by number, and the store finds the file and its ID.
+- **DA Drive's late adoption** (a file that turns up here, taken for the Drive's) kept back new
+  placeholders, and lost the "keep" mark set on them meanwhile: it is not used for such folders,
+  where nothing is ever copied in by hand.
+- **Changes made in the store behind the mount reach no program watching the mount** (neither a
+  new file nor a removal the mount reports afterwards): a child of the mount makes each again
+  through the mount, as the other client does.
+- **Move to Trash:** GIO looks for `.Trash-<uid>` at the mount's top. The mount has none, and
+  GIO then says it cannot trash, copying nothing into the home Trash (so nothing is fetched); the
+  file manager offers to delete, and the item goes to the Drive's trash. A real Trash there
+  would hold files outside what is synced, and one not fetched would come back empty. What
+  Dolphin does is for the lab.
+- **A reader that gives up:** the kernel waits for the mount's answer even to `SIGKILL` once an
+  open is with it (FUSE's interrupts are not passed on by fuser): the mount looks at the waiting
+  program's pending signals four times a second, and answers when it is killed.
+
 ### Phases after the trial (for A)
 
 1. **The Linux on-demand file layer**, with the engine's existing scenario tests run against

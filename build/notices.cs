@@ -67,6 +67,13 @@ foreach (var deps in depsFiles)
     }
 }
 
+// --- Code of others in DA Drive's own sources, by what it follows. kosidhar/proton-drive-linux states MIT with this
+// copyright: DA Drive's mount follows its list of background readers, its way of telling file managers of changes made
+// behind a mount, and its naming of GNOME's failed thumbnails (src/dadrive-mount, src/DADrive.Core/OnDemand).
+entries.TryAdd(
+    "Source kosidhar/proton-drive-linux",
+    "kosidhar/proton-drive-linux (parts of the mount of folders with files on demand follow it)\n  Licence: MIT\n  Copyright (c) 2026 Gautam Chauhan\n  https://github.com/kosidhar/proton-drive-linux\n  Text: the standard MIT text, at the end\n");
+
 // --- Rust crates, from each library's dependency graph.
 foreach (var cargoFile in cargoMetadata)
 {

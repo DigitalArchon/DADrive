@@ -79,28 +79,31 @@ shared with you are not exported, nor Sheets; links are downloaded, not bookmark
 How each item below is to be built, and in what order, is in
 [plan-after-beta.md](plan-after-beta.md).
 
-### A drive with files on demand (large)
+### A drive with files on demand (built, being finished)
 
-Designed in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand).
-It is an added way to use a folder: real files on disk stay the default. A file opens only once
-it is whole and checked, except video in formats that can play while incomplete. In order:
+Designed in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand),
+and built on 12 December 2026 on Proton's engine (the advice held up): an added way to use a
+folder, real files on disk staying the default. Built: Proton's engine in its on-demand mode
+over DA Drive's own copy of the folder; the Rust helper (`dadrive-mount`, fuser) that shows it
+and waits for a file to be fetched when it is opened; adding such a folder, its card, Keep on
+this computer and Free up space; the refusal of thumbnailers, indexers and sniffing, and the
+brake on programs that open many files; marks and menus in Nemo, Files and Dolphin; the list of
+its own that earlier versions never read. Its tests run Proton's engine against the stand-in
+Drive, and the whole service with a real mount. The comparison with the other Linux client that
+shaped parts of it is in the design document.
 
-1. **A trial,** before anything is built for real: Proton's engine in its on-demand mode over
-   an ordinary folder (no mount), then a pass-through mount with a gate on open, on Mint,
-   CachyOS, Fedora and Ubuntu, ext4 and btrfs. It decides between building on Proton's engine
-   (the advice) and a second engine.
-2. **The Linux on-demand file layer,** with the engine's scenario tests run against it.
-3. **The helper,** a small program that mounts the store, restarted at most three times in
-   five minutes, and never leaving a mount that hangs whoever touches it.
-4. **Service and app:** adding a folder with files on demand, the states (on the Drive only,
-   here, always kept), Keep on this computer, Free up space.
-5. **Attack tests through the mount:** every download attack the suite has, by opening the
-   file.
-6. **File managers:** the three states as marks and menu items in Nemo, Dolphin and Files.
+Still to do, in order:
 
-Still open in the design: whether the helper is written in Rust (it would need `fuse3`),
-whether anything is ever freed automatically (nothing at first), and how video is told apart
-and checked before it is whole.
+1. **The lab:** each desktop (Mint, CachyOS, Fedora, Ubuntu), ext4 and btrfs: what each file
+   manager does on the mount (Move to Trash, which programs open files unasked), and a live run on
+   the test account.
+2. **Attack tests through the mount:** every download attack the suite has, by opening the file.
+3. **Writes:** a file still open for writing is not uploaded until it is closed (the engine waits
+   only four seconds after the last write); opening a file not here only to replace it does not
+   download it first.
+4. **Later:** encrypted folders with files on demand, folders shared with you, and video that
+   plays while it downloads (told from the file's start; each block checked against the signed
+   list as it arrives).
 
 ### Shared folders with files on demand (medium)
 

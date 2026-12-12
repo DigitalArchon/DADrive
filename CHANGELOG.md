@@ -22,6 +22,15 @@ then is listed under it.
   not all arrive now knows every file that did not, not only the first. The list saved is the one that was on show
   when you pressed the button: if another put-back or copy has ended by the time you chose a place, nothing is saved
   and DA Drive says so.
+- **Folders with files on demand**: a Drive folder added this way is listed in full at a place you choose, and a file is
+  downloaded, and checked whole, only when a program opens it; **Keep on this computer** and **Free up space** for a
+  file or a folder, on its card, in Nemo, Files and Dolphin (with marks for what is on the Drive only and what is
+  kept) and on the command line (`dadrive keep|free|auto`). Proton's sync engine runs in its own on-demand mode over a
+  copy of DA Drive's, shown through FUSE by a small Rust program of DA Drive's (`dadrive-mount`, with fuser and the
+  distribution's `fusermount3`). Thumbnailers, search indexers and file-type sniffing are refused files that are not
+  here; a program that opens many at once waits for you to allow or block it. Earlier versions never see such a
+  folder. Some ways of doing it follow kosidhar/proton-drive-linux (MIT): which programs are background readers, how
+  file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and

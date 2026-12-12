@@ -170,6 +170,15 @@ pub fn named_as_download(name: &[u8]) -> bool {
     (6..=12).contains(&suffix.len()) && suffix.iter().all(u8::is_ascii_alphanumeric)
 }
 
+/// Whether a name at the mount's top is a desktop Trash (`.Trash`, `.Trash-1000`): the mount has none. A file manager
+/// trashing an item of the mount would move it there, into DA Drive's store but outside what is synced, from where a
+/// file not fetched would come back as an empty file. Without one, the file manager offers to delete instead, and the
+/// item goes to the Drive's trash, from where it can be put back.
+fn desktop_trash(parent: INodeNo, name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    parent == INodeNo::ROOT && (name == b".Trash" || name.starts_with(b".Trash-"))
+}
+
 /// The Drive size a placeholder carries, if `fd` holds one. A state that cannot be read is taken for a placeholder
 /// of no size: opening it asks DA Drive, which refuses, rather than showing an empty file as the Drive's.
 pub fn placeholder_size(fd: RawFd) -> Option<u64> {
@@ -620,6 +629,9 @@ impl Filesystem for Mount {
             Some(Op::Gone { folder }) => return reply.entry(&Duration::ZERO, &store.fake_entry(folder), Generation(0)),
             None => {}
         }
+        if desktop_trash(parent, name) {
+            return reply.error(Errno::ENOENT);
+        }
         match store.node(parent).and_then(|p| store.enter(&p, name)) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(e) => reply.error(e),
@@ -746,7 +758,7 @@ impl Filesystem for Mount {
             };
         }
         // Only plain files: pipes, sockets and devices are never synced, and have no place on a drive.
-        if mode & libc::S_IFMT != libc::S_IFREG {
+        if mode & libc::S_IFMT != libc::S_IFREG || desktop_trash(parent, name) {
             return reply.error(Errno::EPERM);
         }
         let store = &self.0;
@@ -763,6 +775,9 @@ impl Filesystem for Mount {
 
     fn mkdir(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _owner: fuser::Owner, reply: ReplyEntry) {
         let store = &self.0;
+        if desktop_trash(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         if store.expected_of(req, parent, name) == Some(Op::Folder) {
             return match store.node(parent).and_then(|p| store.enter(&p, name)) {
                 Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -812,6 +827,9 @@ impl Filesystem for Mount {
     fn rename(&self, _req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, _owner: Option<fuser::Owner>, reply: ReplyEmpty) {
         if flags.contains(RenameFlags::RENAME_WHITEOUT) {
             return reply.error(Errno::EINVAL);
+        }
+        if desktop_trash(newparent, newname) {
+            return reply.error(Errno::EPERM);
         }
         let store = &self.0;
         let result = (|| {
@@ -901,7 +919,7 @@ impl Filesystem for Mount {
             let entries = sys::read_dir(fd.as_raw_fd()).map_err(errno)?;
             let shown: Vec<(Vec<u8>, FileType, u64)> = entries
                 .into_iter()
-                .filter(|(name, _, _)| !store.hidden(fd.as_raw_fd(), name))
+                .filter(|(name, _, _)| !store.hidden(fd.as_raw_fd(), name) && !desktop_trash(ino, OsStr::from_bytes(name)))
                 .map(|(name, kind, inode)| (name, kind_of_entry(kind), store.to_kernel(inode)))
                 .collect();
             let id = store.next_handle.fetch_add(1, Ordering::Relaxed);
@@ -1035,6 +1053,9 @@ impl Filesystem for Mount {
 
     fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, flags: i32, _kill_suid_gid: bool, _owner: fuser::Owner, reply: ReplyCreate) {
         let store = &self.0;
+        if desktop_trash(parent, name) {
+            return reply.error(Errno::EPERM);
+        }
         let result = (|| {
             let p = store.node(parent)?;
             let cname = sys::cstr(name).map_err(errno)?;

@@ -170,7 +170,8 @@ two-way sync, the Drive browser, held removals, conflicts, sign-in and sign-out,
 corruption check with Restore and Keep, the protections listed above except where the manual
 says otherwise.
 
-Not there yet: files on demand, and long runs on real accounts. The
+New, and tried less than the rest: folders with files on demand (listed in full, downloaded when
+opened). Not there yet: long runs on real accounts. The
 [manual](MANUAL.md#what-is-not-done-yet) says what is planned and what is not, and
 [docs/roadmap.md](docs/roadmap.md) how it is to be built.
 
@@ -397,6 +398,12 @@ It builds on other people's work, each under its own licence:
   (MIT), the Rust implementation of Yjs, and the RustCrypto crates for AES-GCM and HKDF (MIT or
   Apache-2.0), at the versions its `Cargo.lock` pins by checksum. Its Markdown follows the
   export of Lexical (MIT, © Meta Platforms) with Proton's transformers.
+- **The mount of folders with files on demand** (`src/dadrive-mount`, Rust) uses
+  [fuser](https://github.com/cberner/fuser) (MIT) and the crates its `Cargo.lock` pins by checksum.
+  Parts of it follow [kosidhar/proton-drive-linux](https://github.com/kosidhar/proton-drive-linux)
+  (MIT, © 2026 Gautam Chauhan): its list of thumbnailers and indexers and how they are told apart,
+  its way of telling file managers of changes made behind the mount, and how GNOME names a failed
+  thumbnail.
 - **`third-party/`** holds the sources of two MIT libraries compiled into DA Drive, with their
   licences: Konscious.Security.Cryptography (Argon2id) and zxcvbn-cs (the strength estimate
   and its word lists). `third-party/SOURCES.md` says where each came from.

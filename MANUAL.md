@@ -312,6 +312,59 @@ off the list again), and nothing is synced. Some details:
   to the Trash with it, unseen. The folder's card names it, and it is dealt with once changes
   are noticed again and what is in it has been looked at.
 
+### Folders with files on demand
+
+A Drive folder can also be added **with files on demand** (the tick in the first step of
+adding a folder): everything in it is listed in a folder on your computer, each file with its
+size and date, and nothing is downloaded until a program opens a file. It suits a Drive larger
+than this computer's disk, or one you only dip into. An ordinary sync folder, with every file
+on this computer, stays the default.
+
+- **Where it is shown:** choose an empty folder, or a name for a new one. DA Drive shows your
+  Drive folder there through FUSE, which needs your distribution's `fuse3` package (installed
+  by default on Mint, Ubuntu, Fedora and CachyOS). DA Drive keeps its own copy of the folder in
+  its data folder (`~/.local/share/dadrive/ondemand/`), which it syncs as any sync folder: what
+  you see is that copy.
+- **Opening a file** that is on the Drive only downloads it whole and checks it as every
+  download (the signatures, each block, the size), and only then lets the program read it. The
+  program waits meanwhile, as long as the download takes. A program you close or end while it
+  waits gives the download up; if nothing arrives for a minute, the open fails.
+- **A file you opened stays here.** **Keep on this computer** downloads a file, or a whole folder,
+  and keeps what arrives in the folder later; **Free up space** lets go of what was downloaded:
+  the file stays listed, and is downloaded again when it is opened. Both are on the folder's
+  card (for the whole folder), in your file manager's DA Drive menu, and on the command line.
+  A file a program has open is not freed, nor one changed here and not yet synced. Nothing is
+  ever freed by itself.
+- **What you do there goes to your Drive** as in any sync folder: new files and edits go up,
+  renames and deletions are made on the Drive too (deletions to your Drive's trash, and many at
+  once are held for your answer, as always). Saving over a file that is on the Drive only
+  downloads it first.
+- **Move to Trash** is not offered there: your file manager says the item cannot be moved to
+  the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
+  Drive page's Trash (or Proton's web app) puts it back.
+- **Background programs are not given files that are on the Drive only:** thumbnailers and
+  search indexers (GNOME's, KDE's, Xfce's), and a file manager reading the start of a file to
+  find its type, are refused, so that browsing a folder downloads nothing. A file gets its
+  thumbnail once it has been downloaded.
+- **A program that opens many such files at once** (more than 20 within a minute: a backup or
+  search program DA Drive does not know, most likely) waits for your answer: DA Drive asks
+  whether to allow it (it is not asked about again) or block it (its opens of files not here are
+  refused from then on). Until you answer, the program waits; after ten minutes its opens are
+  refused. Settings keeps both lists.
+- **While DA Drive is not running**, the folder is empty and nothing can be saved in it, so
+  nothing is ever saved beside your Drive by mistake. Quitting DA Drive unmounts it. If you eject
+  it in your file manager, it stays unmounted until you choose **Mount again** on its card; if
+  its mount keeps failing, the card says why and offers the same.
+- **Stopping such a folder** asks whether to keep what was downloaded: kept, those files stay
+  where the folder was shown, as ordinary files; the rest is on your Drive as before. Nothing on
+  your Drive changes either way.
+- **Earlier versions of DA Drive never see such a folder:** it is kept in a list of its own, so
+  a version from before files on demand, started again, does not take it for an ordinary folder
+  of empty files.
+
+Not yet: encrypted folders with files on demand, folders shared with you, and video that plays
+while it is still downloading (a file opens once it is whole).
+
 ### The Drive page
 
 The Drive page shows your whole Drive. You can open folders, upload, download, rename, move
@@ -807,6 +860,10 @@ Drive menu in Nemo**, marks each item of your sync folders, and of the folder th
   folder is paused.
 - **A problem** (a red exclamation mark): it failed to sync, and DA Drive says why.
 
+In a folder with files on demand, an item also carries where its content is: a **cloud** (on
+your Drive only) or an **arrow down** (kept on this computer); a file merely downloaded has
+neither. The DA Drive menu there has **Keep on this computer** and **Free up space**.
+
 An item with no mark is one DA Drive has said nothing about yet, or DA Drive is not running.
 Right after DA Drive starts, it looks through each sync folder for what changed while it was
 not running: until it has, nothing in the folder is marked, and then the items are marked
@@ -869,6 +926,9 @@ The AppImage (or `dadrive`, if you have put it on your path under that name) tak
 - `dadrive pause [<path>]` and `dadrive resume [<path>]`: every sync folder, or the one the
   path is in.
 - `dadrive state [--notify] <path>`: what DA Drive knows of an item (above).
+- `dadrive keep <path>…`, `dadrive free <path>…` and `dadrive auto <path>…`: keep items of a
+  folder with files on demand on this computer, free up their space, or take either off (see
+  [Folders with files on demand](#folders-with-files-on-demand)).
 - `dadrive show <path>`: the window, on the Drive page at an item of a sync folder.
 - `dadrive open <file>`: a Proton Doc or Sheet (see [Proton Docs and Sheets](#proton-docs-and-sheets)).
 - `dadrive decrypt`: a downloaded encrypted folder (see [encrypted folders](#encrypted-folders)).
@@ -1915,8 +1975,8 @@ each one anyway, or leave it held. A new account shows none, and neither did eit
 accounts DA Drive was tested on, once DA Drive accepted folders signed the way Proton's
 older apps signed them.
 
-A drive with files on demand remains planned. The design is in
-[docs/roadmap.md](docs/roadmap.md). Not planned: marks and menus in file managers other than
+[Folders with files on demand](#folders-with-files-on-demand) are new, and not yet for
+encrypted folders or folders shared with you. Not planned: marks and menus in file managers other than
 Nemo, Dolphin and Files, and a periodic check of every copy on the Drive (each file is checked
 when it is synced or downloaded).
 
