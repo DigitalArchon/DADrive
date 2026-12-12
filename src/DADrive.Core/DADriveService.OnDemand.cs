@@ -31,11 +31,12 @@ public sealed partial class DADriveService
 
     private async Task ReadOnDemandFoldersAsync(CancellationToken cancellationToken)
     {
-        var (list, aside, unreadable) = await ReadOwnFileAsync<OnDemandFolderList>(_paths.OnDemandFoldersFile, l => l.Folders is not null, cancellationToken).ConfigureAwait(false);
+        var (list, aside, unreadable) = await ReadOwnFileAsync<OnDemandFolderList>(_paths.OnDemandFoldersFile, ValidList, cancellationToken).ConfigureAwait(false);
         if (unreadable)
         {
             // As for the main list: nothing is synced, and nothing written over it, until a restart reads it.
             _foldersUnreadable = true;
+            _foldersReadWhole = false; // The empty list below must never be used to prune encrypted folder keys.
             _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
             _foldersNotice = "The list of folders with files on demand could not be read from the disk, so nothing is synced. It is left as it is: restart DA Drive to try again.";
 
@@ -51,13 +52,21 @@ public sealed partial class DADriveService
 
         if (list is { Folders.Count: > 0 })
         {
-            // Only what is one: a folder in this list without a place to be shown is not synced as an ordinary one.
-            var onDemand = list.Folders.Where(f => f.MountPath is { Length: > 0 } && Path.IsPathRooted(f.MountPath)).ToList();
             _folders = _folders with
             {
-                Folders = [.. _folders.Folders, .. onDemand.Where(f => _folders.Folders.All(o => o.Id != f.Id))],
-                NextId = Math.Max(_folders.NextId, onDemand.Max(f => f.Id) + 1),
+                Folders = [.. _folders.Folders, .. list.Folders],
+                NextId = Math.Max(_folders.NextId, list.Folders.Max(f => f.Id) + 1),
             };
+        }
+
+        // A store is private to one folder ID. Removing the folder deletes that ID's directory.
+        bool ValidList(OnDemandFolderList candidate)
+        {
+            var ids = _folders.Folders.Select(f => f.Id).ToHashSet();
+            return candidate.Folders is not null && candidate.Folders.All(f =>
+                f is { Id: > 0 and < int.MaxValue, Encrypted: false, MountPath: { Length: > 0 } mount }
+                && ids.Add(f.Id) && Path.IsPathRooted(mount) && !mount.Contains('\0')
+                && f.LocalPath == _paths.OnDemandStoreOf(f.Id));
         }
     }
 
@@ -565,7 +574,7 @@ public sealed partial class DADriveService
 
         try
         {
-            Directory.Delete(Path.GetDirectoryName(folder.LocalPath)!, recursive: true);
+            Directory.Delete(Path.GetDirectoryName(_paths.OnDemandStoreOf(folder.Id))!, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

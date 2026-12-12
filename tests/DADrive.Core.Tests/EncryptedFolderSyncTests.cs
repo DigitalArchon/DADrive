@@ -904,6 +904,28 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task An_unreadable_on_demand_list_does_not_discard_the_keys_of_encrypted_folders()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every file");
+        var (service, _, _, _) = await FirstComputerAsync(("kept.txt", Secret));
+        await service.DisposeAsync();
+        var key = Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        await File.WriteAllTextAsync(A.Paths.OnDemandFoldersFile, "{}", Ct);
+        File.SetUnixFileMode(A.Paths.OnDemandFoldersFile, UnixFileMode.None);
+        try
+        {
+            await using var restarted = await A.StartServiceAsync(signIn: false, before: s => s.ReadRetryDelay = TimeSpan.FromMilliseconds(10));
+            Assert.Empty(restarted.GetState().Folders);
+            Assert.Contains("could not be read from the disk", restarted.GetState().Problem, StringComparison.Ordinal);
+            Assert.True(File.Exists(key));
+        }
+        finally
+        {
+            File.SetUnixFileMode(A.Paths.OnDemandFoldersFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [Fact]
     public async Task An_encrypted_folder_goes_on_syncing_after_a_restart_and_after_the_session_ended_and_signing_out_forgets_its_key()
     {
         var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));

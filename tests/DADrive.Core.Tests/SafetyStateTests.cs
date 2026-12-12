@@ -308,6 +308,42 @@ public sealed class SafetyStateTests : IDisposable
         Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
     }
 
+    [Theory]
+    [InlineData("missing mount")]
+    [InlineData("wrong store")]
+    [InlineData("duplicate")]
+    [InlineData("wrong list")]
+    [InlineData("null entry")]
+    public async Task Invalid_on_demand_records_are_set_aside_before_any_folder_is_used(string damage)
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        var folder = new SyncFolder(1, _drive.Paths.OnDemandStoreOf(1), 42, "remote", "Sync", Paused: true, MountPath: _drive.Folder.Combine("Shown"));
+        var path = _drive.Paths.OnDemandFoldersFile;
+        if (damage == "wrong list")
+        {
+            path = _drive.Paths.FoldersFile;
+            JsonFile.Write(path, new SyncFolderList(2, [folder]));
+        }
+        else
+        {
+            SyncFolder[] records = damage switch
+            {
+                "missing mount" => [folder with { MountPath = null }],
+                "wrong store" => [folder with { LocalPath = _drive.Folder.Combine("ordinary", "folder") }],
+                "duplicate" => [folder, folder],
+                _ => [null!],
+            };
+            JsonFile.Write(path, new OnDemandFolderList(records));
+        }
+
+        var original = await File.ReadAllTextAsync(path, Ct);
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        Assert.Empty(service.GetState().Folders);
+        Assert.Contains("damaged", service.GetState().Problem, StringComparison.Ordinal);
+        var aside = Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, Path.GetFileName(path) + ".damaged-*"));
+        Assert.Equal(original, await File.ReadAllTextAsync(aside, Ct));
+    }
+
     [Fact]
     public async Task A_folder_list_the_disk_will_not_give_is_left_as_it_is_and_never_written_over()
     {

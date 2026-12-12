@@ -546,7 +546,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         var (settings, settingsAside, _) = await ReadOwnFileAsync<AppSettings>(_paths.SettingsFile, _ => true, cancellationToken).ConfigureAwait(false);
         _settings = (settings ?? new AppSettings()).Validated();
         _detailedLog?.Set(_settings.DetailedLog);
-        var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(_paths.FoldersFile, f => f.Folders is not null, cancellationToken).ConfigureAwait(false);
+        var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(
+            _paths.FoldersFile, list => list.Folders is not null && list.Folders.All(f => f is { OnDemand: false }), cancellationToken).ConfigureAwait(false);
         _folders = folders ?? SyncFolderList.Empty;
         _foldersReadWhole = !foldersUnreadable && foldersAside is null;
 
