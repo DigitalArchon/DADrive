@@ -622,6 +622,31 @@ The trial was folded into the building, each question answered by a test or on t
   proportional), its descriptors and threads, the opens waiting and how long the oldest has, how
   long the last 1,024 answered took (middle, 95th percentile, longest), and what is still to be
   said to the mount and how long it has waited.
+- **The download attacks through the mount** (12 December, `OnDemandAttackTests`): each attack
+  the suite makes on a download, made by opening the file where the folder is shown, with `cat`
+  as the reader: blocks reordered (with the signed details, and without them), the last one cut
+  off, a block altered or taken from another file, the manifest's signature taken away or made
+  anew with a key the server listed, a thumbnail passed off as the first block, an earlier
+  version's content answered for the current one, a tampered new version of a file on the Drive
+  only and of one fetched, an earlier version put back, the server's own size and time, and a
+  file the server planted. Each time the program was given an error and none of the file, the
+  file stayed on the Drive only (an empty placeholder, nothing of it left in the store), and the
+  user was told it did not open; with the server honest again, the same program was given the
+  genuine file. With the last block held back, the first two (in the server's order) were in the
+  store's file while its state still said "on the Drive only", and two programs waiting for it
+  were given nothing. A tampered new version of a fetched file leaves the one here as it was. A
+  planted file is never shown. The size and time shown are the signed ones. Two things the user
+  is told are not what happened (below, under what remains open).
+- **The engine's scenario tests with files on demand** (12 December): each class runs in both
+  modes, a class derived from it saying the folder is one with files on demand. A store starts
+  empty (a store holding anything at the first start is refused): what a test puts in the folder
+  before the start is put in once the engine runs, as a program writing through the mount puts
+  it. What the Drive brings is a placeholder, which counts as in sync when its state has the
+  Drive's size, and a test that reads it has it fetched first. What differs is said in the test:
+  a file on the Drive only that the Drive removes is not put in the Trash (it held nothing), and
+  a newer version from the Drive is downloaded (not left on the Drive) only for a file whose
+  content is here. All of them passed, the mass-removal brake's included: nothing in the product
+  had to change for them.
 
 ### Phases after the trial (for A)
 
@@ -631,8 +656,9 @@ release):
 1. **The Linux on-demand file layer**, with the engine's existing scenario tests run against
    it as well as against the classic one. *Built. Its own tests are six scenarios of the engine
    over a store (placeholders, fetch, keep and free, a restart, edits and renames both ways),
-   three of the engine's through the real mount and three of the whole service's; the engine's
-   other scenario tests still run in the classic mode only: open.*
+   three of the engine's through the real mount and three of the whole service's. Since 12
+   December the engine's other scenario tests run in both modes (20 classes, 49 tests, above);
+   those that do not, and why, are listed below.*
 2. **The helper:** mounting, restarting (three times in five minutes at most, as for the
    service), clearing a mount left by a crash, limits, the list of background readers. *Built
    (`dadrive-mount`, `OnDemandMount`, `MountKeeper`).*
@@ -642,17 +668,34 @@ release):
    (`ondemand-folders.json`) and a store no earlier version reads.*
 4. **Attack tests through the mount:** each download attack the suite has, by opening the
    file on the mount. Encrypted folders. A Drive of 500,000 items. Live on the test account on
-   every lab machine. *Open, all four: see below.*
+   every lab machine. *The attack tests are built (12 December, above); the other three are
+   open: see below.*
 5. **File managers:** the on-demand states (on the Drive only, on this computer, always kept)
    and the Keep and Free menu entries, added to Part 2's extensions. *Built for Nemo, Files and
    Dolphin, and on the command line (`dadrive keep|free|auto`).*
 
 **What remains open** (nothing here is started):
 
-- *Attack tests through the mount.* A fetch is a download of the engine's and is checked as
-  one, and the suite attacks those downloads; no test yet makes each attack by opening the file
-  on the mount and looks at what the program was given.
-- *The engine's other scenario tests in the on-demand mode* (phase 1).
+- *A block that does not decrypt keeps the program a minute* (found by the attack tests through
+  the mount). Proton's download takes such a block (altered on the server, or another file's)
+  for an error to try again a minute later, as a dropped line (its SDK pauses the download, and
+  Proton's sync client resumes it a minute later, up to five times). The fetch gets nothing
+  meanwhile and ends after its minute without progress: the program is told "Connection timed
+  out" after 60 seconds, and the user that nothing arrived ("is the connection to Proton
+  down?"), not that the file did not pass DA Drive's checks. Nothing of the file is given or
+  kept. In a folder synced in full, by the same settings, such a download is tried again five
+  times a minute apart before it fails (not tried by a test). Left as it is: the cause is
+  Proton's pacing, which is not changed for now (owner, 2 December).
+- *A file held* (an earlier version put back, say) and opened on the mount is refused, as it
+  should be, but the user is told only that it "could not be downloaded", not that it is held.
+- *Scenario tests not run with files on demand*, and why: a bind mount inside the folder
+  (`MountInsideTests`: only DA Drive writes in a store, and a mount made where the folder is
+  shown is on the FUSE mount, which the engine never sees); a btrfs snapshot put in the
+  folder's place (`RootReplacedTests`: a store is never a subvolume of its own, so a rollback
+  replaces the folder it is in, which is another case; and this machine has no btrfs to try it
+  on); encrypted folders (`EncryptedFolderTests`: not built with files on demand); and
+  the tests that run no engine (the removal gate's rules, the journal's own, the engine's rules,
+  a traversal's scheduler).
 - *Encrypted folders with files on demand*, and *folders shared with you* shown this way.
 - *Video that plays while it is still downloading* (decision 3's exception): a file opens once
   it is whole. The check that each block can be held against the signed list before the end,
