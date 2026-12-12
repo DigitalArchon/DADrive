@@ -141,7 +141,9 @@ internal sealed class ProtonPhotos(ProtonApi api)
     /// publishes with its JavaScript SDK, which its web app's favourites use), so that Proton sends only them. Not
     /// relied on: each photo's own tags are still looked at, so a server that sends everything gives the same list,
     /// later; and one that refuses the parameter is asked again without it. The log says which it was, in numbers
-    /// only: how many photos the first page held and how many of them were favourites, or that it was refused.
+    /// only: how many photos the first page held and how many of them were favourites, or that it was refused. Proton's
+    /// server takes it (the test account, 12 December 2026: of two photos, the page held none before one was marked a
+    /// favourite, and that one after).
     /// </remarks>
     private async IAsyncEnumerable<(string, DateTime?, bool)> TimelineAsync(string volume, bool favouritesOnly, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
