@@ -163,8 +163,27 @@ public sealed partial class DADriveService
     /// <summary>The last files that could not be opened, newest first, for the app to say on the desktop.</summary>
     private readonly List<OpenFailureInfo> _openFailures = [];
 
-    private void OnFetchFailed(string shown, MountOpen open, string why)
+    private void OnFetchFailed(string shown, MountOpen open, string why) => _ = RecordFetchFailureAsync(shown, open, why);
+
+    /// <summary>
+    /// Notes a file a program could not open, and why, for the window and the desktop. A file held (it is refused, as
+    /// in a folder synced in full) is said to be held, and why: it was only "could not be downloaded". Looked up within
+    /// <see cref="PathLookupLimit"/>; past it, or failing, the words the fetch gave stay.
+    /// </summary>
+    private async Task RecordFetchFailureAsync(string shown, MountOpen open, string why)
     {
+        try
+        {
+            if (await HeldWhyAsync(shown, open.Path).ConfigureAwait(false) is { } held)
+            {
+                why = held;
+            }
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException or IOException or ServiceException)
+        {
+            _logger.LogInformation("Whether a file that did not open is held could not be told ({ExceptionType})", ex.GetType().Name);
+        }
+
         lock (_lock)
         {
             _openFailures.Insert(0, new OpenFailureInfo(Path.Combine(shown, open.Path), why, DateTime.UtcNow));
@@ -176,6 +195,37 @@ public sealed partial class DADriveService
 
         OnChanged();
     }
+
+    /// <summary>Why a file of a folder with files on demand did not open, if it is because it is held; null if it is not held.</summary>
+    private async Task<string?> HeldWhyAsync(string shown, string relative)
+    {
+        SyncFolder? folder;
+        Sync.FolderSync? engine;
+        Backend.HeldDriveItem[] held;
+        lock (_lock)
+        {
+            held = _heldItems is { Items.Count: > 0 } items ? [.. items.Items] : [];
+            folder = _folders.Folders.FirstOrDefault(f => f.OnDemand && string.Equals(f.MountPath, shown, StringComparison.Ordinal));
+            engine = folder is null ? null : _engines.GetValueOrDefault(folder.Id);
+        }
+
+        if (held.Length == 0 || folder is null || engine is null)
+        {
+            return null;
+        }
+
+        var id = await engine.RemoteIdOfPathAsync(Path.Combine(folder.LocalPath, relative), CancellationToken.None).WaitAsync(PathLookupLimit).ConfigureAwait(false);
+
+        return held.FirstOrDefault(h => h.Id == id) is { } item ? HeldOpenWhy(item.Reason) : null;
+    }
+
+    /// <summary>Why a held file did not open, said after "It is on your Drive only, and".</summary>
+    internal static string HeldOpenWhy(string reason) => HeldCode(reason) switch
+    {
+        "rolled-back" => "it is held: an earlier version of it was put back as the current one, so nothing of it was given to the program. If you did that yourself, say so on the Account page (\"I put it back\"); if not, leave it held.",
+        "unverified" => "it is held: it is not signed by any of your keys, so nothing of it was given to the program. It is listed on the Account page, where you can use it anyway if you know where it came from.",
+        _ => "it is held: it could not be decrypted, so nothing of it was given to the program.",
+    };
 
     private IReadOnlyList<OpenFailureInfo>? OpenFailuresInfo() => _openFailures.Count == 0 ? null : [.. _openFailures];
 

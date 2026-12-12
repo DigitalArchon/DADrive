@@ -694,7 +694,8 @@ release):
   owner's word (engine patch 36): it fails at once, said as a failed check, in a folder synced
   in full too.
 - *A file held* (an earlier version put back, say) and opened on the mount is refused, as it
-  should be, but the user is told only that it "could not be downloaded", not that it is held.
+  should be; the user was told only that it "could not be downloaded". Mended on 12 December: the
+  notice says it is held, and why, and where it can be used anyway.
 - *Scenario tests not run with files on demand*, and why: a bind mount inside the folder
   (`MountInsideTests`: only DA Drive writes in a store, and a mount made where the folder is
   shown is on the FUSE mount, which the engine never sees); a btrfs snapshot put in the

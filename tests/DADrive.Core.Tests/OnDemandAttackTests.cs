@@ -132,7 +132,8 @@ public abstract class OnDemandAttackTestsBase : HostileServerTestsBase
 
         AssertOnTheDriveOnly(store, name, driveSize);
         Assert.Equal("away", (await service.ItemStatesAsync(place, Ct)).Items[name].Availability);
-        Assert.Contains(service.GetState().OpenFailures ?? [], f => f.Path == Path.Combine(place, name) && f.Why == NotPassed);
+        // Said to the user once DA Drive has looked at whether the file is held, which may be just after the program's error.
+        await Drive.WaitUntilAsync(() => service.GetState().OpenFailures?.Any(f => f.Path == Path.Combine(place, name) && f.Why == NotPassed) == true, $"the user told {name} did not pass the checks");
     }
 
     /// <summary>The program was told of an error, and read nothing.</summary>
@@ -604,7 +605,9 @@ public sealed class OnDemandVersionAttackTests : OnDemandAttackTestsBase
         var read = await ReadAsync(Path.Combine(place, "Ledger.txt"));
         AssertGivenNothing(read);
         AssertOnTheDriveOnly(store, "Ledger.txt", Encoding.UTF8.GetByteCount(ThisYear));
-        Assert.Contains(service.GetState().OpenFailures ?? [], f => f.Path == Path.Combine(place, "Ledger.txt"));
+        // The user is told it is held, and why: it was "could not be downloaded".
+        await Drive.WaitUntilAsync(() => service.GetState().OpenFailures?.Any(f => f.Path == Path.Combine(place, "Ledger.txt")) == true, "the user told it did not open");
+        Assert.StartsWith("it is held: an earlier version of it was put back as the current one", service.GetState().OpenFailures!.First(f => f.Path == Path.Combine(place, "Ledger.txt")).Why, StringComparison.Ordinal);
 
         service.AcceptHeldDriveItem(file.Id);
         await Drive.WaitUntilAsync(() => StateOf(Path.Combine(store, "Ledger.txt")).DriveSize == lastYear.Length, "the placeholder at the earlier version's size");
