@@ -365,8 +365,8 @@ on this computer, stays the default.
   a version from before files on demand, started again, does not take it for an ordinary folder
   of empty files.
 
-Not yet: encrypted folders with files on demand, folders shared with you, and video that plays
-while it is still downloading (a file opens once it is whole).
+Encrypted folders and folders shared with you are not offered with files on demand, and will
+not be. Not yet: video that plays while it is still downloading (a file opens once it is whole).
 
 ### The Drive page
 
@@ -1985,8 +1985,8 @@ each one anyway, or leave it held. A new account shows none, and neither did eit
 accounts DA Drive was tested on, once DA Drive accepted folders signed the way Proton's
 older apps signed them.
 
-[Folders with files on demand](#folders-with-files-on-demand) are new, and not yet for
-encrypted folders or folders shared with you. Not planned: marks and menus in file managers other than
+[Folders with files on demand](#folders-with-files-on-demand) are new. Not planned: files on
+demand for encrypted folders or folders shared with you; marks and menus in file managers other than
 Nemo, Dolphin and Files, and a periodic check of every copy on the Drive (each file is checked
 when it is synced or downloaded).
 

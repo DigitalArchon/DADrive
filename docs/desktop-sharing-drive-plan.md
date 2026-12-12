@@ -701,10 +701,9 @@ release):
   shown is on the FUSE mount, which the engine never sees); a btrfs snapshot put in the
   folder's place (`RootReplacedTests`: a store is never a subvolume of its own, so a rollback
   replaces the folder it is in, which is another case; and this machine has no btrfs to try it
-  on); encrypted folders (`EncryptedFolderTests`: not built with files on demand); and
+  on); encrypted folders (`EncryptedFolderTests`: not offered with files on demand); and
   the tests that run no engine (the removal gate's rules, the journal's own, the engine's rules,
   a traversal's scheduler).
-- *Encrypted folders with files on demand*, and *folders shared with you* shown this way.
 - *Video that plays while it is still downloading* (decision 3's exception): a file opens once
   it is whole. The check that each block can be held against the signed list before the end,
   which the exception depends on, has not been tried.
@@ -749,4 +748,5 @@ Answered by the owner on 2026-12-04, unless marked as assumed.
 ## Out of scope
 
 Packages other than the AppImage, signed releases and CI (the owner, 2026-12-04). Syncing
-items shared with me. Photos. A drive on file systems other than ext4 and btrfs.
+items shared with me. Photos. A drive on file systems other than ext4 and btrfs. Encrypted
+folders and folders shared with you with files on demand (the owner, 2026-12-12).

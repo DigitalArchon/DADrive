@@ -108,15 +108,8 @@ Still to do, in order:
    downloaded first, and a file open for writing through the mount goes up once it is closed (two
    minutes at most): built. Still to come, as the other client does it: a file opened for writing
    without `O_TRUNC` (.NET programs, `truncate`) waits for its first write before it is fetched.
-4. **Later:** encrypted folders with files on demand, folders shared with you, and video that
-   plays while it downloads (told from the file's start; each block checked against the signed
-   list as it arrives).
-
-### Shared folders with files on demand (medium)
-
-Editing in a folder someone shares with you works on the Drive page, and was checked between
-two real accounts on 9 December 2026. Shared folders with files on demand come with the drive
-above.
+4. **Later:** video that plays while it downloads (told from the file's start; each block
+   checked against the signed list as it arrives).
 
 ### An invitation tied to its address (small)
 
@@ -138,6 +131,9 @@ when a move to a newer SDK starts, and what each of the patches needs then.
 - **Checking every copy on the Drive on a schedule.** Each file is checked when it is synced or
   downloaded, which is what matters; reading everything stored on the Drive again is excessive.
   The local damage check and **Check my Drive** stay as they are.
+- **Files on demand for encrypted folders and folders shared with you** (the owner, 12 December
+  2026). Such folders are synced in full, as they are now; editing in a folder someone shares
+  with you stays on the Drive page.
 - **Marks and menus in more file managers.** Nemo, Dolphin and GNOME Files are enough for now;
   Caja and Thunar are not planned.
 - **Packages other than the AppImage, signed releases and CI:** not yet.
