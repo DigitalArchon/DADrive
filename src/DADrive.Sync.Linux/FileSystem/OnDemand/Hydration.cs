@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Shared.Extensions;
@@ -24,6 +25,12 @@ namespace DADrive.Sync.Linux.FileSystem.OnDemand;
 /// moment the mount lets programs open it.</item>
 /// </list>
 /// <para>
+/// The engine may not know the file yet: it is in the store a moment before the engine has written down that it made
+/// it (or has caught up with a change to it), and until then the engine refuses to fetch it. It is asked again, a
+/// little later each time, until it knows the file or <see cref="OnDemandStore.NotReadyLimit"/> has passed; then the
+/// fetch fails as one to try again.
+/// </para>
+/// <para>
 /// A fetch that fails empties the file again and leaves its state as it was: the file is still on the Drive only. The
 /// engine gives up a fetch that is cancelled without saying so (its handler returns as if done), so whether the content
 /// is whole is decided here, by what was written.
@@ -31,7 +38,45 @@ namespace DADrive.Sync.Linux.FileSystem.OnDemand;
 /// </remarks>
 internal sealed class Hydration(OnDemandStore store, long id, string path, Action<long> arrived, ILogger logger)
 {
+    /// <summary>
+    /// The engine's own refusal to fetch a file it does not have in a state to fetch (not known to it yet, not yet
+    /// written down as made, changed since it last looked, or gone): its type is in an assembly the file layer does not
+    /// take, so it is known by its name.
+    /// </summary>
+    private const string EngineRefusal = "Proton.Drive.Sdk.Sync.Adapter.OnDemandHydration.HydrationException";
+
+    private static readonly TimeSpan NotReadyFirstWait = TimeSpan.FromMilliseconds(50);
+
+    private static readonly TimeSpan NotReadyLongestWait = TimeSpan.FromSeconds(1);
+
     public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        var began = Stopwatch.GetTimestamp();
+        var wait = NotReadyFirstWait;
+        while (true)
+        {
+            try
+            {
+                await RunOnceAsync(cancellationToken).ConfigureAwait(false);
+
+                return;
+            }
+            catch (Exception ex) when (ex.GetType().FullName == EngineRefusal)
+            {
+                if (Stopwatch.GetElapsedTime(began) + wait > store.NotReadyLimit)
+                {
+                    logger.LogWarning("The engine did not come to know a file that was to be fetched");
+                    throw new FileSystemClientException<long>("The sync engine cannot fetch the file just now", FileSystemErrorCode.SharingViolation, id);
+                }
+            }
+
+            // Each asking is the look at whether the engine knows the file by now: nothing else says so.
+            await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+            wait = wait + wait < NotReadyLongestWait ? wait + wait : NotReadyLongestWait;
+        }
+    }
+
+    private async Task RunOnceAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var file = OpenFile();

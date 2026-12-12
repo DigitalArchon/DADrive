@@ -402,7 +402,8 @@ public sealed class OnDemandMount : IAsyncDisposable
 
     private async Task FetchAsync(long id, MountOpen open, ulong inode, CancellationTokenSource cancel)
     {
-        var answer = 0;
+        // "Done" is said only of a fetch that ended well: whatever else happens, the program is told an error.
+        var answer = Errno.IO;
         try
         {
             // Word goes on while the open waits, for the user's answer as for the engine and the bytes.
@@ -426,6 +427,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             });
 
             await _store.FetchAsync(open.Path, inode, progress, cancel.Token).ConfigureAwait(false);
+            answer = 0;
             Opened?.Invoke(open, null);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -438,11 +440,15 @@ public sealed class OnDemandMount : IAsyncDisposable
             _logger.LogWarning("A file opened on a mount could not be fetched: {ErrorCode}", ex.ErrorCode);
             Failed?.Invoke(open, WhyFailed(ex.ErrorCode));
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            answer = Errno.IO;
+            // Whatever it was (the engine's own exceptions among them): the open fails, and says so. (Not when the file
+            // was fetched and only telling of it failed.)
             _logger.LogWarning("A file opened on a mount could not be fetched: {ExceptionType}", ex.GetType().Name);
-            Failed?.Invoke(open, WhyFailed(FileSystemErrorCode.Unknown));
+            if (answer != 0)
+            {
+                Failed?.Invoke(open, WhyFailed(FileSystemErrorCode.Unknown));
+            }
         }
         finally
         {
@@ -454,7 +460,7 @@ public sealed class OnDemandMount : IAsyncDisposable
 
     private async Task EmptyAsync(long id, string? path, ulong inode)
     {
-        var answer = 0;
+        var answer = Errno.IO;
         try
         {
             if (path is null || inode == 0)
@@ -464,15 +470,16 @@ public sealed class OnDemandMount : IAsyncDisposable
             else
             {
                 await _store.EmptyAsync(path, inode, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                answer = 0;
             }
         }
         catch (FileSystemClientException ex)
         {
             answer = Errno.Of(ex.ErrorCode);
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            answer = Errno.IO;
+            _logger.LogWarning("A file opened on a mount to be replaced could not be made empty: {ExceptionType}", ex.GetType().Name);
         }
 
         _line?.Answer(id, answer);

@@ -20,6 +20,13 @@ public sealed class OnDemandStore
     /// <summary>How long a fetch may go without a byte arriving before it is given up.</summary>
     public static readonly TimeSpan DefaultNoProgressLimit = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// How long a fetch waits for the engine to know the file it is asked for. A file is in the store a moment before
+    /// the engine has finished taking it in (it makes the file, then writes down that it has): a program that opens it
+    /// in that moment is not refused, the engine is asked again until it knows the file, or this long has passed.
+    /// </summary>
+    public static readonly TimeSpan DefaultNotReadyLimit = TimeSpan.FromSeconds(10);
+
     private readonly ConcurrentDictionary<long, int> _held = new();
     private readonly Dictionary<long, Fetch> _fetches = [];
     private readonly Lock _lock = new();
@@ -27,7 +34,7 @@ public sealed class OnDemandStore
     private IFileHydrationDemandHandler<long>? _handler;
 
     /// <param name="path">The store's full path.</param>
-    public OnDemandStore(string path, ILogger logger, IContentWitness? contentWitness = null, TimeSpan? noProgressLimit = null)
+    public OnDemandStore(string path, ILogger logger, IContentWitness? contentWitness = null, TimeSpan? noProgressLimit = null, TimeSpan? notReadyLimit = null)
     {
         if (!Path.IsPathRooted(path) || Path.TrimEndingDirectorySeparator(path).Length < 2)
         {
@@ -38,6 +45,7 @@ public sealed class OnDemandStore
         _logger = logger;
         ContentWitness = contentWitness;
         NoProgressLimit = noProgressLimit ?? DefaultNoProgressLimit;
+        NotReadyLimit = notReadyLimit ?? DefaultNotReadyLimit;
         _fileSystem = new Lazy<bool>(() => !IsBtrfs(StorePath));
     }
 
@@ -61,6 +69,8 @@ public sealed class OnDemandStore
     internal IContentWitness? ContentWitness { get; }
 
     internal TimeSpan NoProgressLimit { get; }
+
+    internal TimeSpan NotReadyLimit { get; }
 
     /// <summary>
     /// Told of each item the file layer made, moved, removed or emptied in the store, behind the mount: the file ID of the
