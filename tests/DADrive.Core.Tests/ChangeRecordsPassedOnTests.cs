@@ -121,8 +121,10 @@ public sealed class ChangeRecordsPassedOnTests : ChangeRecordsSyncBase
 /// <summary>A list of accepted changes too long to be passed on in one go.</summary>
 public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
 {
-    // One go at passing changes on has a second, and the Drive takes a third of one to answer for each item.
-    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(1), ReReadInterval = TimeSpan.FromSeconds(1) };
+    // One go at passing changes on has three seconds, and the Drive takes 0.3 of one to answer for each item: the twelve
+    // take more than one go. (With one second, an item slowed past it by a loaded machine made a go with no answer, which
+    // is not followed by another at once, and the test waited for the regular go: on Fedora under the full run.)
+    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(3), ReReadInterval = TimeSpan.FromSeconds(1) };
 
     [Fact]
     [Trait("Attack", "Records")]
@@ -140,7 +142,7 @@ public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
         var links = planted.Select(p => "/links/" + p.Id).ToList();
         A.Proton.DelayFor = path => links.Any(link => path.EndsWith(link, StringComparison.Ordinal)) ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
 
-        // All accepted at once. A go gets to three of them before its time is up. (What it had fetched was thrown away
+        // All accepted at once. A go gets to about ten of them before its time is up. (What it had fetched was thrown away
         // with the go, the next began at the first again, and none of the twelve ever arrived.)
         Assert.Equal(12, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
         await A.WaitWhileProgressingAsync(
@@ -156,8 +158,9 @@ public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
 /// </summary>
 public sealed class ChangeRecordsReleaseGoTests : ChangeRecordsSyncBase
 {
-    // A go has a second, and an Accept waits a fifth of one for it. No regular go meanwhile (that is every five minutes).
-    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(1), AcceptWait = TimeSpan.FromMilliseconds(200) };
+    // A go has three seconds (less than the twelve take at 0.3 each, and more than one does on a loaded machine), and an
+    // Accept waits a fifth of one for it. No regular go meanwhile (that is every five minutes).
+    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(3), AcceptWait = TimeSpan.FromMilliseconds(200) };
 
     [Fact]
     [Trait("Attack", "Records")]
