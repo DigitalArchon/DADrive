@@ -98,9 +98,11 @@ public sealed class OnDemandMountTests
         cat.Kill();
         await cat.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        // Given up: the download is let go of, and the file is as it was.
-        released.SetResult();
+        // Given up (once the mount's word has reached the service: a download that ends first is simply kept): the
+        // download is let go of, and the file is as it was.
         var id = OnDemandTests.FileIdOf(h, "a.txt");
+        await h.WaitUntilAsync(() => h.OnDemand!.IsGivenUp(id), "the program's giving up told", 30);
+        released.SetResult();
         await h.WaitUntilAsync(() => !h.OnDemand!.IsFetching(id), "the fetch given up", 30);
         Assert.True(OnDemandTests.IsPlaceholder(h, "a.txt"));
         await mount.StopAsync();

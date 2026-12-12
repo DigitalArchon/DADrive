@@ -177,6 +177,15 @@ public sealed class OnDemandStore
         }
     }
 
+    /// <summary>Whether a file's fetch is under way and everyone who waited for it has given it up.</summary>
+    internal bool IsGivenUp(long id)
+    {
+        lock (_lock)
+        {
+            return _fetches.TryGetValue(id, out var fetch) && fetch.IsCancelled;
+        }
+    }
+
     // ---- What the watcher does not pass on --------------------------------------------------------------------------
 
     /// <summary>
@@ -335,6 +344,21 @@ public sealed class OnDemandStore
             lock (_waiting)
             {
                 _waiting.Remove((Waiter)waiter);
+            }
+        }
+
+        public bool IsCancelled
+        {
+            get
+            {
+                try
+                {
+                    return _cancel.IsCancellationRequested;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return true;
+                }
             }
         }
 
