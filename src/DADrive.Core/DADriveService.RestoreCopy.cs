@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Text;
 using DADrive.Core.Backend;
+using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Configuration;
 using DADrive.Core.Restore;
 using DADrive.Ipc;
@@ -23,8 +24,9 @@ namespace DADrive.Core;
 /// <para>
 /// What the folder held is the history's word (<see cref="CopyPlanner"/>); each file's version is fetched from the
 /// Drive and checked as any version is (<see cref="IDriveBrowser.DownloadVersionAsync"/>), in plain for an encrypted
-/// folder. A file that has the same version now is fetched as it is; for the others the Drive's versions are listed,
-/// and the one from then (or a copy of it put back since) is fetched, or, on the user's word, the oldest it keeps.
+/// folder. The version from then is asked for by its name first, which most files still have; only where that is not
+/// had are the Drive's versions of the file listed, and a copy of it put back since fetched, or on the user's word the
+/// oldest kept. Nothing of the folder on the Drive is read first: a large folder took minutes to be read through.
 /// </para>
 /// <para>
 /// It is made as a folder is downloaded from the Drive page (<see cref="FolderDownload"/>): under a working name until
@@ -149,21 +151,6 @@ public sealed partial class DADriveService
             var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), token).WaitAsync(token).ConfigureAwait(false);
             plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend));
 
-            // Which files have the version from then still: fetched as they are, without asking the Drive for their
-            // versions. A folder that cannot be read (gone from the Drive, say) is no reason not to copy it: each file
-            // is then asked about by itself.
-            SetRestore(job, "running", "Making the copy: reading the folder on the Drive as it is now…", progress: 0);
-            Dictionary<string, DriveNow> now;
-            try
-            {
-                now = await ReadSyncFolderAsync(folder, backend, null, null, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
-            {
-                _logger.LogInformation("The folder on the Drive could not be read for a copy of it as it was ({ExceptionType}); each file's versions are asked for", ex.GetType().Name);
-                now = new Dictionary<string, DriveNow>(StringComparer.Ordinal);
-            }
-
             var oldestIfGone = job.OldestIfGone;
 
             // What the folder's files are encrypted with, for those in the Drive's trash now: where they are now is not
@@ -181,7 +168,7 @@ public sealed partial class DADriveService
                     Math.Max(0, file.Size ?? 0),
                     looksLikeDocument,
                     file.RevisionId,
-                    (local, progress, ct, named) => FetchAsItWasAsync(browser, view, now, file, folderKey, oldestIfGone, oldest, local, progress, ct, named)));
+                    (local, progress, ct, named) => FetchAsItWasAsync(browser, view, file, folderKey, oldestIfGone, oldest, local, progress, ct, named)));
             }
 
             var records = new FolderDownloadRecords(_paths.FolderDownloadsDirectory, backend.AccountId, _folderDownloadsUnderWay, _folderOptions.Trash ?? new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash());
@@ -221,9 +208,10 @@ public sealed partial class DADriveService
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            // Started again, it goes on from what arrived (or begins, if nothing did): the look's word still holds.
             lock (_lock)
             {
-                job.CanResume = download?.CanResume == true;
+                job.CanResume = true;
             }
 
             SetRestore(job, "stopped", "Stopped. " + (download?.StoppedNote ?? "Nothing was copied."), NotHad(download, plan, oldest), progress: null);
@@ -233,7 +221,7 @@ public sealed partial class DADriveService
             _logger.LogWarning("A copy of a folder as it was failed: {ExceptionType}", ex.GetType().Name);
             lock (_lock)
             {
-                job.CanResume = download?.CanResume == true;
+                job.CanResume = true;
             }
 
             SetRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", NotHad(download, plan, oldest), progress: null);
@@ -252,20 +240,20 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
-    /// A file of a copy as it was, fetched at the version it had then: as it is now if it has that version still, or
-    /// one the Drive keeps that holds what it held; or, on the user's word, the oldest it keeps. A file in the Drive's
-    /// trash now (by itself, or in a folder there) is fetched from there. One the Drive has no way to give is not to be
-    /// had (<see cref="FolderDownload.NotToBeHadException"/>).
+    /// A file of a copy as it was, fetched at the version it had then: asked for by the history's name for it, which most
+    /// files still have (as their current version or an old one). Where that is not had, the Drive's versions of the
+    /// file are listed: one put back since holds what it held, or on the user's word the oldest kept is fetched. A file
+    /// in the Drive's trash now (by itself, or in a folder there) is fetched from there. One the Drive has no way to give
+    /// is not to be had (<see cref="FolderDownload.NotToBeHadException"/>).
     /// </summary>
-    /// <param name="now">The folder on the Drive as it is now: which files have the version from then still.</param>
     /// <param name="key">The folder's key, for a file in the trash in an encrypted folder; null for a folder that is not encrypted.</param>
     /// <param name="oldest">Told of each file given the oldest version kept, once it has arrived.</param>
-    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, IReadOnlyDictionary<string, DriveNow> now, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named)
+    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named)
     {
-        var step = "looking for its version";
+        var step = "downloading its version from then";
         try
         {
-            await FetchAsItWasAsync(browser, view, now, file, key, oldestIfGone, oldest, local, progress, cancellationToken, named, s => step = s).ConfigureAwait(false);
+            await FetchAsItWasAsync(browser, view, file, key, oldestIfGone, oldest, local, progress, cancellationToken, named, s => step = s).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not (FolderDownload.NotToBeHadException or OperationCanceledException))
         {
@@ -275,77 +263,96 @@ public sealed partial class DADriveService
         }
     }
 
-    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, IReadOnlyDictionary<string, DriveNow> now, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named, Action<string> step)
+    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named, Action<string> step)
     {
-        string version;
+        // The version from then, as it is: no more is asked of the Drive than for any download.
+        Exception first;
+        try
+        {
+            await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, named, file.LastWriteTimeUtc).ConfigureAwait(false);
+
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            first = ex;
+        }
+
+        if (first is HeldItemException)
+        {
+            // As it is on the Drive now, it does not check out: nothing of it is taken.
+            throw new FolderDownload.NotToBeHadException("it does not check out on the Drive now and is held by DA Drive's checks (the Account page says more), so nothing of it was taken");
+        }
+
         string? givenOldest = null;
         var trashed = false;
-        if (now.TryGetValue(file.Id, out var item) && !item.Held && item.RevisionId is { Length: > 0 } current && view.IsSameVersion(current, file.RevisionId))
+        IReadOnlyList<DriveVersion>? versions;
+        try
         {
-            version = current;
+            step("listing its versions");
+            versions = await browser.ListVersionsAsync(file.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
         }
-        else
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            IReadOnlyList<DriveVersion>? versions;
+            // It may be in the Drive's trash, by itself or in a folder there: Proton's sync client takes such a file for
+            // one that is not there, and Proton lists no versions of it (seen on a real account: it answers 422).
+            step("looking for it in the trash");
+            trashed = true;
             try
             {
-                versions = await browser.ListVersionsAsync(file.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                // It may be in the Drive's trash, by itself or in a folder there: Proton's sync client takes such a file
-                // for one that is not there, and Proton lists no versions of it (seen on a real account: it answers 422).
-                step("looking for it in the trash");
-                trashed = true;
-                try
+                versions = await browser.ListTrashedVersionsAsync(file.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+                if (versions is null)
                 {
-                    versions = await browser.ListTrashedVersionsAsync(file.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-                    if (versions is null)
+                    // Not in the trash: gone for good, or not to be reached for another reason (said as it is).
+                    if (IsGoneFromDrive(ex))
                     {
-                        // Not in the trash: gone for good, or not to be reached for another reason (said as it is).
-                        if (IsGoneFromDrive(ex))
-                        {
-                            throw new FolderDownload.NotToBeHadException("it is no longer on the Drive (deleted for good), so no version of it is left");
-                        }
-
-                        throw;
+                        throw new FolderDownload.NotToBeHadException("it is no longer on the Drive (deleted for good), so no version of it is left");
                     }
-                }
-                catch (Exception listing) when (listing is not (FolderDownload.NotToBeHadException or OperationCanceledException) && !ReferenceEquals(listing, ex))
-                {
-                    // In the trash (only then are its versions asked for), and not listed: the one from then is asked
-                    // for as it is, by the name the history has for it. Proton gives it out.
-                    _logger.LogInformation("The versions of a file in the trash could not be listed for a copy of a folder as it was ({ExceptionType}): the version from then is asked for as it is", listing.GetType().Name);
-                    versions = null;
+
+                    throw;
                 }
             }
-
-            var chosen = RestorePlanner.ChooseCopyVersion(view, file.Id, file.RevisionId, versions, oldestIfGone);
-            switch (chosen.Choice)
+            catch (Exception listing) when (listing is not (FolderDownload.NotToBeHadException or OperationCanceledException) && !ReferenceEquals(listing, ex))
             {
-                case VersionChoice.Then:
-                    version = chosen.RevisionId!;
-                    break;
-
-                case VersionChoice.Oldest:
-                    version = chosen.RevisionId!;
-                    var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
-                    givenOldest = $"{file.Relative}: the version from then is no longer kept by the Drive; given the oldest it keeps ({made})";
-                    break;
-
-                case VersionChoice.NoTimes:
-                    throw new FolderDownload.NotToBeHadException("the version it had then is no longer kept by the Drive, and the Drive gives no time for some of those it keeps, so which is oldest cannot be told");
-
-                default:
-                    throw new FolderDownload.NotToBeHadException(oldestIfGone && versions is { Count: 0 }
-                        ? "the Drive lists no version of it"
-                        : "the version it had then is no longer kept by the Drive");
+                // In the trash (only then are its versions asked for), and not listed: the one from then is asked for
+                // as it is, by the name the history has for it. Proton gives it out.
+                _logger.LogInformation("The versions of a file in the trash could not be listed for a copy of a folder as it was ({ExceptionType}): the version from then is asked for as it is", listing.GetType().Name);
+                versions = null;
             }
+        }
+
+        var chosen = RestorePlanner.ChooseCopyVersion(view, file.Id, file.RevisionId, versions, oldestIfGone);
+        string version;
+        switch (chosen.Choice)
+        {
+            case VersionChoice.Then:
+                version = chosen.RevisionId!;
+                if (version == file.RevisionId && !trashed)
+                {
+                    // Listed, so kept: it was not had as it was asked for a moment ago, for another reason (said as it is).
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
+                }
+
+                break;
+
+            case VersionChoice.Oldest:
+                version = chosen.RevisionId!;
+                var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
+                givenOldest = $"{file.Relative}: the version from then is no longer kept by the Drive; given the oldest it keeps ({made})";
+                break;
+
+            case VersionChoice.NoTimes:
+                throw new FolderDownload.NotToBeHadException("the version it had then is no longer kept by the Drive, and the Drive gives no time for some of those it keeps, so which is oldest cannot be told");
+
+            default:
+                throw new FolderDownload.NotToBeHadException(oldestIfGone && versions is { Count: 0 }
+                    ? "the Drive lists no version of it"
+                    : "the version it had then is no longer kept by the Drive");
         }
 
         // The time it had then goes with the content it had then; the oldest kept is another content, of another time.
         var time = givenOldest is null ? file.LastWriteTimeUtc : null;
-        step(trashed ? "downloading its version from the trash" : "downloading its version");
+        step(trashed ? "downloading its version from the trash" : "downloading the version chosen");
         try
         {
             await (trashed
@@ -358,6 +365,7 @@ public sealed partial class DADriveService
             // lists no versions, so the oldest kept cannot be told.
             throw new FolderDownload.NotToBeHadException("it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)");
         }
+
         if (givenOldest is not null)
         {
             lock (oldest)
