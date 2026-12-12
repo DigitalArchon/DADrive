@@ -135,6 +135,8 @@ pub struct Store {
     next_fake: AtomicU64,
     /// Files open for writing through the mount, by store inode: how many handles.
     writers: Mutex<HashMap<u64, u32>>,
+    /// Thumbnailers refused files not here, a few seconds back.
+    refusals: readers::Refusals,
 }
 
 /// A change to announce: the folder's place below the top and its inode number, the name, what is done.
@@ -325,6 +327,7 @@ impl Store {
             announcements: OnceLock::new(),
             next_fake: AtomicU64::new(FAKE_INODES),
             writers: Mutex::new(HashMap::new()),
+            refusals: readers::Refusals::default(),
         })
     }
 
@@ -627,9 +630,19 @@ impl Store {
         }
 
         // Only a program of the user's has a file fetched: a thumbnailer, an indexer or a file manager finding out a
-        // file's type is refused at once, and nothing is downloaded.
-        if !replaced && readers::classify_thread(req.pid(), flags) != Reader::Program {
-            return then(Err(Errno::EACCES));
+        // file's type is refused at once, and nothing is downloaded; and so is a file manager making the thumbnail
+        // itself once its thumbnailer was refused (see `readers::Refusals`).
+        if !replaced {
+            let reader = readers::classify_thread(req.pid(), flags);
+            let inode = sys::stat_fd(node.as_raw_fd()).map(|st| st.st_ino).unwrap_or(0);
+            let process = readers::process_of(req.pid()).unwrap_or(req.pid());
+            let now = Instant::now();
+            if reader == Reader::Background {
+                self.refusals.refused(inode, readers::ancestors_of(process, 8), now);
+            }
+            if reader != Reader::Program || self.refusals.is_fallback(inode, process, now) {
+                return then(Err(Errno::EACCES));
+            }
         }
 
         if self.waiting.fetch_add(1, Ordering::AcqRel) >= MOST_WAITING {

@@ -47,17 +47,26 @@ const BACKGROUND: [&str; 18] = [
 /// thumbnail protocol is a background reader.
 const KDE_WORKERS: [&str; 2] = ["kioworker", "kioslave5"];
 
-/// What an open is, by the program's name, its command line (looked at for KDE's workers only) and the open's flags.
+/// What an open is, by the program's name, its command line and the open's flags. Any program with "thumb" in its
+/// name (as the kernel keeps it, or in full, as it was started: the kernel keeps 15 bytes) is taken for a thumbnailer:
+/// the desktops have more than any list holds (Mint's `xreader-thumbnailer` and `xapp-*-thumbnailer`s were on none,
+/// and browsing a folder fetched every PDF in it).
 pub fn classify(program: &str, command_line: Option<&[u8]>, flags: i32) -> Reader {
     if flags & libc::O_NOATIME != 0 {
         Reader::Sniff
     } else if BACKGROUND.iter().any(|start| program.starts_with(start))
+        || named_for_thumbnails(program.as_bytes())
+        || command_line.and_then(|line| line.split(|b| *b == 0).next()).is_some_and(|started| named_for_thumbnails(started.rsplit(|b| *b == b'/').next().unwrap_or(started)))
         || (KDE_WORKERS.contains(&program) && command_line.is_some_and(runs_thumbnails))
     {
         Reader::Background
     } else {
         Reader::Program
     }
+}
+
+fn named_for_thumbnails(name: &[u8]) -> bool {
+    name.windows(5).any(|w| w.eq_ignore_ascii_case(b"thumb"))
 }
 
 fn runs_thumbnails(command_line: &[u8]) -> bool {
@@ -79,7 +88,7 @@ pub fn classify_thread(thread: u32, flags: i32) -> Reader {
         return Reader::Program;
     };
     let name = name_of(process);
-    let command_line = if KDE_WORKERS.contains(&name.as_str()) { std::fs::read(format!("/proc/{process}/cmdline")).ok() } else { None };
+    let command_line = std::fs::read(format!("/proc/{process}/cmdline")).ok();
     classify(&name, command_line.as_deref(), flags)
 }
 
@@ -88,6 +97,64 @@ pub fn classify_thread(thread: u32, flags: i32) -> Reader {
 pub fn process_of(thread: u32) -> Option<u32> {
     let status = std::fs::read_to_string(format!("/proc/{thread}/status")).ok()?;
     status.lines().find_map(|line| line.strip_prefix("Tgid:"))?.trim().parse().ok()
+}
+
+/// The processes that started a process, its parent first, up to `most` of them (not the system's first process).
+pub fn ancestors_of(process: u32, most: usize) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut current = process;
+    while found.len() < most {
+        let Some(parent) = std::fs::read_to_string(format!("/proc/{current}/status"))
+            .ok()
+            .and_then(|status| status.lines().find_map(|line| line.strip_prefix("PPid:")).and_then(|value| value.trim().parse::<u32>().ok()))
+        else {
+            break;
+        };
+        if parent <= 1 {
+            break;
+        }
+        found.push(parent);
+        current = parent;
+    }
+    found
+}
+
+/// How long after a thumbnailer is refused a file, an open of it by a program that started that thumbnailer is taken
+/// for the same thumbnail (see `Refusals`).
+pub const FALLBACK_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The most refusals kept for `Refusals`.
+const MOST_REFUSALS: usize = 256;
+
+/// The thumbnailers refused a file not here, a few seconds back: the file, and the processes that started each one.
+/// A file manager's thumbnail factory that sees its thumbnailer fail may make the thumbnail itself, by reading the
+/// file in the file manager's own process (Cinnamon's does, for every picture: Nemo fetched each one it showed): an
+/// open of that file by one of those processes within `FALLBACK_WINDOW` is taken for that, and refused as well. Any
+/// other open, by them later or by any other program, is the user's.
+#[derive(Default)]
+pub struct Refusals {
+    recent: std::sync::Mutex<std::collections::VecDeque<(std::time::Instant, u64, Vec<u32>)>>,
+}
+
+impl Refusals {
+    /// A background reader was refused the file `inode`; `starters` are the processes that started it.
+    pub fn refused(&self, inode: u64, starters: Vec<u32>, now: std::time::Instant) {
+        if starters.is_empty() {
+            return;
+        }
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|(when, _, _)| now.duration_since(*when) < FALLBACK_WINDOW);
+        if recent.len() >= MOST_REFUSALS {
+            recent.pop_front();
+        }
+        recent.push_back((now, inode, starters));
+    }
+
+    /// Whether an open of `inode` by `process` is a thumbnail factory's own try after its thumbnailer was refused.
+    pub fn is_fallback(&self, inode: u64, process: u32, now: std::time::Instant) -> bool {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.iter().any(|(when, refused, starters)| *refused == inode && now.duration_since(*when) < FALLBACK_WINDOW && starters.contains(&process))
+    }
 }
 
 /// A process's name as the kernel keeps it; empty if it cannot be read.
@@ -115,6 +182,45 @@ mod tests {
         assert_eq!(classify("kioworker", Some(thumbnails), libc::O_RDONLY), Reader::Background);
         assert_eq!(classify("kioworker", Some(copies), libc::O_RDONLY), Reader::Program);
         assert_eq!(classify("kioworker", None, libc::O_RDONLY), Reader::Program);
+    }
+
+    #[test]
+    fn any_program_named_for_thumbnails_is_a_thumbnailer() {
+        for name in ["xreader-thumbna", "xapp-epub-thumb", "xapp-raw-thumbn", "atril-thumbnai", "ThumbnailMaker"] {
+            assert_eq!(classify(name, None, libc::O_RDONLY), Reader::Background, "{name}");
+        }
+        // Cut to 15 bytes by the kernel: told by the name it was started by.
+        assert_eq!(classify("gsf-office-thum", Some(b"gsf-office-thumbnailer\0-i\0/tmp/a.odt\0"), libc::O_RDONLY), Reader::Background);
+        assert_eq!(classify("gsf-office-thum", Some(b"/usr/bin/gsf-office-thumbnailer\0"), libc::O_RDONLY), Reader::Background);
+        // A program of the user's, whatever its arguments hold.
+        assert_eq!(classify("xreader", Some(b"xreader\0/home/me/thumbs/a.pdf\0"), libc::O_RDONLY), Reader::Program);
+    }
+
+    #[test]
+    fn a_file_manager_reading_a_file_just_refused_to_its_thumbnailer_is_refused_and_later_not() {
+        let refusals = Refusals::default();
+        let at = std::time::Instant::now();
+        // Nemo (100) started bwrap (200), which ran the thumbnailer that was refused file 7.
+        refusals.refused(7, vec![200, 100, 50], at);
+        assert!(refusals.is_fallback(7, 100, at + std::time::Duration::from_millis(30)));
+        assert!(refusals.is_fallback(7, 200, at + std::time::Duration::from_millis(30)));
+        // Another file, another program, or later: the user's.
+        assert!(!refusals.is_fallback(8, 100, at + std::time::Duration::from_millis(30)));
+        assert!(!refusals.is_fallback(7, 300, at + std::time::Duration::from_millis(30)));
+        assert!(!refusals.is_fallback(7, 100, at + FALLBACK_WINDOW));
+        // Kept to a limit, the oldest going first.
+        for inode in 100..100 + MOST_REFUSALS as u64 {
+            refusals.refused(inode, vec![100], at);
+        }
+        assert!(!refusals.is_fallback(7, 100, at));
+        assert!(refusals.is_fallback(100 + MOST_REFUSALS as u64 - 1, 100, at));
+    }
+
+    #[test]
+    fn a_process_s_starters_are_found() {
+        let starters = ancestors_of(std::process::id(), 8);
+        assert!(!starters.is_empty());
+        assert!(!starters.contains(&1));
     }
 
     #[test]
