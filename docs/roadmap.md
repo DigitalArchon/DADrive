@@ -1,7 +1,7 @@
 # Roadmap
 
-As of `1.0.0-beta.3`, 10 December 2026, with what was built since: what DA Drive does not do yet and is still to come, what
-was decided against, and how the one large piece left is to be built.
+As of `1.1.0-beta.1`, 12 December 2026: what DA Drive does not do yet and is still to come, what was decided against,
+and what of the drive with files on demand is still to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
 going to a Trash; nothing waits without a limit; the server's word is checked, not trusted;
@@ -58,10 +58,14 @@ A review of beta.2, the day it was published; the [release history](../CHANGELOG
   put-back, the notices and the build is fixed, and the role setting's one limit is said in
   the manual.
 
-## Built since the third beta
+## Built for 1.1.0-beta.1
 
-Asked for on 12 December 2026, each tried on the test account as well as on the stand-in; the
-[release history](../CHANGELOG.md) has each:
+Asked for on 11 and 12 December 2026, each tried on the test account as well as on the stand-in;
+the [release history](../CHANGELOG.md) has each:
+
+- **a drive with files on demand** (below: what of it is still to do);
+- **a copy of a sync folder as it was**, in a folder of your choosing, and the full list of what
+  a put-back or a copy did not do as asked;
 
 - **Proton Docs written as Markdown**, read here with a small Rust library of DA Drive's own (yrs,
   the Rust implementation of Yjs), every change checked against its author's signature;
@@ -79,7 +83,7 @@ shared with you are not exported, nor Sheets; links are downloaded, not bookmark
 How each item below is to be built, and in what order, is in
 [plan-after-beta.md](plan-after-beta.md).
 
-### A drive with files on demand (built, being finished)
+### A drive with files on demand (in 1.1.0-beta.1, being finished)
 
 Designed in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand),
 and built on 12 December 2026 on Proton's engine (the advice held up): an added way to use a
@@ -94,10 +98,12 @@ shaped parts of it is in the design document.
 
 Still to do, in order:
 
-1. **The lab:** done on 12 December for GNOME Files (Fedora 44, live on the test account) and
-   KIO's Move to Trash (CachyOS); still to do on each desktop (Mint's Nemo, Dolphin itself, Ubuntu),
-   ext4 and btrfs: which programs open files unasked, and a long run.
-2. **Attack tests through the mount:** every download attack the suite has, by opening the file.
+1. **The lab:** done on 12 December, through the AppImage, with Nemo on Mint, Dolphin on CachyOS
+   and GNOME Files on Ubuntu and Fedora: showing a folder fetches nothing on any of them (Nemo's
+   own thumbnails were the last to be stopped). Still to do: a long run on a real account.
+2. **Attack tests through the mount:** done on 12 December, every download attack the suite has,
+   by opening the file. Left: a block that does not decrypt keeps the program a minute before it
+   is told the fetch timed out (Proton's pacing), and a held file is refused without saying why.
 3. **Writes:** a file opened only to be replaced with `O_TRUNC` (as a shell's `>` does) is not
    downloaded first, and a file open for writing through the mount goes up once it is closed (two
    minutes at most): built. Still to come, as the other client does it: a file opened for writing
