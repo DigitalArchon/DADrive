@@ -603,6 +603,10 @@ The trial was folded into the building, each question answered by a test or on t
   Overview said "Downloaded, new here" of each of the four files, none of which had been: the
   engine makes a placeholder and reports it as a download. It now says such a file is shown
   here, not downloaded.
+- **GNOME Files on Ubuntu 26.04, through the AppImage** (12 December, the candidate on the stand-in
+  Drive): the same four files, shown in Files, fetched nothing; glycin's image loaders and
+  `localsearch-3` opened them and were refused. Files' marks were not looked at (the screen was
+  locked, and GNOME on Wayland gives no screenshot from outside the session).
 - **Measured on a large store** (12 December, on CachyOS with btrfs, 4 CPUs: `dadrive-mount` on
   its own over 500,000 placeholders, a stand-in for the service on its line that answers each
   open at once):
@@ -716,8 +720,9 @@ release):
   stand-in Drive (Mint 22.3 on ext4, Ubuntu 26.04 on ext4, Fedora 44, CachyOS and Omarchy on
   btrfs): all passed, none of the mount's tests skipped anywhere (the first run found the
   refusal of a file the engine does not know yet, above; the second, with that mended, was
-  clean). Through the AppImage, on the test account, Nemo on Mint and Dolphin on CachyOS were
-  tried on 12 December (above); GNOME Files on Ubuntu was not.
+  clean). Through the AppImage, Nemo on Mint and Dolphin on CachyOS (on the test account) and
+  GNOME Files on Ubuntu (on the stand-in Drive) were tried on 12 December (above): showing a
+  folder fetches nothing on any of them. Nemo's and Files' marks were not seen.
 
 ## Decisions
 
