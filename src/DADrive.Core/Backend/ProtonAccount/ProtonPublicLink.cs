@@ -209,7 +209,7 @@ internal sealed class ProtonPublicLink : IPublicLink
                     ["SRPSession"] = srpSession,
                 }),
             };
-            using var auth = await SendAsync(api, request, "the link", cancellationToken, wrongPassword: true).ConfigureAwait(false);
+            using var auth = await SendAsync(api, request, "the link", cancellationToken, wrongPassword: true, ownersPassword: fullPassword.Length > address.Password.Length).ConfigureAwait(false);
             var answer = auth.RootElement;
 
             // Proton proves it knows the link's verifier: otherwise it is not believed.
@@ -638,7 +638,9 @@ internal sealed class ProtonPublicLink : IPublicLink
 
     private sealed class SessionEndedException() : Exception("The link's session ended");
 
-    private static async Task<JsonDocument> SendAsync(ProtonApi api, HttpRequestMessage request, string what, CancellationToken cancellationToken, bool wrongPassword = false)
+    /// <param name="wrongPassword">The password handshake: a refusal is of the address or password, not the session.</param>
+    /// <param name="ownersPassword">An owner's password was given besides the address: a refusal is said to be of it.</param>
+    private static async Task<JsonDocument> SendAsync(ProtonApi api, HttpRequestMessage request, string what, CancellationToken cancellationToken, bool wrongPassword = false, bool ownersPassword = false)
     {
         var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
@@ -672,6 +674,7 @@ internal sealed class ProtonPublicLink : IPublicLink
             // Proton says a link that is gone, expired or not there as "not found".
             HttpStatusCode.NotFound or HttpStatusCode.Gone => new ServiceException("That link does not open: it was removed, it expired, or the address is not quite right."),
             _ when wrongPassword && code is 2011 or 8002 or 2028 => new ServiceException("That password does not open the link."),
+            HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest when wrongPassword && ownersPassword => new ServiceException("That password does not open the link."),
             HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest when wrongPassword => new ServiceException("That link does not open with that address and password: one of them is not right, or the link expired."),
             HttpStatusCode.TooManyRequests => new ServiceException("Proton asks to wait a little before this link is tried again."),
             _ => new ServiceException($"Proton did not give {what} (its answer: {(int)response.StatusCode}{(code is { } c ? $", {c}" : "")})."),
