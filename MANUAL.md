@@ -1237,7 +1237,8 @@ old state before deciding to put the folder itself back.
 - **Where it can go:** a folder that is there, outside every sync folder (a copy inside one
   would be synced up as new files, and a copy of an encrypted folder would go up in plain) and
   outside DA Drive's own folders, and one without anything of the copy's name in it already.
-  DA Drive checks the destination again when you start or resume. If another folder or disk
+  The place a folder with files on demand is shown at counts as a sync folder: what is written
+  there goes up too. DA Drive checks the destination again when you start or resume. If another folder or disk
   has taken its place since the preview, choose the destination again. Each check has a
   ten-second limit.
 - **While it is made**, the copy's folder has ".part" at the end of its name; it gets its own

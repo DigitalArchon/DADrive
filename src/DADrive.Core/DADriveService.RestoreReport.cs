@@ -125,12 +125,13 @@ public sealed partial class DADriveService
         }
 
         // The list of an encrypted folder names its files in plain: into a sync folder that is not encrypted it would go
-        // up to the Drive as it is, as a copy of the folder would (see CheckCopyPlace).
+        // up to the Drive as it is, as a copy of the folder would (see CheckCopyPlace). So it would from where a folder
+        // with files on demand is shown.
         void CheckDestination()
         {
-            if (encrypted && _folders.Folders.FirstOrDefault(f => !f.Encrypted && IsWithin(directory, f.LocalPath)) is { } plain)
+            if (encrypted && _folders.Folders.FirstOrDefault(f => !f.Encrypted && PlacesOf(f).Any(its => IsWithin(directory, its))) is { } plain)
             {
-                throw new ServiceException($"The list names the files of an encrypted folder in plain, and the place you chose is in a sync folder that is not encrypted ({plain.LocalPath}): it would be synced to the Drive as it is. Choose a place outside it.");
+                throw new ServiceException($"The list names the files of an encrypted folder in plain, and the place you chose is in a sync folder that is not encrypted ({plain.ShownPath}): it would be synced to the Drive as it is. Choose a place outside it.");
             }
 
             cancellationToken.ThrowIfCancellationRequested();

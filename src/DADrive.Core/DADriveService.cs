@@ -2713,16 +2713,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         // A historical copy may be writing plaintext from an encrypted folder. Neither its working
         // folder nor its final destination may become part of a sync while that is happening.
-        RestoreJob? copy;
-        lock (_lock)
+        if (CopyBeingMadeAt(path) is { } copying)
         {
-            copy = _restore is { Stage: "running", CopyTo: not null } job ? job : null;
-        }
-
-        if (copy is { CopyTo: { } place, CopyName: { } name }
-            && (Overlap(path, Path.Combine(place, FolderDownload.WorkingName(name))) || Overlap(path, Path.Combine(place, name))))
-        {
-            return "A copy of a folder as it was is being made there. Wait until it finishes or choose another folder.";
+            return copying;
         }
 
         var volume = new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>());

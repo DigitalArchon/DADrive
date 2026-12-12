@@ -430,7 +430,9 @@ public sealed partial class DADriveService
             }
         }
 
-        return null;
+        // As for a folder synced in full: not where a copy of a folder as it was is being made. The folder the copy
+        // will be named as is not there until it ends, and so could be chosen as a new place to show a folder at.
+        return CopyBeingMadeAt(shown);
 
         static bool IsSameOrInside(string path, string folder) =>
             path == folder || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "/", StringComparison.Ordinal);

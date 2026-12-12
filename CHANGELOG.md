@@ -30,7 +30,9 @@ then is listed under it.
   distribution's `fusermount3`). Thumbnailers, search indexers and file-type sniffing are refused files that are not
   here; a program that opens many at once waits for you to allow or block it. Earlier versions never see such a
   folder. Some ways of doing it follow kosidhar/proton-drive-linux (MIT): which programs are background readers, how
-  file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail.
+  file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail. The place such
+  a folder is shown at counts as a sync folder where it matters: a copy of a folder as it was is not made there, the
+  full list of an encrypted folder is not saved there, and no folder is shown where a copy is being made.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and

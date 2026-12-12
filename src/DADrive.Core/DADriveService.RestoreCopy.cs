@@ -598,18 +598,23 @@ public sealed partial class DADriveService
         var target = Path.Combine(place, name);
         var working = Path.Combine(place, FolderDownload.WorkingName(name));
         // Into a sync folder, the copy would go up to the Drive as new files, and a copy of an encrypted folder in plain
-        // into one that is not encrypted.
+        // into one that is not encrypted. A folder with files on demand is in two places, and what is written into
+        // either goes up: only its store was looked at, which no one chooses, and a copy into the place it is shown at
+        // was taken (review of the changes since 1.0.0-beta.3, integration note 1).
         foreach (var other in folders)
         {
-            if (IsWithin(place, other.LocalPath))
+            foreach (var its in PlacesOf(other))
             {
-                throw new ServiceException($"The folder you chose is inside a sync folder ({other.LocalPath}): the copy would be synced to the Drive as new files. Choose a folder outside your sync folders.");
-            }
+                if (IsWithin(place, its))
+                {
+                    throw new ServiceException($"The folder you chose is inside a sync folder ({other.ShownPath}): the copy would be synced to the Drive as new files. Choose a folder outside your sync folders.");
+                }
 
-            // A stopped copy or one of its subfolders may itself have been set up for syncing.
-            if (IsWithin(other.LocalPath, working) || IsWithin(other.LocalPath, target) || IsWithin(working, other.LocalPath))
-            {
-                throw new ServiceException($"The copy overlaps a sync folder ({other.LocalPath}). Choose another destination.");
+                // A stopped copy or one of its subfolders may itself have been set up for syncing.
+                if (IsWithin(its, working) || IsWithin(its, target) || IsWithin(working, its))
+                {
+                    throw new ServiceException($"The copy overlaps a sync folder ({other.ShownPath}). Choose another destination.");
+                }
             }
         }
 
@@ -631,6 +636,40 @@ public sealed partial class DADriveService
 
         return (identity, partial);
 
+    }
+
+    /// <summary>
+    /// Where what is written goes up to the Drive from a sync folder: the folder itself, and for a folder with files on
+    /// demand also the place it is shown at (<see cref="SyncFolder.MountPath"/>; its own is then its store).
+    /// </summary>
+    private static IEnumerable<string> PlacesOf(SyncFolder folder) =>
+        folder.MountPath is { } shown ? [folder.LocalPath, shown] : [folder.LocalPath];
+
+    /// <summary>
+    /// Why a folder cannot be synced, or a folder with files on demand shown, at a place just now, if a copy of a folder
+    /// as it was is being made there: the copy may be writing an encrypted folder's files in plain, and neither its
+    /// working folder nor the folder it will be named as may become part of a sync meanwhile. A place that is not
+    /// there yet is where its folder is. Touches the disk: not under the lock, and not without a limit.
+    /// </summary>
+    private string? CopyBeingMadeAt(string path)
+    {
+        RestoreJob? copy;
+        lock (_lock)
+        {
+            copy = _restore is { Stage: "running", CopyTo: not null } job ? job : null;
+        }
+
+        if (copy is not { CopyTo: { } place, CopyName: { } name })
+        {
+            return null;
+        }
+
+        string[] made = [Path.Combine(place, FolderDownload.WorkingName(name)), Path.Combine(place, name)];
+        var within = Directory.Exists(path) ? path : Path.GetDirectoryName(path) ?? path;
+
+        return made.Any(folder => IsWithin(path, folder) || IsWithin(within, folder) || IsWithin(folder, path))
+            ? "A copy of a folder as it was is being made there. Wait until it finishes or choose another folder."
+            : null;
     }
 
     /// <summary>
