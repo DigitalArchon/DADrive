@@ -1,0 +1,62 @@
+# DA Drive: a block that does not decrypt with the file's key fails a download at once, as a failed check. The SDK pauses
+# the download for it as for a dropped line, and Proton's sync client resumed it a minute later, five times: a program
+# opening a file in a folder with files on demand waited that minute and was told the fetch timed out, and the user
+# that nothing had arrived. Its failure is also said as a failed check (IntegrityFailure), as a hash that differs is.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ExceptionMapping.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ExceptionMapping.cs
+index 2788d2b..ab24b27 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ExceptionMapping.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ExceptionMapping.cs
+@@ -51,7 +51,8 @@ internal static class ExceptionMapping
+             IntegrityException => CreateFileSystemClientException(FileSystemErrorCode.IntegrityFailure),
+             CompletedDownloadManifestVerificationException => CreateFileSystemClientException(FileSystemErrorCode.IntegrityFailure),
+             NodeMetadataDecryptionException => CreateFileSystemClientException(FileSystemErrorCode.Unknown),
+-            FileContentsDecryptionException => CreateFileSystemClientException(FileSystemErrorCode.Unknown),
++            // DA Drive: content that does not decrypt with the file's key failed a check, as content whose hash differs does.
++            FileContentsDecryptionException => CreateFileSystemClientException(FileSystemErrorCode.IntegrityFailure),
+             NodeWithSameNameExistsException => CreateFileSystemClientException(FileSystemErrorCode.DuplicateName),
+             NodeNotFoundException => CreateFileSystemClientException(FileSystemErrorCode.ObjectNotFound),
+             RevisionDraftConflictException => CreateFileSystemClientException(FileSystemErrorCode.Unknown),
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
+index bc41e91..4ca2324 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
+@@ -52,6 +52,14 @@ internal static class ResilienceExtensions
+             {
+                 await controller.Completion.ConfigureAwait(false);
+             }
++            catch (Exception ex) when (ex is not OperationCanceledException && IsDecryptionFailure(ex))
++            {
++                // DA Drive: a block that does not decrypt with the file's key is the server's doing, not a dropped line:
++                // it fails at once, as a failed check. The SDK pauses the download for it, and it was resumed a minute
++                // later, five times: a program opening a file with files on demand waited that minute and was told it
++                // timed out.
++                throw;
++            }
+             catch (Exception ex) when (ex is not OperationCanceledException)
+             {
+                 if (controller.IsPaused)
+@@ -66,4 +74,23 @@ internal static class ResilienceExtensions
+             }
+         }
+     }
++
++    /// <summary>DA Drive: whether a download failed on content that does not decrypt (alone, or among several failures).</summary>
++    private static bool IsDecryptionFailure(Exception? exception)
++    {
++        for (var ex = exception; ex is not null; ex = ex.InnerException)
++        {
++            if (ex is FileContentsDecryptionException)
++            {
++                return true;
++            }
++
++            if (ex is AggregateException aggregate && aggregate.InnerExceptions.Any(IsDecryptionFailure))
++            {
++                return true;
++            }
++        }
++
++        return false;
++    }
+ }

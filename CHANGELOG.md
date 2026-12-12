@@ -63,6 +63,10 @@ beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
 
 ### Changed
 
+- **A file whose content does not decrypt fails at once, as a failed check.** Proton's download took a block that
+  does not decrypt with the file's key (altered on the server, or another file's) for a dropped line, and tried again
+  a minute later, five times; a program opening such a file with files on demand waited that minute and was told it
+  timed out. It is now refused at once, and you are told it did not pass DA Drive's checks (engine patch 36).
 - **Stop syncing a folder while it is being put back or copied.** A copy goes on (it changes nothing in the folder
   or on the Drive) and the Folders page keeps showing it, under the folder's name, with Stop, its result and its
   list. Putting the folder back in place is stopped first. Before, the panel went with the folder's card and a

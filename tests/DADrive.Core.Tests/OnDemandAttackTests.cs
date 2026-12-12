@@ -413,21 +413,19 @@ public sealed class OnDemandBlockAttackTests : OnDemandAttackTestsBase
     }
 }
 
-/// <summary>Blocks that do not decrypt: a class of its own, as its test waits a minute (see there).</summary>
+/// <summary>Blocks that do not decrypt.</summary>
 public sealed class OnDemandUndecryptableBlockTests : OnDemandAttackTestsBase
 {
     /// <summary>
     /// A block that does not decrypt: one byte of its stored ciphertext changed (the server lists the hash of what it now
-    /// holds), or a block of another of the user's files, genuine and signed, put in the file's place. Proton's download
-    /// takes a block that does not decrypt for an error to try again a minute later, as a dropped line (its SDK pauses
-    /// the download, and Proton's sync client resumes it a minute later): the fetch waits with nothing arriving, and
-    /// after its minute without progress the program is told that it timed out, and the user that nothing arrived for a
-    /// minute (see the files-on-demand plan, "What remains open"). Both files are read at once, so that the test waits
-    /// that minute once.
+    /// holds), or a block of another of the user's files, genuine and signed, put in the file's place. Each is a failed
+    /// check, said at once (engine patch 36). Proton's download took such a block for a dropped line (its SDK pauses the
+    /// download, and Proton's sync client resumed it a minute later, five times): the program waited that minute with
+    /// nothing arriving, and was told the fetch timed out, and the user that nothing had arrived.
     /// </summary>
     [Fact]
     [Trait("Attack", "C1")]
-    public async Task A_block_altered_on_the_server_or_taken_from_another_file_gives_the_program_an_error_and_none_of_the_file()
+    public async Task A_block_altered_on_the_server_or_taken_from_another_file_is_refused_at_once_as_a_failed_check()
     {
         Assert.SkipUnless(CanMount, NeedsMount);
         var (service, remote) = await ServiceWithFolderAsync();
@@ -447,17 +445,12 @@ public sealed class OnDemandUndecryptableBlockTests : OnDemandAttackTestsBase
         var blocks = BlocksOf(revision);
         revision.Blocks[2].BlobId = Server.Find(otherId)!.Active!.Blocks[1].BlobId;
 
-        var readings = await Task.WhenAll(ReadAsync(Path.Combine(place, "Altered.bin")), ReadAsync(Path.Combine(place, "Mixed.bin")));
-        foreach (var read in readings)
-        {
-            AssertGivenNothing(read);
-        }
-
+        // Refused as any other failed check is, and well inside the minute Proton's download waited before.
         foreach (var (name, size) in new (string, long)[] { ("Altered.bin", altered.Length), ("Mixed.bin", mixed.Length) })
         {
-            AssertOnTheDriveOnly(store, name, size);
-            Assert.Equal("away", (await service.ItemStatesAsync(place, Ct)).Items[name].Availability);
-            Assert.Contains(service.GetState().OpenFailures ?? [], f => f.Path == Path.Combine(place, name));
+            var began = Stopwatch.GetTimestamp();
+            await AssertRefusedAsync(service, place, store, name, size);
+            Assert.True(Stopwatch.GetElapsedTime(began) < TimeSpan.FromSeconds(30), $"{name} was refused only after {Stopwatch.GetElapsedTime(began).TotalSeconds:F0} s");
         }
 
         Server.ReplaceBlob(blob, stored);

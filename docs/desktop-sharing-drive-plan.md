@@ -688,16 +688,11 @@ release):
 
 **What remains open** (nothing here is started):
 
-- *A block that does not decrypt keeps the program a minute* (found by the attack tests through
-  the mount). Proton's download takes such a block (altered on the server, or another file's)
-  for an error to try again a minute later, as a dropped line (its SDK pauses the download, and
-  Proton's sync client resumes it a minute later, up to five times). The fetch gets nothing
-  meanwhile and ends after its minute without progress: the program is told "Connection timed
-  out" after 60 seconds, and the user that nothing arrived ("is the connection to Proton
-  down?"), not that the file did not pass DA Drive's checks. Nothing of the file is given or
-  kept. In a folder synced in full, by the same settings, such a download is tried again five
-  times a minute apart before it fails (not tried by a test). Left as it is: the cause is
-  Proton's pacing, which is not changed for now (owner, 2 December).
+- *A block that does not decrypt kept the program a minute* (found by the attack tests through
+  the mount): Proton's download took such a block for a dropped line and tried again a minute
+  later, five times, and the program was told the fetch timed out. Mended on 12 December at the
+  owner's word (engine patch 36): it fails at once, said as a failed check, in a folder synced
+  in full too.
 - *A file held* (an earlier version put back, say) and opened on the mount is refused, as it
   should be, but the user is told only that it "could not be downloaded", not that it is held.
 - *Scenario tests not run with files on demand*, and why: a bind mount inside the folder
