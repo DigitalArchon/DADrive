@@ -43,7 +43,7 @@ public sealed class OnDemandStore
 
         StorePath = Path.TrimEndingDirectorySeparator(path);
         _logger = logger;
-        ContentWitness = contentWitness;
+        _contentWitness = contentWitness;
         NoProgressLimit = noProgressLimit ?? DefaultNoProgressLimit;
         NotReadyLimit = notReadyLimit ?? DefaultNotReadyLimit;
         _fileSystem = new Lazy<bool>(() => !IsBtrfs(StorePath));
@@ -66,7 +66,20 @@ public sealed class OnDemandStore
     /// <summary>The store's full path.</summary>
     public string StorePath { get; }
 
-    internal IContentWitness? ContentWitness { get; }
+    private volatile IContentWitness? _contentWitness;
+
+    /// <summary>
+    /// Who is told of content that passed through a fetch, for the folder's record of what its files held. The store
+    /// outlives a sync engine (it is kept while its folder is, across a pause, a sign-out and a sign-in), and each
+    /// engine has a record of its own: set to the engine's when one starts, and to none when its record is closed.
+    /// (It was fixed when the store was made: after the first pause, fetched files were told to a record that no
+    /// longer saved anything. Review of 12 December.)
+    /// </summary>
+    public IContentWitness? ContentWitness
+    {
+        get => _contentWitness;
+        set => _contentWitness = value;
+    }
 
     internal TimeSpan NoProgressLimit { get; }
 

@@ -29,7 +29,11 @@ public sealed partial class DADriveService
 
     private ProgramBrake Brake => LazyInitializer.EnsureInitialized(ref _brake, () => new ProgramBrake(() => _settings.AllowedPrograms, () => _settings.BlockedPrograms, OnChanged))!;
 
-    private async Task ReadOnDemandFoldersAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the list of folders with files on demand and joins it to the main list, if it is the same account's.
+    /// </summary>
+    /// <param name="mainListKnown">The main list was read: false when it was damaged and set aside, so that whose it was is not known.</param>
+    private async Task ReadOnDemandFoldersAsync(bool mainListKnown, CancellationToken cancellationToken)
     {
         var (list, aside, unreadable) = await ReadOwnFileAsync<OnDemandFolderList>(_paths.OnDemandFoldersFile, ValidList, cancellationToken).ConfigureAwait(false);
         if (unreadable)
@@ -45,18 +49,56 @@ public sealed partial class DADriveService
 
         if (aside is not null)
         {
-            _foldersNotice = $"The list of folders with files on demand was damaged, so they are not shown. It is kept as {Path.GetFileName(aside)}. What was downloaded into them is still in DA Drive's own folder ({_paths.OnDemandDirectory}).";
+            _foldersNotice = (_foldersNotice is null ? string.Empty : _foldersNotice + " ")
+                + $"The list of folders with files on demand was damaged, so they are not shown. It is kept as {Path.GetFileName(aside)}. What was downloaded into them is still in DA Drive's own folder ({_paths.OnDemandDirectory}).";
 
             return;
         }
 
-        if (list is { Folders.Count: > 0 })
+        if (list is not { Folders.Count: > 0 })
         {
-            _folders = _folders with
+            return;
+        }
+
+        // Whose the folders are: this list's own word, which must not differ from the main list's. A list from before
+        // it said so is the main list's account's, when that is known. With neither, or with two that differ, the
+        // folders are nobody's that DA Drive can name: they are not joined to the list (and so never synced with
+        // whoever signs in next), and their list is set aside as it is, with their stores.
+        var owner = list.AccountId ?? (mainListKnown ? _folders.AccountId : null);
+        if (owner is null || (_folders.AccountId is { } main && main != owner))
+        {
+            var unmatched = _paths.OnDemandFoldersFile + ".unmatched-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            try
             {
-                Folders = [.. _folders.Folders, .. list.Folders],
-                NextId = Math.Max(_folders.NextId, list.Folders.Max(f => f.Id) + 1),
-            };
+                File.Move(_paths.OnDemandFoldersFile, unmatched);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // It stays where it is, and must not be written over: nothing is saved until a restart reads it again.
+                _foldersUnreadable = true;
+                _foldersReadWhole = false;
+                _logger.LogWarning("The list of folders with files on demand could not be set aside ({ExceptionType})", ex.GetType().Name);
+            }
+
+            _folders = _folders with { NextId = Math.Max(_folders.NextId, FirstUnusedFolderId(list.Folders.Max(f => f.Id) + 1)) };
+            _foldersNotice = (_foldersNotice is null ? string.Empty : _foldersNotice + " ")
+                + $"The folders with files on demand could not be matched to the account the sync folders are set up for, so they are not shown or synced. Their list is kept as {Path.GetFileName(unmatched)}, and what was downloaded into them is still in DA Drive's own folder ({_paths.OnDemandDirectory}).";
+            _logger.LogWarning("The folders with files on demand are not the account's the sync folders are set up for; set aside");
+
+            return;
+        }
+
+        _folders = _folders with
+        {
+            Folders = [.. _folders.Folders, .. list.Folders],
+            NextId = Math.Max(_folders.NextId, list.Folders.Max(f => f.Id) + 1),
+            AccountId = owner,
+            AccountName = _folders.AccountName ?? list.AccountName,
+        };
+
+        foreach (var folder in list.Folders.Where(f => f.Removing is not null))
+        {
+            _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
         }
 
         // A store is private to one folder ID. Removing the folder deletes that ID's directory.
@@ -66,20 +108,28 @@ public sealed partial class DADriveService
             return candidate.Folders is not null && candidate.Folders.All(f =>
                 f is { Id: > 0 and < int.MaxValue, Encrypted: false, MountPath: { Length: > 0 } mount }
                 && ids.Add(f.Id) && Path.IsPathRooted(mount) && !mount.Contains('\0')
-                && f.LocalPath == _paths.OnDemandStoreOf(f.Id));
+                && f.LocalPath == _paths.OnDemandStoreOf(f.Id)
+                && f.Removing is null or SyncFolder.RemovingKeeping or SyncFolder.RemovingDiscarding);
         }
     }
 
-    /// <summary>The store of a folder with files on demand, made once for it and kept while the folder is.</summary>
-    private OnDemandStore StoreFor(SyncFolder folder)
+    /// <summary>
+    /// The store of a folder with files on demand, made once for it and kept while the folder is. An engine that
+    /// starts over it gives its own record of the folder's content (<paramref name="content"/>), which the store tells
+    /// of what is fetched from then on.
+    /// </summary>
+    private OnDemandStore StoreFor(SyncFolder folder, Integrity.ContentRecords? content = null)
     {
         lock (_lock)
         {
             if (!_stores.TryGetValue(folder.Id, out var store))
             {
-                _content.TryGetValue(folder.Id, out var content);
-                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content);
+                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id));
                 _stores[folder.Id] = store;
+            }
+            else if (content is not null)
+            {
+                store.ContentWitness = content;
             }
 
             return store;
@@ -140,6 +190,12 @@ public sealed partial class DADriveService
     /// <summary>Mounts a folder with files on demand, once its engine runs; kept up from then on (see <see cref="MountKeeper"/>).</summary>
     private async Task EnsureMountedAsync(SyncFolder folder)
     {
+        if (Volatile.Read(ref _folders).Folders.FirstOrDefault(f => f.Id == folder.Id) is not { Removing: null })
+        {
+            // Gone from the list, or its removal has begun: what is left of its store is not shown.
+            return;
+        }
+
         MountKeeper keeper;
         lock (_lock)
         {
@@ -271,6 +327,11 @@ public sealed partial class DADriveService
     public async Task MountAgainAsync(int folderId, CancellationToken cancellationToken)
     {
         var folder = _folders.Folders.SingleOrDefault(f => f.Id == folderId && f.OnDemand) ?? throw new ServiceException("No such folder with files on demand");
+        if (folder.Removing is not null)
+        {
+            throw new ServiceException(RemovalPendingText);
+        }
+
         MountKeeper? keeper;
         lock (_lock)
         {
@@ -287,6 +348,32 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// Unmounts every folder with files on demand and lets go of its mount, within a limit for each: the account is
+    /// signed out, or changes. A folder that is synced again later is mounted again then.
+    /// </summary>
+    private async Task UnmountAllAsync()
+    {
+        MountKeeper[] keepers;
+        lock (_lock)
+        {
+            keepers = [.. _mounts.Values];
+            _mounts.Clear();
+        }
+
+        await Task.WhenAll(keepers.Select(async keeper =>
+        {
+            try
+            {
+                await keeper.DisposeAsync().AsTask().WaitAsync(OnDemandMount.StopLimit + OnDemandMount.StopLimit).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("A folder with files on demand was not unmounted in time");
+            }
+        })).ConfigureAwait(false);
     }
 
     /// <summary>Unmounts every folder with files on demand: DA Drive is quitting. Within a limit for each.</summary>
@@ -565,12 +652,54 @@ public sealed partial class DADriveService
 
     // ---- Removing ----------------------------------------------------------------------------------------------------
 
+    /// <summary>Said on the card of a folder with files on demand whose removal began and has not ended.</summary>
+    internal const string RemovalPendingText = "Removing this folder did not finish, so it is not synced. Nothing on your Drive has changed. Choose \"Stop syncing\" again to finish removing it.";
+
+    /// <summary>How long a request waits for a store to be taken apart; past it the work goes on, and the folder leaves the list when it is done.</summary>
+    internal TimeSpan StoreRemovalLimit { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>For tests: called with a file's name once it is kept where the folder was shown.</summary>
+    internal Action<string>? AfterKeepingOnRemoval { get; set; }
+
+    /// <summary>For tests: called with an item's name once it is deleted with a store.</summary>
+    internal Action<string>? AfterDeletingOnRemoval { get; set; }
+
+    /// <summary>Stores still being taken apart after the request that began it stopped waiting, by folder. Under the lock.</summary>
+    private readonly Dictionary<int, Task> _removals = [];
+
     /// <summary>
     /// After a folder with files on demand stopped syncing and is to go: unmounted, what was downloaded kept at the place
     /// it was shown as ordinary files (when asked), and its store and records deleted. Nothing on the Drive changes.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Everything that can refuse does so before anything is moved or deleted (still mounted, the store not the one
+    /// that was set up, something mounted inside it, the place occupied), and the folder then stays as it was. Only
+    /// then is the removal written down on the folder (<see cref="SyncFolder.Removing"/>) and the store taken apart.
+    /// From that point the folder is never synced again: a store taken apart halfway looks like files the user deleted,
+    /// and the engine would delete them on the Drive. A removal that is cut off is finished by doing it again, which
+    /// DA Drive does at its next start, and the user can do at any time. (It was not written down: a failure or a
+    /// stop between the first file moved and the list saved left the folder on the list with part of its store gone,
+    /// to be synced at the next start. Review of 12 December.)
+    /// </para>
+    /// <para>
+    /// With <paramref name="keepFetched"/> false, what was downloaded is deleted with the store, but not what was
+    /// changed or made here and is not known to have reached the Drive: that is kept where the folder was shown, as
+    /// it is the only copy.
+    /// </para>
+    /// </remarks>
     private async Task LetGoOfOnDemandAsync(SyncFolder folder, bool keepFetched)
     {
+        lock (_lock)
+        {
+            if (_removals.TryGetValue(folder.Id, out var earlier) && !earlier.IsCompleted)
+            {
+                throw new ServiceException("The folder is still being removed, which takes a while for a large one. It leaves the list when that is done.");
+            }
+
+            _removals.Remove(folder.Id);
+        }
+
         MountKeeper? keeper;
         lock (_lock)
         {
@@ -589,106 +718,275 @@ public sealed partial class DADriveService
             throw new ServiceException("The folder is still mounted, and is kept until it can be unmounted. Close what uses it and try again.");
         }
 
-        if (new DirectoryInfo(folder.LocalPath).LinkTarget is not null || !new LinuxRootInspector().IsInPlace(folder.Root))
+        var store = folder.LocalPath;
+        var top = Path.GetDirectoryName(_paths.OnDemandStoreOf(folder.Id))!;
+        var begun = folder.Removing is not null;
+        var there = new DirectoryInfo(store);
+        if (!there.Exists && there.LinkTarget is null && !File.Exists(store))
         {
-            throw new ServiceException("The store is missing or is no longer the folder that was set up. Nothing has been moved or deleted.");
+            // Nothing is where the store was. A removal that had begun got as far as deleting it: what is left of its
+            // folder goes too. One that had not: there is nothing to keep or delete, and the folder is only forgotten
+            // (its folder goes if it is empty; anything put there since is left alone).
+            if (begun)
+            {
+                await TakeApartAsync(folder.Id, keepFetched, () =>
+                {
+                    StoreRemoval.Delete(top, AfterDeletingOnRemoval, _stopping.Token);
+
+                    return 0;
+                }).ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    Directory.Delete(top);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+
+                _logger.LogWarning("The store of a removed folder with files on demand was not there; the folder was only taken off the list");
+            }
+
+            return;
         }
 
-        var kept = 0;
-        if (keepFetched)
+        if (there.LinkTarget is not null || !new LinuxRootInspector().IsInPlace(folder.Root))
+        {
+            throw new ServiceException($"The store is no longer the folder that was set up. Nothing has been moved or deleted. If what is there now ({store}) is not needed, move it away and remove the folder again.");
+        }
+
+        StoreRemoval.Found found;
+        try
+        {
+            found = await Task.Run(() => StoreRemoval.Survey(store, _stopping.Token)).WaitAsync(StoreRemovalLimit).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is StoreNotOwnException)
+        {
+            throw new ServiceException($"Something is mounted inside DA Drive's own folder for this folder ({store}). Nothing has been moved or deleted. Unmount it and remove the folder again.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            throw new ServiceException("DA Drive's own folder for this folder could not be read. Nothing has been moved or deleted. Try again.");
+        }
+
+        if (found.Unnamed > 0)
+        {
+            throw new ServiceException($"The folder holds {found.Unnamed:N0} {(found.Unnamed == 1 ? "item whose name is" : "items whose names are")} not text, which DA Drive can neither keep nor delete by name. Nothing has been moved or deleted. Rename {(found.Unnamed == 1 ? "it" : "them")} where the folder is shown (Mount again), then remove the folder again.");
+        }
+
+        // What was downloaded is kept when asked; what never reached the Drive is kept either way.
+        var keeps = keepFetched || found.Unsynced > 0;
+        if (keeps)
         {
             try
             {
-                kept = await Task.Run(() => KeepFetched(folder.LocalPath, shown)).ConfigureAwait(false);
+                await Task.Run(() => PrepareKeptPlace(shown, mayHoldKept: begun)).WaitAsync(StoreRemovalLimit).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is MountException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is MountException or IOException or UnauthorizedAccessException or TimeoutException)
             {
-                throw new ServiceException("The downloaded files could not all be kept where the folder was shown. The store has been kept. Check that the destination is an empty, writable folder and try again.");
+                throw new ServiceException(keepFetched
+                    ? "The downloaded files could not be kept where the folder was shown. The store has been kept. Check that the destination is an empty, writable folder and try again."
+                    : $"{found.Unsynced:N0} {(found.Unsynced == 1 ? "file in the folder was" : "files in the folder were")} changed or made here and never reached your Drive. {(found.Unsynced == 1 ? "It is" : "They are")} kept where the folder was shown, which must be an empty, writable folder for that. Nothing has been moved or deleted: make room there and try again.");
+            }
+        }
+
+        var mode = keepFetched ? SyncFolder.RemovingKeeping : SyncFolder.RemovingDiscarding;
+        if (folder.Removing != mode)
+        {
+            // Written down before the first file is touched. A list that cannot be saved leaves everything as it was.
+            if (_foldersUnreadable)
+            {
+                throw new ServiceException("The list of sync folders could not be read, so the removal cannot be written down. Restart DA Drive to try reading it again.");
+            }
+
+            SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? f with { Removing = mode } : f)] });
+        }
+
+        lock (_lock)
+        {
+            _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
+        }
+
+        var kept = await TakeApartAsync(folder.Id, keepFetched, () =>
+        {
+            var count = keeps ? StoreRemoval.Keep(store, shown, all: keepFetched, AfterKeepingOnRemoval, _stopping.Token) : 0;
+            StoreRemoval.Delete(top, AfterDeletingOnRemoval, _stopping.Token);
+
+            return count;
+        }).ConfigureAwait(false);
+
+        if (!keepFetched && kept > 0)
+        {
+            lock (_lock)
+            {
+                _foldersNotice = $"{kept:N0} {(kept == 1 ? "file" : "files")} of the folder you removed had changes that never reached your Drive. {(kept == 1 ? "It was" : "They were")} kept in {shown}.";
+            }
+        }
+
+        _logger.LogInformation("A folder with files on demand was removed; {Kept} files kept", kept);
+    }
+
+    /// <summary>
+    /// Takes a store apart, off the caller's thread, and waits for it within <see cref="StoreRemovalLimit"/>. Past it
+    /// the work goes on (a large folder moved to another disk takes its time), and the folder leaves the list when it
+    /// has ended: the request, and every other change waiting behind it, is not kept waiting.
+    /// </summary>
+    private async Task<int> TakeApartAsync(int folderId, bool keepFetched, Func<int> work)
+    {
+        var running = Task.Run(work);
+        try
+        {
+            return await running.WaitAsync(StoreRemovalLimit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            lock (_lock)
+            {
+                _removals[folderId] = running;
+            }
+
+            _ = FinishRemovalWhenDoneAsync(folderId, keepFetched, running);
+
+            throw new ServiceException("Removing the folder is taking a while, and goes on. It leaves the list when that is done.");
+        }
+        catch (KeptPlaceTakenException ex)
+        {
+            throw new ServiceException($"\"{ex.Name}\" could not be kept where the folder was shown: something else of that name is there. What was moved so far stays there, and the rest is still in DA Drive's own folder. Move or rename it, then remove the folder again to finish.");
+        }
+        catch (StoreNotOwnException)
+        {
+            throw new ServiceException("Something is mounted inside DA Drive's own folder for this folder, and nothing in it was touched. Unmount it, then remove the folder again to finish.");
+        }
+        catch (OperationCanceledException)
+        {
+            throw new ServiceException("DA Drive is quitting. Removing the folder is finished when it next starts.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The store of a folder with files on demand could not be taken apart: {ExceptionType}", ex.GetType().Name);
+
+            throw new ServiceException("The folder could not be removed whole (the disk refused). What was moved so far stays where the folder was shown, and the rest is still in DA Drive's own folder. Remove the folder again to finish.");
+        }
+    }
+
+    /// <summary>A store's work that outlasted its request: when it ends, the removal is done again, which finds the rest done and takes the folder off the list.</summary>
+    private async Task FinishRemovalWhenDoneAsync(int folderId, bool keepFetched, Task running)
+    {
+        try
+        {
+            await running.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            _logger.LogWarning("Taking a store apart ended with {ExceptionType}; the folder stays on the list until its removal is finished", ex.GetType().Name);
+        }
+
+        if (_stopping.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            await RemoveFolderHeldAsync(folderId, keepFetched).ConfigureAwait(false);
+        }
+        catch (ServiceException ex)
+        {
+            // Said on the folder's card; the user's "Stop syncing" tries it again.
+            _logger.LogWarning("A removal that went on could not be finished: {Message}", ex.Message);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Removals that began and did not end (DA Drive was ended, or the disk failed) are finished at the start, before
+    /// anything is synced. One that still cannot be is said on its folder's card.
+    /// </summary>
+    private async Task FinishRemovalsBegunAsync()
+    {
+        var pending = _folders.Folders.Where(f => f.Removing is not null).ToList();
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            foreach (var folder in pending)
+            {
+                _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
             }
         }
 
         try
         {
-            Directory.Delete(Path.GetDirectoryName(_paths.OnDemandStoreOf(folder.Id))!, recursive: true);
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (OperationCanceledException)
         {
-            _logger.LogWarning("The store of a removed folder with files on demand could not be deleted: {ExceptionType}", ex.GetType().Name);
+            return;
         }
 
-        _logger.LogInformation("A folder with files on demand was removed; {Kept} downloaded files kept", kept);
+        try
+        {
+            foreach (var folder in pending)
+            {
+                try
+                {
+                    await RemoveFolderHeldAsync(folder.Id, folder.Removing == SyncFolder.RemovingKeeping).ConfigureAwait(false);
+                    _logger.LogInformation("The removal of sync folder {FolderId}, begun earlier, was finished", folder.Id);
+                }
+                catch (ServiceException ex)
+                {
+                    _logger.LogWarning("The removal of sync folder {FolderId}, begun earlier, could not be finished: {Message}", folder.Id, ex.Message);
+                }
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
     }
 
     /// <summary>
-    /// Moves what was downloaded (files whose content is here, and the folders that hold them) from the store to the place
-    /// the folder was shown, as ordinary files. Refuse an occupied destination before moving any file. A file in the
-    /// store may have local changes that have not reached the Drive.
+    /// Makes the place a removed folder was shown ready to hold what is kept: a folder of the user's, open to them
+    /// only. Empty (or not there yet) when the removal begins; when it is taken up again, it holds what was kept before.
     /// </summary>
-    private static int KeepFetched(string store, string shown)
+    private static void PrepareKeptPlace(string shown, bool mayHoldKept)
     {
-        MountPoint.Prepare(shown);
-        return Keep(store, shown);
-
-        static int Keep(string from, string to)
+        if (!mayHoldKept)
         {
-            var count = 0;
-            foreach (var entry in new DirectoryInfo(from).EnumerateFileSystemInfos())
-            {
-                if (entry.LinkTarget is not null)
-                {
-                    continue;
-                }
+            MountPoint.Prepare(shown);
 
-                var target = Path.Combine(to, entry.Name);
-                if (entry is DirectoryInfo directory)
-                {
-                    var before = count;
-                    if (Directory.Exists(target) || new DirectoryInfo(target).LinkTarget is not null)
-                    {
-                        throw new IOException("The destination is occupied.");
-                    }
-
-                    Directory.CreateDirectory(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                    count += Keep(directory.FullName, target);
-                    if (count == before)
-                    {
-                        Directory.Delete(target);
-                    }
-
-                    continue;
-                }
-
-                if (!Here(entry.FullName))
-                {
-                    continue;
-                }
-
-                // Taken off the file, now an ordinary one: DA Drive's state of it means nothing where it goes.
-                Unmark(entry.FullName);
-                File.Move(entry.FullName, target, overwrite: false);
-                count++;
-            }
-
-            return count;
+            return;
         }
 
-        static bool Here(string path)
+        var info = new DirectoryInfo(shown);
+        if (info.LinkTarget is not null || File.Exists(shown))
         {
-            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
-
-            if (!OnDemandState.TryRead(fd.Value, out var state))
-            {
-                throw new IOException("The state of a downloaded file could not be read.");
-            }
-
-            return !state.IsPlaceholder;
+            throw new MountException("The place for the folder is not a folder.");
         }
 
-        static void Unmark(string path)
-        {
-            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
-            _ = Libc.FRemoveXAttr(fd.Value, OnDemandState.Name);
-        }
+        Directory.CreateDirectory(shown, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.SetUnixFileMode(shown, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     // ---- Keep on this computer, free up space ------------------------------------------------------------------------
@@ -805,7 +1103,9 @@ public sealed partial class DADriveService
             foreach (var child in LinuxFs.ReadNames(fd))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (LinuxFs.TryDescribeAt(fd.Value, child, out var entry) && entry.Kind != NodeKind.Other && !entry.MountRoot)
+                // What is mounted in the store is not the store's, and is passed over (no file ID is asked of it: a
+                // mount may give none, which ended the whole marking with an error).
+                if (LinuxFs.TryDescribeAt(fd.Value, child, out var entry, idOnlyOnDevice: stat.Device) && entry.Kind != NodeKind.Other && !entry.MountRoot && entry.Device == stat.Device)
                 {
                     beforeChild?.Invoke(child);
                     count += Mark(store, fd, child, availability, asked: false, beforeChild, cancellationToken);

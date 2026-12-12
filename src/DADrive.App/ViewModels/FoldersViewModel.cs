@@ -114,7 +114,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public string RemoveQuestion => Info.OnDemand is not null
         ? KeepFetched
             ? "Stop syncing this folder? It is unmounted, and nothing on your Drive changes."
-            : "Stop syncing and delete all local files in this folder? Any changes that have not reached your Drive will be lost."
+            : "Stop syncing and delete what was downloaded of this folder? It is unmounted, and nothing on your Drive changes. Files changed or made here that have not reached your Drive yet are not deleted: they are kept where the folder was shown, as ordinary files."
         : Info.Encrypted
         ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both. To sync it here again later, add it into an empty folder: its files come down from your Drive again."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
@@ -245,7 +245,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     [NotifyPropertyChangedFor(nameof(RemoveQuestion))]
     public partial bool KeepFetched { get; set; } = true;
 
-    public string KeepFetchedLabel => $"Keep downloaded files and local changes as ordinary files in {LocalName}";
+    public string KeepFetchedLabel => $"Keep downloaded files as ordinary files in {LocalName}";
 
     [RelayCommand]
     private Task MountAgainAsync() => owner.MountAgainAsync(Info.Id);

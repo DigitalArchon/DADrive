@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.InteropServices;
+using System.Text;
+using DADrive.Core.Configuration;
+using DADrive.Core.OnDemand;
+using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// Removing a folder with files on demand, and whose such folders are (review of 12 December, findings 1, 3 and 4):
+/// a removal that is cut off never leaves a folder that is synced with part of its store gone, and is finished by
+/// doing it again; what never reached the Drive is kept even when downloads are discarded; nothing in a mount inside
+/// the store is touched; and the folders are synced only with the account their own list names.
+/// The stores here are made by hand, as a service left them, so that no mount is needed.
+/// </summary>
+public sealed class OnDemandRemovalTests : IDisposable
+{
+    private static readonly DateTime Synced = new(2025, 6, 1, 8, 15, 30, DateTimeKind.Utc);
+
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static bool CanMount => File.Exists("/dev/fuse") && MountTable.FindFuse3() is not null && File.Exists(Path.Combine(AppContext.BaseDirectory, "dadrive-mount"));
+
+    private string Store => _drive.Paths.OnDemandStoreOf(1);
+
+    private string Shown => _drive.Folder.Combine("Shown");
+
+    public void Dispose() => _drive.Dispose();
+
+    /// <summary>A store as a service left it, for the account that signed in, with what <paramref name="fill"/> puts in it.</summary>
+    private async Task SetUpAsync(Action<string> fill, bool paused = true)
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        var store = Directory.CreateDirectory(Store).FullName;
+        fill(store);
+        Assert.True(LinuxRootInspector.TryIdentify(store, out var root));
+        var account = JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!.AccountId;
+        Assert.NotNull(account);
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, new OnDemandFolderList(
+            [new SyncFolder(1, store, root.FolderId, "remote", "Sync", Paused: paused, MountPath: Shown)], account, FakeProton.Email));
+    }
+
+    /// <summary>A file whose content is here and as it was last synced.</summary>
+    private static void PutSynced(string path, string content)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+        File.SetLastWriteTimeUtc(path, Synced);
+        SetState(path, new OnDemandState().InSyncAt(Encoding.UTF8.GetByteCount(content), Synced));
+    }
+
+    /// <summary>A file changed here since it was last synced.</summary>
+    private static void PutEdited(string path, string content)
+    {
+        PutSynced(path, "as it was synced");
+        File.WriteAllText(path, content);
+    }
+
+    /// <summary>A file on the Drive only.</summary>
+    private static void PutAway(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, string.Empty);
+        SetState(path, new OnDemandState().Placeholder(1234, Synced).InSyncAt(1234, Synced));
+    }
+
+    private static void SetState(string path, OnDemandState state)
+    {
+        var bytes = Encoding.UTF8.GetBytes(state.Format());
+        Assert.Equal(0, SetXAttr(path, OnDemandState.Name, bytes, (nuint)bytes.Length, 0));
+    }
+
+    [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
+    private static extern int SetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
+
+    private static string[] FilesBelow(string folder) => Directory.Exists(folder)
+        ? [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f)).Order(StringComparer.Ordinal)]
+        : [];
+
+    private SyncFolder? Listed() => JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)?.Folders.SingleOrDefault();
+
+    [Fact]
+    public async Task A_removal_cut_off_leaves_a_folder_that_is_not_synced_and_is_finished_when_asked_again()
+    {
+        await SetUpAsync(store =>
+        {
+            PutSynced(Path.Combine(store, "a.txt"), "first");
+            PutEdited(Path.Combine(store, "sub", "b.txt"), "second, edited here");
+            PutSynced(Path.Combine(store, "sub", "deeper", "c.txt"), "third");
+            PutAway(Path.Combine(store, "sub", "on the Drive only.bin"));
+        });
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        // The disk fails once the first file is where the folder was shown.
+        var kept = 0;
+        service.AfterKeepingOnRemoval = _ =>
+        {
+            if (Interlocked.Increment(ref kept) == 1)
+            {
+                throw new IOException("the disk refused");
+            }
+        };
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: true));
+        Assert.Contains("Remove the folder again to finish", refused.Message, StringComparison.Ordinal);
+
+        // Still on the list, written down as being removed, with its account; never synced or shown as it is.
+        Assert.Equal(SyncFolder.RemovingKeeping, Listed()!.Removing);
+        Assert.Equal(JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!.AccountId, JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)!.AccountId);
+        Assert.Equal(DADriveService.RemovalPendingText, service.GetState().Folders.Single().Problem);
+        await Assert.ThrowsAsync<ServiceException>(() => service.MountAgainAsync(1, Ct));
+        await service.SetFolderPausedAsync(1, false, Ct);
+        Assert.Equal(DADriveService.RemovalPendingText, service.GetState().Folders.Single().Problem);
+        Assert.Single(FilesBelow(Shown));
+        string[] all = ["a.txt", "sub/b.txt", "sub/deeper/c.txt"];
+        var left = all.Except(FilesBelow(Shown)).ToArray();
+        Assert.Equal(left.Append("sub/on the Drive only.bin").Order(StringComparer.Ordinal), FilesBelow(Store));
+
+        // Asked again with another file put where one is to go: it is not written over, and says which.
+        var clash = left[0];
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(Shown, clash))!);
+        await File.WriteAllTextAsync(Path.Combine(Shown, clash), "saved here meanwhile", Ct);
+        var taken = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: true));
+        Assert.Contains(Path.GetFileName(clash), taken.Message, StringComparison.Ordinal);
+        Assert.Equal("saved here meanwhile", await File.ReadAllTextAsync(Path.Combine(Shown, clash), Ct));
+        Assert.True(File.Exists(Path.Combine(Store, clash)));
+        Assert.Single(service.GetState().Folders);
+
+        // Out of the way: finished, with every file whole and the store gone.
+        File.Move(Path.Combine(Shown, clash), _drive.Folder.Combine("saved meanwhile"));
+        await service.RemoveFolderAsync(1, Ct, keepFetched: true);
+        Assert.Empty(service.GetState().Folders);
+        Assert.Equal(all, FilesBelow(Shown));
+        Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(Shown, "a.txt"), Ct));
+        Assert.Equal("second, edited here", await File.ReadAllTextAsync(Path.Combine(Shown, "sub", "b.txt"), Ct));
+        Assert.Equal("third", await File.ReadAllTextAsync(Path.Combine(Shown, "sub", "deeper", "c.txt"), Ct));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+        Assert.Null(Listed());
+    }
+
+    /// <summary>
+    /// A file kept in an earlier go and still in the store (DA Drive was ended between the two steps of a copy to
+    /// another disk) is the same file twice: the store's copy goes, and nothing stops.
+    /// </summary>
+    [Fact]
+    public async Task A_file_already_kept_in_an_earlier_go_is_not_taken_for_another_in_its_place()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "kept before.txt"), "the same content"));
+        Directory.CreateDirectory(Shown);
+        await File.WriteAllTextAsync(Path.Combine(Shown, "kept before.txt"), "the same content", Ct);
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)! with
+        {
+            Folders = [Listed()! with { Removing = SyncFolder.RemovingKeeping }],
+        });
+
+        // Taken up by itself when DA Drive starts.
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
+        Assert.Equal(["kept before.txt"], FilesBelow(Shown));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+    }
+
+    [Fact]
+    public async Task Discarding_downloads_still_keeps_what_never_reached_the_Drive_and_a_cut_off_removal_is_finished_at_the_next_start()
+    {
+        await SetUpAsync(
+            store =>
+            {
+                PutSynced(Path.Combine(store, "synced.txt"), "on the Drive as it is");
+                PutSynced(Path.Combine(store, "docs", "also synced.txt"), "on the Drive too");
+                PutEdited(Path.Combine(store, "docs", "edited.txt"), "edited here, not synced yet");
+                File.WriteAllText(Path.Combine(store, "new.txt"), "made here, never uploaded");
+                PutAway(Path.Combine(store, "away.bin"));
+                File.WriteAllText(Path.Combine(store, "state unreadable.txt"), "may be the only copy");
+                var junk = "not a state"u8.ToArray();
+                Assert.Equal(0, SetXAttr(Path.Combine(store, "state unreadable.txt"), OnDemandState.Name, junk, (nuint)junk.Length, 0));
+            },
+            paused: false);
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            // DA Drive is ended (here: the disk fails) while the store is being deleted.
+            var deleted = 0;
+            service.AfterDeletingOnRemoval = _ =>
+            {
+                if (Interlocked.Increment(ref deleted) == 1)
+                {
+                    throw new IOException("the disk refused");
+                }
+            };
+            await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: false));
+            Assert.Equal(SyncFolder.RemovingDiscarding, Listed()!.Removing);
+            Assert.Equal(DADriveService.RemovalPendingText, service.GetState().Folders.Single().Problem);
+
+            // What was not on the Drive was kept before anything was deleted.
+            Assert.Equal(["docs/edited.txt", "new.txt", "state unreadable.txt"], FilesBelow(Shown));
+        }
+
+        // The next start: the folder, not paused, is not synced (part of its store is gone); its removal is finished.
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
+            Assert.Equal(["docs/edited.txt", "new.txt", "state unreadable.txt"], FilesBelow(Shown));
+            Assert.Equal("edited here, not synced yet", await File.ReadAllTextAsync(Path.Combine(Shown, "docs", "edited.txt"), Ct));
+            Assert.Equal("made here, never uploaded", await File.ReadAllTextAsync(Path.Combine(Shown, "new.txt"), Ct));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+            Assert.Empty(_drive.Proton.Unexpected);
+        }
+    }
+
+    [Fact]
+    public async Task Discarding_downloads_that_are_all_on_the_Drive_leaves_nothing_behind()
+    {
+        await SetUpAsync(store =>
+        {
+            PutSynced(Path.Combine(store, "synced.txt"), "on the Drive as it is");
+            PutAway(Path.Combine(store, "sub", "away.bin"));
+        });
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        await service.RemoveFolderAsync(1, Ct, keepFetched: false);
+
+        Assert.Empty(service.GetState().Folders);
+        Assert.False(Directory.Exists(Shown));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+    }
+
+    [Fact]
+    public async Task A_removal_that_has_to_keep_unsynced_files_and_has_no_room_for_them_changes_nothing()
+    {
+        await SetUpAsync(store => File.WriteAllText(Path.Combine(store, "new.txt"), "made here, never uploaded"));
+        Directory.CreateDirectory(Shown);
+        await File.WriteAllTextAsync(Path.Combine(Shown, "in the way.txt"), "something else", Ct);
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: false));
+
+        Assert.Contains("never reached your Drive", refused.Message, StringComparison.Ordinal);
+        Assert.Null(Listed()!.Removing);
+        Assert.Null(service.GetState().Folders.Single().Problem);
+        Assert.Equal(["new.txt"], FilesBelow(Store));
+        Assert.Equal(["in the way.txt"], FilesBelow(Shown));
+    }
+
+    [Fact]
+    public async Task Something_mounted_inside_the_store_stops_a_removal_before_anything_is_touched()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await SetUpAsync(store =>
+        {
+            PutSynced(Path.Combine(store, "a.txt"), "first");
+            PutSynced(Path.Combine(store, "sub", "b.txt"), "second");
+        });
+        var elsewhere = Directory.CreateDirectory(_drive.Folder.Combine("elsewhere")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(elsewhere, "not the store's.txt"), "on another file system", Ct);
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        await using (var inside = new OnDemandMount(
+            new OnDemandStore(elsewhere, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
+            Path.Combine(Store, "sub", "mounted"),
+            new Microsoft.Extensions.Logging.Abstractions.NullLogger<OnDemandMount>()))
+        {
+            await inside.StartAsync(Ct);
+            Assert.True(File.Exists(Path.Combine(Store, "sub", "mounted", "not the store's.txt")));
+
+            foreach (var keep in (bool[])[true, false])
+            {
+                var refused = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: keep));
+                Assert.Contains("mounted inside", refused.Message, StringComparison.Ordinal);
+                Assert.Null(Listed()!.Removing);
+                Assert.Equal(["a.txt", "sub/b.txt"], FilesBelow(Store).Where(f => !f.StartsWith("sub/mounted/", StringComparison.Ordinal)));
+                Assert.True(File.Exists(Path.Combine(elsewhere, "not the store's.txt")));
+                Assert.False(Directory.Exists(Shown) && Directory.EnumerateFileSystemEntries(Shown).Any());
+            }
+
+            await inside.StopAsync();
+        }
+
+        // Unmounted: removed as any other.
+        await service.RemoveFolderAsync(1, Ct, keepFetched: true);
+        Assert.Equal(["a.txt", "sub/b.txt"], FilesBelow(Shown));
+        Assert.True(File.Exists(Path.Combine(elsewhere, "not the store's.txt")));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+    }
+
+    [Fact]
+    public async Task A_folder_whose_store_is_gone_is_taken_off_the_list_and_what_is_beside_it_is_left_alone()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "a.txt"), "first"));
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        Directory.Delete(Store, recursive: true);
+        var beside = Path.Combine(Path.GetDirectoryName(Store)!, "put here since");
+        await File.WriteAllTextAsync(beside, "not DA Drive's", Ct);
+
+        await service.RemoveFolderAsync(1, Ct, keepFetched: false);
+
+        Assert.Empty(service.GetState().Folders);
+        Assert.Equal("not DA Drive's", await File.ReadAllTextAsync(beside, Ct));
+        Assert.False(Directory.Exists(Shown));
+    }
+
+    // ---- Whose the folders are ----------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Folders_with_files_on_demand_of_another_account_than_the_sync_folders_are_set_aside_not_synced()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "a.txt"), "first"), paused: false);
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)! with { AccountId = "another-account" });
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        Assert.Empty(service.GetState().Folders);
+        Assert.Contains("could not be matched to the account", service.GetState().Problem, StringComparison.Ordinal);
+        Assert.False(File.Exists(_drive.Paths.OnDemandFoldersFile));
+        var aside = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(_drive.Paths.OnDemandFoldersFile)!, Path.GetFileName(_drive.Paths.OnDemandFoldersFile) + ".unmatched-*"));
+        Assert.Equal("another-account", JsonFile.Read<OnDemandFolderList>(aside)!.AccountId);
+        Assert.Equal(["a.txt"], FilesBelow(Store));
+
+        // Its number is not given to another folder while its store is there.
+        Assert.True(JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile) is null or { NextId: > 1 } || Directory.Exists(Store));
+    }
+
+    [Fact]
+    public async Task Folders_with_files_on_demand_that_name_no_account_are_not_given_to_whoever_signs_in_when_the_main_list_is_gone()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "a.txt"), "first"), paused: false);
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)! with { AccountId = null, AccountName = null });
+        File.Delete(_drive.Paths.FoldersFile);
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        Assert.Empty(service.GetState().Folders);
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(_drive.Paths.OnDemandFoldersFile)!, Path.GetFileName(_drive.Paths.OnDemandFoldersFile) + ".unmatched-*"));
+        Assert.Equal(["a.txt"], FilesBelow(Store));
+    }
+
+    [Fact]
+    public async Task A_damaged_main_list_does_not_take_the_folders_with_files_on_demand_with_it()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "a.txt"), "first"));
+        var account = JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)!.AccountId;
+        await File.WriteAllTextAsync(_drive.Paths.FoldersFile, "{ not a list", Ct);
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        // Shown, as its own list says whose it is; and that list is not written empty by what the service saves.
+        Assert.Equal(1, service.GetState().Folders.Single().Id);
+        Assert.Contains("was damaged", service.GetState().Problem, StringComparison.Ordinal);
+        await service.SetFolderPausedAsync(1, false, Ct);
+        await service.SetFolderPausedAsync(1, true, Ct);
+        var saved = JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)!;
+        Assert.Equal(1, saved.Folders.Single().Id);
+        Assert.Equal(account, saved.AccountId);
+        Assert.Equal(account, JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!.AccountId);
+    }
+
+    [Fact]
+    public async Task Another_account_taking_the_computer_over_lets_go_of_the_folders_with_files_on_demand()
+    {
+        await SetUpAsync(store =>
+        {
+            PutSynced(Path.Combine(store, "fetched.txt"), "downloaded by the first account");
+            PutAway(Path.Combine(store, "away.bin"));
+        });
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        Assert.Single(service.GetState().Folders);
+
+        // The session ends, and another account signs in and says the computer is its own now.
+        _drive.Proton.SessionRevoked = true;
+        await _drive.WaitUntilAsync(
+            async () =>
+            {
+                try
+                {
+                    await service.ListDriveAsync(service.DriveRoot(), Ct);
+                }
+                catch (ServiceException)
+                {
+                }
+
+                return !service.GetState().Account.SignedIn;
+            },
+            "the session ended");
+        _drive.Proton.SessionRevoked = false;
+        _drive.Proton.AnswersAsUser = "user-2";
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.OtherAccount is not null, "asked whose the computer is");
+        Assert.Equal(1, service.GetState().Account.OtherAccount!.Folders);
+
+        await service.UseThisAccountAsync(Ct);
+
+        // Nothing of the first account's is left in DA Drive's own folder: what it had downloaded is where the folder
+        // was shown, as ordinary files, and the store is gone.
+        Assert.Empty(service.GetState().Folders);
+        Assert.Equal(["fetched.txt"], FilesBelow(Shown));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+        Assert.Null(Listed());
+    }
+}

@@ -77,8 +77,19 @@ public sealed record AppSettings
 /// store, DA Drive's own folder. Null for a folder with real files. Such a folder is kept in a list of its own
 /// (<see cref="DADrivePaths.OnDemandFoldersFile"/>).
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null)
+/// <param name="Removing">
+/// For a folder with files on demand whose removal has begun: "keep" or "discard", what was asked to be done with what
+/// was downloaded. Written down before anything of its store is moved or deleted, and gone with the folder when the
+/// removal has ended. Until then the folder is never synced: a store taken apart halfway would be read as files the
+/// user deleted, and they would be deleted on the Drive. A removal that was cut off (the disk failed, DA Drive was
+/// ended) is taken up again when DA Drive starts, or when the user removes the folder again.
+/// </param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null)
 {
+    public const string RemovingKeeping = "keep";
+
+    public const string RemovingDiscarding = "discard";
+
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
 
     /// <summary>Whether it is a folder with files on demand.</summary>
@@ -89,7 +100,15 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 }
 
 /// <summary>The folders with files on demand, in their own file (see <see cref="SyncFolder.MountPath"/>).</summary>
-public sealed record OnDemandFolderList(IReadOnlyList<SyncFolder> Folders)
+/// <param name="AccountId">
+/// The account the folders are synced with, as <see cref="SyncFolderList.AccountId"/> says for the main list. Said here
+/// too, so that this list says whose its folders are by itself: the two lists are two files, written one after the
+/// other, and the main one may be missing, damaged or a write behind. Folders are started only for the account this
+/// says; a list that disagrees with the main one, or names no account where the main one names none either, is set
+/// aside and nothing in it is synced.
+/// </param>
+/// <param name="AccountName">That account's address, as <see cref="SyncFolderList.AccountName"/>.</param>
+public sealed record OnDemandFolderList(IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null)
 {
     public static OnDemandFolderList Empty { get; } = new([]);
 }

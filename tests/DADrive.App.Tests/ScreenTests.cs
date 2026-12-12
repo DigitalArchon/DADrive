@@ -29,14 +29,15 @@ public sealed class ScreenTests
         card.AskToRemoveCommand.Execute(null);
         Assert.True(card.KeepFetched);
         card.KeepFetched = false;
-        Assert.Contains("will be lost", card.RemoveQuestion, StringComparison.Ordinal);
+        Assert.Contains("delete what was downloaded", card.RemoveQuestion, StringComparison.Ordinal);
+        Assert.Contains("have not reached your Drive yet are not deleted", card.RemoveQuestion, StringComparison.Ordinal);
         service.Set(FakeService.Busy() with { Folders = [folder with { Status = FolderStatus.Syncing }] });
         card = Assert.Single(model.Folders.Folders);
         Assert.True(card.IsConfirmingRemove);
         Assert.False(card.KeepFetched);
         card.CancelRemoveCommand.Execute(null);
         Assert.True(card.KeepFetched);
-        Assert.DoesNotContain("will be lost", card.RemoveQuestion, StringComparison.Ordinal);
+        Assert.DoesNotContain("delete what was downloaded", card.RemoveQuestion, StringComparison.Ordinal);
 
         model.Folders.OnDemand = true;
         model.Folders.IsNewEncrypted = true;

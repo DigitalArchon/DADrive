@@ -360,7 +360,17 @@ on this computer, stays the default.
   its mount keeps failing, the card says why and offers the same.
 - **Stopping such a folder** asks whether to keep what was downloaded: kept, those files stay
   where the folder was shown, as ordinary files; the rest is on your Drive as before. Nothing on
-  your Drive changes either way.
+  your Drive changes either way. Not kept, what was downloaded is deleted from this computer,
+  except files you changed or made there that had not reached your Drive yet: those are the only
+  copies, and always stay where the folder was shown. If removing the folder is cut short (the
+  disk fails, the computer goes off), the folder stays on the list, is not synced any more, and
+  its card says so: DA Drive finishes removing it when it next starts, or when you choose
+  **Stop syncing** again. Nothing is written over where the folder was shown: if something of
+  the same name was saved there meanwhile, DA Drive says which and waits for you to move it.
+- **Signing out** unmounts the folder: nothing of your Drive is shown while you are signed out.
+  What was downloaded stays in DA Drive's data folder, and the folder is there again when you
+  sign in to the same account. If another account takes this computer over, the first account's
+  folders are removed as above, keeping what was downloaded.
 - **Earlier versions of DA Drive never see such a folder:** it is kept in a list of its own, so
   a version from before files on demand, started again, does not take it for an ordinary folder
   of empty files.

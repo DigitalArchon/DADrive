@@ -4,6 +4,7 @@ using DADrive.Core.Configuration;
 using DADrive.Core.OnDemand;
 using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
+using DADrive.Sync.Linux.Tests;
 
 namespace DADrive.Core.Tests;
 
@@ -262,6 +263,50 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
         Assert.False(Directory.Exists(Path.Combine(_drive.Paths.OnDemandDirectory, added.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))));
         Assert.Empty(service.GetState().Folders);
+    }
+
+    /// <summary>
+    /// Signed out with the folders kept: the folder is unmounted (nothing of the account is shown while it is signed
+    /// out), its store stays, and it is mounted again when the same account signs in. What is fetched then is told to
+    /// the record of the engine that runs then: the store outlives its engines, and went on telling the first one's
+    /// record, which no longer saved anything (review of 12 December, finding 4).
+    /// </summary>
+    [Fact]
+    public async Task Signing_out_unmounts_the_folder_and_what_is_fetched_after_signing_in_again_is_recorded()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "first.txt"), "read before signing out");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "second.txt"), "read after signing in again");
+        service.StartUpload(Path.Combine(sources, "first.txt"), remote);
+        service.StartUpload(Path.Combine(sources, "second.txt"), remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.Done) == 2, "the uploads");
+
+        var shown = _drive.Folder.Combine("Drive");
+        var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var store = _drive.Paths.OnDemandStoreOf(added.Id);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "second.txt")), "mounted");
+        Assert.Equal("read before signing out", await File.ReadAllTextAsync(Path.Combine(shown, "first.txt"), Ct));
+        Assert.True(service.ContentRecordsOf(added.Id)!.TryGet(TestFolder.IdOf(Path.Combine(store, "first.txt")), out _));
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        await service.SignOutAsync(Ct);
+        Assert.Null(MountTable.TypeAt(shown));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(shown));
+        Assert.Single(service.GetState().Folders);
+        Assert.True(File.Exists(Path.Combine(store, "first.txt")));
+
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "second.txt")), "mounted again");
+        Assert.Equal("read after signing in again", await File.ReadAllTextAsync(Path.Combine(shown, "second.txt"), Ct));
+        Assert.True(
+            service.ContentRecordsOf(added.Id)!.TryGet(TestFolder.IdOf(Path.Combine(store, "second.txt")), out _),
+            "what was fetched after signing in again was not told to the folder's record");
+        Assert.Empty(_drive.Proton.Unexpected);
     }
 
     [Fact]

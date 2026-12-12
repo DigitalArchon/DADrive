@@ -376,6 +376,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             _initialFoldersRead.TrySetResult(false);
             _startEnded = true;
             OnChanged();
+
+            // A folder with files on demand whose removal began and did not end is never synced; its removal is
+            // finished now, by itself.
+            _ = Task.Run(FinishRemovalsBegunAsync);
         }
     }
 
@@ -565,9 +569,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Adding a folder again over its files compares the two sides first, so that nothing is doubled; an encrypted folder is added again only into an empty folder, and its files come down from your Drive.";
         }
 
-        if (!_foldersUnreadable && foldersAside is null)
+        if (!_foldersUnreadable)
         {
-            await ReadOnDemandFoldersAsync(cancellationToken).ConfigureAwait(false);
+            // Also when the main list was damaged and set aside: this list says by itself whose its folders are, and
+            // is not written over with an empty one by the first save. (It was not read then, and the next save of
+            // the main list wrote it empty: the folders were gone from the list, their stores left behind.)
+            await ReadOnDemandFoldersAsync(mainListKnown: foldersAside is null, cancellationToken).ConfigureAwait(false);
         }
 
         _initialFoldersRead.TrySetResult(true);
@@ -1107,6 +1114,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             Unsubscribe(backend);
             await StopEnginesAsync().ConfigureAwait(false);
 
+            // Signed out, nothing of the account is shown: folders with files on demand are unmounted (their stores
+            // stay, for the same account to sign in again, as the files of a folder synced in full stay where they are).
+            // They stayed mounted, with what had been downloaded readable through them.
+            await UnmountAllAsync().ConfigureAwait(false);
+
             var kept = forgetSetUp ? 0 : _folders.Folders.Count;
             var storeKept = false;
             if (forgetSetUp)
@@ -1566,8 +1578,32 @@ public sealed partial class DADriveService : IAsyncDisposable
             var removed = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
             if (removed is { OnDemand: true })
             {
+                bool wasMounted;
+                lock (_lock)
+                {
+                    wasMounted = _mounts.ContainsKey(folderId);
+                }
+
                 // Unmounted, and what was downloaded kept, before the folder leaves the list: should it not unmount, it stays.
-                await LetGoOfOnDemandAsync(removed, keepFetched).ConfigureAwait(false);
+                try
+                {
+                    await LetGoOfOnDemandAsync(removed, keepFetched).ConfigureAwait(false);
+                }
+                catch (ServiceException) when (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is { Removing: null } asItWas && !_stopping.IsCancellationRequested)
+                {
+                    // Refused before anything of it was touched: the folder is as it was, and goes on as it did (it
+                    // was left stopped and unmounted until DA Drive was started again).
+                    if (!asItWas.Paused)
+                    {
+                        await StartEngineAsync(asItWas, _stopping.Token).ConfigureAwait(false);
+                    }
+                    else if (wasMounted)
+                    {
+                        _ = Task.Run(() => EnsureMountedAsync(asItWas));
+                    }
+
+                    throw;
+                }
             }
 
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
@@ -2158,6 +2194,32 @@ public sealed partial class DADriveService : IAsyncDisposable
         catch (IOException)
         {
             // Not to be looked at: the upload says why when it tries to read it.
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether a path names a regular file, and which file it is (its device and inode number). A path the user gave
+    /// is followed through a link to the file; a name found in a folder is not.
+    /// </summary>
+    internal static bool IsRegularFile(string path, bool followLink, out (ulong Device, ulong Inode)? file)
+    {
+        file = null;
+        try
+        {
+            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(
+                DADrive.Sync.Linux.Interop.Libc.AT_FDCWD,
+                path,
+                DADrive.Sync.Linux.Interop.Libc.O_PATH | (followLink ? 0 : DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW),
+                "open");
+            var raw = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw(fd);
+            file = (raw.Device, raw.Inode);
+
+            return (raw.Mode & DADrive.Sync.Linux.Interop.Libc.S_IFMT) == DADrive.Sync.Linux.Interop.Libc.S_IFREG;
+        }
+        catch (IOException)
+        {
+            // Not to be looked at: the import says why when it tries to read it.
             return true;
         }
     }
@@ -3327,10 +3389,29 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task ForgetAccountSetUpAsync()
     {
         await StopEnginesAsync().ConfigureAwait(false);
+        var storesKept = 0;
         foreach (var folder in _folders.Folders)
         {
+            if (folder.OnDemand)
+            {
+                // As at a sign-out that forgets the folders: unmounted, what was downloaded kept where it was shown
+                // as ordinary files, and the store deleted. (The folder was only taken off the list: it stayed
+                // mounted, showing the other account's files, and its store stayed in DA Drive's own folder.)
+                try
+                {
+                    await LetGoOfOnDemandAsync(folder, keepFetched: true).ConfigureAwait(false);
+                }
+                catch (ServiceException ex)
+                {
+                    storesKept++;
+                    _logger.LogWarning("A folder with files on demand could not be let go of when the account changed: {Message}", ex.Message);
+                }
+            }
+
             DeleteEngineState(folder.Id);
         }
+
+        await UnmountAllAsync().ConfigureAwait(false);
 
         ForgetLeftovers();
         ForgetRecords();
@@ -3367,6 +3448,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         ClearFolderDownloadRecords();
         _detailedLog?.Set(false);
         _detailedLog?.Set(_settings.DetailedLog);
+        if (storesKept > 0)
+        {
+            _foldersNotice = $"Some downloaded files of the other account's folders with files on demand could not be moved to where the folders were shown. They are still in {_paths.OnDemandDirectory}.";
+        }
     }
 
     /// <summary>The account signed in is not the one this computer is set up for, and the user has not yet said which it is for. Under the lock.</summary>
@@ -3983,6 +4068,19 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private async Task StartEngineAsync(SyncFolder folder, CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _folders).Folders.FirstOrDefault(f => f.Id == folder.Id) is { Removing: not null } || folder.Removing is not null)
+        {
+            // Its removal began and has not ended: part of its store may be gone, which an engine would take for files
+            // the user deleted. It is never started again; its removal is finished (FinishRemovalsBegunAsync, or the
+            // user's "Stop syncing").
+            lock (_lock)
+            {
+                _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
+            }
+
+            return;
+        }
+
         var backend = _backend;
         if (backend is null || !_backendReady || SyncWaits)
         {
@@ -4231,7 +4329,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             DriveEventsWatch = recordsLayers.Watch,
             IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
             IsOtherSyncFolder = id => Volatile.Read(ref _folders).Folders.Any(f => f.Id != folder.Id && f.RemoteFolderId == id),
-            OnDemand = folder.OnDemand ? StoreFor(folder) : null,
+            OnDemand = folder.OnDemand ? StoreFor(folder, content) : null,
         };
 
         engine.EncryptedInsideChanged += (_, _) => OnChanged();
@@ -6048,6 +6146,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 if (_content.Remove(folderId, out var content))
                 {
                     closing.Add(content);
+
+                    // A store outlives its engine: what is fetched from now on is not told to a record that is closed.
+                    if (_stores.TryGetValue(folderId, out var store) && ReferenceEquals(store.ContentWitness, content))
+                    {
+                        store.ContentWitness = null;
+                    }
                 }
             }
         }
@@ -6191,10 +6295,13 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         // Folders with files on demand in their own file, which earlier versions do not read (see OnDemandFoldersFile);
         // the next number stays in the list every version reads, so that none gives an on-demand folder's number out again.
+        // Each list says whose its folders are. This one is written first: should DA Drive be ended between the two
+        // writes, the folders with files on demand are as they are meant to be, with their account, and the main list
+        // is a write behind in things that concern only it.
         var onDemand = folders.Folders.Where(f => f.OnDemand).ToList();
         if (onDemand.Count > 0 || File.Exists(_paths.OnDemandFoldersFile))
         {
-            JsonFile.Write(_paths.OnDemandFoldersFile, new OnDemandFolderList(onDemand));
+            JsonFile.Write(_paths.OnDemandFoldersFile, new OnDemandFolderList(onDemand, onDemand.Count > 0 ? folders.AccountId : null, onDemand.Count > 0 ? folders.AccountName : null));
         }
 
         JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand)] });

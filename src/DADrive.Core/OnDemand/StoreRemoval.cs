@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.InteropServices;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
+using DADrive.Sync.Linux.Interop;
+
+namespace DADrive.Core.OnDemand;
+
+/// <summary>Something in a store is not the store's own: another file system is mounted inside it.</summary>
+internal sealed class StoreNotOwnException() : IOException("Something is mounted inside the store");
+
+/// <summary>A file cannot be kept where the folder was shown: something else of its name is there.</summary>
+internal sealed class KeptPlaceTakenException(string name) : IOException("The destination is occupied")
+{
+    public string Name { get; } = name;
+}
+
+/// <summary>
+/// Taking apart the store of a folder with files on demand that is removed: what is to stay goes to the place the
+/// folder was shown, as ordinary files, and the rest is deleted. Every step goes down from an open folder, one name at
+/// a time, never through a link and never onto another file system: a mount inside the store is not the store's, and
+/// nothing in it is moved or deleted. Each step can be done again after it was interrupted (the service keeps a folder
+/// whose removal began off the sync engine until it has ended, see <see cref="Configuration.SyncFolder.Removing"/>).
+/// </summary>
+internal static class StoreRemoval
+{
+    /// <summary>The name a file copied to another file system has until it is whole there.</summary>
+    internal const string CopyName = ".dadrive-keeping.tmp";
+
+    private const int ReadOnly = Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY;
+
+    /// <summary>What a store holds, counted before anything of it is touched.</summary>
+    /// <param name="Here">Files whose content is here.</param>
+    /// <param name="Unsynced">Those of them that are not as they were last synced: changed or made here, and not on the Drive (yet).</param>
+    /// <param name="Unnamed">Items whose names are not text, which DA Drive can neither move nor delete by name.</param>
+    public readonly record struct Found(int Here, int Unsynced, int Unnamed);
+
+    private enum Content
+    {
+        /// <summary>On the Drive only (a placeholder), or a download that never ended: nothing of the user's.</summary>
+        None,
+
+        /// <summary>Here, and as it was last synced: the Drive has it.</summary>
+        Synced,
+
+        /// <summary>Here, and not known to be on the Drive as it is: an edit, a new file, or a state that cannot be read.</summary>
+        Unsynced,
+    }
+
+    /// <summary>Looks through a store without changing anything.</summary>
+    /// <exception cref="StoreNotOwnException">Something is mounted inside it.</exception>
+    public static Found Survey(string store, CancellationToken cancellationToken)
+    {
+        using var top = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
+        var device = Own(top, null);
+        var found = default(Found);
+        Look(top);
+
+        return found;
+
+        void Look(SafeFd folder)
+        {
+            foreach (var name in LinuxFs.ReadNames(folder, () => found = found with { Unnamed = found.Unnamed + 1 }))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry, idOnlyOnDevice: device))
+                {
+                    continue;
+                }
+
+                ThrowIfNotOwn(entry, device);
+                if (entry.Kind == NodeKind.Directory)
+                {
+                    using var inner = LinuxFs.OpenDirectory(folder.Value, name);
+                    Own(inner, device);
+                    Look(inner);
+                }
+                else if (entry.Kind == NodeKind.File)
+                {
+                    using var file = LinuxFs.Open(folder.Value, name, ReadOnly, "open");
+                    var content = ContentOf(file);
+                    found = found with
+                    {
+                        Here = found.Here + (content == Content.None ? 0 : 1),
+                        Unsynced = found.Unsynced + (content == Content.Unsynced ? 1 : 0),
+                    };
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves files whose content is here from the store to the place the folder was shown, with the folders that hold
+    /// them: all of them, or only those not as last synced. Nothing there is ever written over: a file of the same name
+    /// with the same content is one kept in an earlier go (the store's copy is then let go of), and any other stops it.
+    /// </summary>
+    /// <param name="afterEach">For tests: called with each file's name once it is kept.</param>
+    /// <returns>How many files were kept.</returns>
+    /// <exception cref="KeptPlaceTakenException">Something else is where a file or folder was to go.</exception>
+    /// <exception cref="StoreNotOwnException">Something is mounted inside the store.</exception>
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken)
+    {
+        using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
+        using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
+        var device = Own(from, null);
+
+        return KeepIn(from, to);
+
+        int KeepIn(SafeFd folder, SafeFd target)
+        {
+            // What a copy that was cut off left there.
+            _ = Libc.UnlinkAt(target.Value, CopyName, 0);
+            var count = 0;
+            foreach (var name in LinuxFs.ReadNames(folder))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry, idOnlyOnDevice: device))
+                {
+                    continue;
+                }
+
+                ThrowIfNotOwn(entry, device);
+                if (entry.Kind == NodeKind.Directory)
+                {
+                    using var inner = LinuxFs.OpenDirectory(folder.Value, name);
+                    Own(inner, device);
+                    var made = Libc.MkdirAt(target.Value, name, 0x1C0) == 0;
+                    if (!made && Marshal.GetLastPInvokeError() != Libc.EEXIST)
+                    {
+                        throw new LinuxIoException(Marshal.GetLastPInvokeError(), "mkdir");
+                    }
+
+                    SafeFd innerTarget;
+                    try
+                    {
+                        innerTarget = LinuxFs.OpenDirectory(target.Value, name);
+                    }
+                    catch (LinuxIoException ex) when (ex.Errno is Libc.ENOTDIR or Libc.ELOOP)
+                    {
+                        throw new KeptPlaceTakenException(name);
+                    }
+
+                    int kept;
+                    using (innerTarget)
+                    {
+                        kept = KeepIn(inner, innerTarget);
+                    }
+
+                    count += kept;
+                    if (kept == 0)
+                    {
+                        // Nothing of it stays: neither does the folder, unless it was there with something in it.
+                        _ = Libc.UnlinkAt(target.Value, name, Libc.AT_REMOVEDIR);
+                    }
+                }
+                else if (entry.Kind == NodeKind.File)
+                {
+                    using var file = LinuxFs.Open(folder.Value, name, ReadOnly, "open");
+                    var content = ContentOf(file);
+                    if (content == Content.None || (content == Content.Synced && !all))
+                    {
+                        continue;
+                    }
+
+                    Move(folder, name, file, target, cancellationToken);
+                    count++;
+                    afterEach?.Invoke(name);
+                }
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>
+    /// Deletes a store's folder (the folder a store is in, with all of it). A folder on another file system, or one
+    /// something is mounted on, stops it: nothing in a mount is deleted.
+    /// </summary>
+    /// <param name="afterEach">For tests: called with each item's name once it is deleted.</param>
+    public static void Delete(string top, Action<string>? afterEach, CancellationToken cancellationToken)
+    {
+        SafeFd folder;
+        try
+        {
+            folder = LinuxFs.OpenDirectory(Libc.AT_FDCWD, top);
+        }
+        catch (LinuxIoException ex) when (ex.Errno == Libc.ENOENT)
+        {
+            return;
+        }
+
+        using (folder)
+        {
+            var device = Own(folder, null);
+            DeleteIn(folder);
+
+            void DeleteIn(SafeFd from)
+            {
+                foreach (var name in LinuxFs.ReadNames(from))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!LinuxFs.TryDescribeAt(from.Value, name, out var entry, idOnlyOnDevice: device))
+                    {
+                        continue;
+                    }
+
+                    ThrowIfNotOwn(entry, device);
+                    if (entry.Kind == NodeKind.Directory)
+                    {
+                        using (var inner = LinuxFs.OpenDirectory(from.Value, name))
+                        {
+                            Own(inner, device);
+                            DeleteIn(inner);
+                        }
+
+                        Unlink(from, name, Libc.AT_REMOVEDIR);
+                    }
+                    else
+                    {
+                        Unlink(from, name, 0);
+                    }
+
+                    afterEach?.Invoke(name);
+                }
+            }
+        }
+
+        try
+        {
+            Directory.Delete(top);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
+
+    private static void Unlink(SafeFd folder, string name, int flags)
+    {
+        if (Libc.UnlinkAt(folder.Value, name, flags) != 0 && Marshal.GetLastPInvokeError() != Libc.ENOENT)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "unlink");
+        }
+    }
+
+    /// <summary>The file system an open folder of the store is on; it must be the store's, and no mount.</summary>
+    private static ulong Own(SafeFd folder, ulong? device)
+    {
+        // No file ID is asked of what is on another file system: a mount (FUSE, a network share) may give none.
+        var stat = LinuxFs.Describe(folder.Value, idOnlyOnDevice: device);
+        if (stat.Kind != NodeKind.Directory || (device is { } expected && (stat.Device != expected || stat.MountRoot)))
+        {
+            throw new StoreNotOwnException();
+        }
+
+        return stat.Device;
+    }
+
+    private static void ThrowIfNotOwn(NodeStat entry, ulong device)
+    {
+        if (entry.MountRoot || entry.Device != device)
+        {
+            throw new StoreNotOwnException();
+        }
+    }
+
+    private static Content ContentOf(SafeFd file)
+    {
+        if (StaleTemporaries.IsMarked(file))
+        {
+            return Content.None;
+        }
+
+        if (!OnDemandState.TryRead(file.Value, out var state))
+        {
+            // Not known to be empty: kept, as anything that may be the user's is.
+            return Content.Unsynced;
+        }
+
+        if (state.IsPlaceholder)
+        {
+            return Content.None;
+        }
+
+        var stat = LinuxFs.Describe(file);
+
+        return state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc) ? Content.Synced : Content.Unsynced;
+    }
+
+    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, CancellationToken cancellationToken)
+    {
+        if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
+        {
+            // Now an ordinary file: DA Drive's state of it means nothing where it is.
+            _ = Libc.FRemoveXAttr(file.Value, OnDemandState.Name);
+
+            return;
+        }
+
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == Libc.EXDEV)
+        {
+            Copy(file, target, cancellationToken);
+            errno = Libc.RenameAt2(target.Value, CopyName, target.Value, name, Libc.RENAME_NOREPLACE) == 0 ? 0 : Marshal.GetLastPInvokeError();
+            if (errno != 0)
+            {
+                _ = Libc.UnlinkAt(target.Value, CopyName, 0);
+            }
+        }
+
+        if (errno == Libc.EEXIST && !IsSame(file, target, name, cancellationToken))
+        {
+            throw new KeptPlaceTakenException(name);
+        }
+
+        if (errno is not (0 or Libc.EEXIST))
+        {
+            throw new LinuxIoException(errno, "rename");
+        }
+
+        // It is at the place (copied there now, or kept there in an earlier go): the store's copy goes.
+        Unlink(folder, name, 0);
+    }
+
+    /// <summary>Copies a file whole to <see cref="CopyName"/> in the target folder, with its time and its mode.</summary>
+    private static unsafe void Copy(SafeFd file, SafeFd target, CancellationToken cancellationToken)
+    {
+        var stat = LinuxFs.Describe(file);
+        _ = Libc.UnlinkAt(target.Value, CopyName, 0);
+        using var copy = LinuxFs.Open(target.Value, CopyName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "create", 0x180);
+        try
+        {
+            var buffer = new byte[1 << 20];
+            fixed (byte* bytes = buffer)
+            {
+                long at = 0;
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var read = Libc.PRead(file.Value, bytes, (nuint)buffer.Length, at);
+                    if (read < 0)
+                    {
+                        throw new LinuxIoException(Marshal.GetLastPInvokeError(), "read");
+                    }
+
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    nint written = 0;
+                    while (written < read)
+                    {
+                        var wrote = Libc.PWrite(copy.Value, bytes + written, (nuint)(read - written), at + written);
+                        if (wrote <= 0)
+                        {
+                            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "write");
+                        }
+
+                        written += wrote;
+                    }
+
+                    at += read;
+                }
+            }
+
+            var times = stackalloc Libc.Timespec[2];
+            times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+            times[1] = LinuxFs.ToTimespec(stat.LastWriteTimeUtc);
+            if (Libc.FUtimeNs(copy.Value, times) != 0 || Libc.FChmod(copy.Value, stat.Mode & 0x1FF) != 0 || Libc.FSync(copy.Value) != 0)
+            {
+                throw new LinuxIoException(Marshal.GetLastPInvokeError(), "copy");
+            }
+        }
+        catch
+        {
+            _ = Libc.UnlinkAt(target.Value, CopyName, 0);
+            throw;
+        }
+    }
+
+    /// <summary>Whether what has a file's name at the target is a file with the same content.</summary>
+    private static unsafe bool IsSame(SafeFd file, SafeFd target, string name, CancellationToken cancellationToken)
+    {
+        SafeFd other;
+        try
+        {
+            other = LinuxFs.Open(target.Value, name, ReadOnly, "open");
+        }
+        catch (LinuxIoException)
+        {
+            return false;
+        }
+
+        using (other)
+        {
+            var (one, two) = (LinuxFs.Describe(file), LinuxFs.Describe(other));
+            if (two.Kind != NodeKind.File || one.Size != two.Size)
+            {
+                return false;
+            }
+
+            var first = new byte[1 << 16];
+            var second = new byte[1 << 16];
+            fixed (byte* a = first, b = second)
+            {
+                for (long at = 0; at < one.Size;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var want = (nuint)Math.Min(first.Length, one.Size - at);
+                    var readA = Libc.PRead(file.Value, a, want, at);
+                    var readB = Libc.PRead(other.Value, b, want, at);
+                    if (readA <= 0 || readA != readB || !first.AsSpan(0, (int)readA).SequenceEqual(second.AsSpan(0, (int)readB)))
+                    {
+                        return false;
+                    }
+
+                    at += readA;
+                }
+            }
+
+            return true;
+        }
+    }
+}
