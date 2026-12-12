@@ -167,6 +167,13 @@ public sealed partial class DADriveService
             throw new ServiceException("DA Drive could not find out in time which sync folder that file is in. Try again in a moment.");
         }
 
+        if (inFolder is null && StorePathOf(full) is { } store)
+        {
+            // The engine indexes a mounted document under its path in the private store.
+            inFolder = store.Folder.Id;
+            full = store.Path;
+        }
+
         FolderSync? engine;
         lock (_lock)
         {

@@ -14,6 +14,20 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
     private const string SheetType = "application/vnd.proton.sheet";
 
     [Fact]
+    public async Task A_document_opens_from_its_path_on_a_mount()
+    {
+        Assert.SkipUnless(File.Exists("/dev/fuse") && OnDemand.MountTable.FindFuse3() is not null
+            && File.Exists(Path.Combine(AppContext.BaseDirectory, "dadrive-mount")), "Needs FUSE and the mount program");
+        var (service, remote, doc, _) = await DriveWithDocumentsAsync();
+        await using var closing = service;
+        var shown = Drive.Folder.Combine("Mounted");
+        await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var placeholder = Path.Combine(shown, "Meeting notes.protondoc");
+        await Drive.WaitUntilAsync(() => File.Exists(placeholder) && service.GetState().Status == OverallStatus.UpToDate, "the mounted document");
+        Assert.Equal(await service.DocumentAddressAsync(doc.Id, Ct), await service.DocumentAddressOfPathAsync(placeholder, Ct));
+    }
+
+    [Fact]
     public async Task A_documents_placeholder_is_read_only_nothing_written_into_it_is_uploaded_and_a_rename_leaves_it_a_document()
     {
         var (service, remote, doc, sheet) = await DriveWithDocumentsAsync();
