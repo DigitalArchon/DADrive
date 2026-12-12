@@ -148,6 +148,10 @@ internal static class DocsCommit
                 entry = (total, new SortedDictionary<byte, byte[]>());
                 pending[id] = entry;
             }
+            else if (total != entry.Total)
+            {
+                throw new InvalidDataException("Pieces of an update disagree about how many pieces it has");
+            }
 
             if (entry.Pieces.TryGetValue(index, out var earlier))
             {
@@ -222,13 +226,14 @@ internal ref struct ProtobufReader(ReadOnlySpan<byte> data)
         }
 
         var key = Varint();
-        field = (int)(key >> 3);
-        wireType = (int)(key & 7);
-        if (field <= 0)
+        // A protobuf tag has a 29-bit field number and three bits for the wire type.
+        if (key < 8 || key > uint.MaxValue)
         {
             throw new InvalidDataException("Not a message as protobuf writes them");
         }
 
+        field = (int)(key >> 3);
+        wireType = (int)(key & 7);
         return true;
     }
 
@@ -243,6 +248,11 @@ internal ref struct ProtobufReader(ReadOnlySpan<byte> data)
             }
 
             var b = _data[_at++];
+            if (shift == 63 && b > 1)
+            {
+                throw new InvalidDataException("A number in a message exceeds 64 bits");
+            }
+
             value |= (ulong)(b & 0x7f) << shift;
             if ((b & 0x80) == 0)
             {

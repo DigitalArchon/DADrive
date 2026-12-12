@@ -93,7 +93,17 @@ public sealed class DocsReaderTests
         Assert.Throws<InvalidDataException>(() => DocsCommit.Updates(Protobuf.Commit(
             Protobuf.Update(Piece(0, 2, [1]), 1, 1, "a@b.c"), Protobuf.Update(Piece(0, 2, [2]), 1, 1, "a@b.c"))));
         Assert.Throws<InvalidDataException>(() => DocsCommit.Updates(Protobuf.Commit(Protobuf.Update(Piece(2, 2, [1]), 1, 1, "a@b.c"))));
+        Assert.Throws<InvalidDataException>(() => DocsCommit.Updates(Protobuf.Commit(
+            Protobuf.Update(Piece(0, 2, [1]), 1, 1, "a@b.c"), Protobuf.Update(Piece(2, 3, [3]), 1, 1, "a@b.c"))));
         Assert.Throws<InvalidDataException>(() => DocsCommit.Updates([0x0a, 0x05, 0x01]));
+    }
+
+    [Fact]
+    public void A_protobuf_number_or_field_tag_that_overflows_is_refused()
+    {
+        Assert.Throws<InvalidDataException>(() => DocsCommit.Updates([0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]));
+        Assert.Throws<InvalidDataException>(() => DocsCommit.Updates([0x88, 0x80, 0x80, 0x80, 0x10, 0x00]));
+        Assert.Empty(DocsCommit.Updates(Protobuf.Varint(2, ulong.MaxValue)));
     }
 
     private static byte[] Gzipped(byte[] content)
