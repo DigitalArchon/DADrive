@@ -53,6 +53,7 @@ public sealed class ChangeJournal : IAsyncDisposable
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int MaxRecordSize = 16 * 1024 * 1024;
+    private const int ReadBufferSize = 64 * 1024;
 
     private static readonly byte[] Magic = "STJ1"u8.ToArray();
     private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(5);
@@ -170,15 +171,18 @@ public sealed class ChangeJournal : IAsyncDisposable
     {
         lock (_fileLock)
         {
+            // The first record of the first file that has one: its file is not read past it.
+            DateTime? begins = null;
             foreach (var name in FilesInOrder())
             {
-                if (ReadFile(name, out _) is [var first, ..])
+                ReadFile(name, first => { begins = first.At; return false; }, out _);
+                if (begins is not null)
                 {
-                    return first.At;
+                    break;
                 }
             }
 
-            return null;
+            return begins;
         }
     }
 
@@ -186,16 +190,32 @@ public sealed class ChangeJournal : IAsyncDisposable
     /// <param name="cancellationToken">Looked at between files: a read that is no longer wanted ends there.</param>
     public List<JournalRecord> ReadAll(CancellationToken cancellationToken = default)
     {
+        var records = new List<JournalRecord>();
+        ReadEach(record => { records.Add(record); return true; }, cancellationToken);
+        return records;
+    }
+
+    /// <summary>
+    /// Hands over every record, oldest first, starting with the checkpoint, one at a time as its file is read: what
+    /// goes through the history holds what it makes of the records, not the records. They were all read into one list
+    /// first, which a look at a long history then held beside the state it built from them (review of the changes
+    /// since 1.0.0-beta.3, performance finding 3). The files are kept from changing until the last record is handed
+    /// over, so what is seen is the journal as it was at one moment.
+    /// </summary>
+    /// <param name="take">Given each record; false ends the reading there.</param>
+    /// <param name="cancellationToken">Looked at between files: a read that is no longer wanted ends there.</param>
+    private void ReadEach(Func<JournalRecord, bool> take, CancellationToken cancellationToken = default)
+    {
         lock (_fileLock)
         {
-            var records = new List<JournalRecord>();
             foreach (var name in FilesInOrder())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                records.AddRange(ReadFile(name, out _));
+                if (!ReadFile(name, take, out _))
+                {
+                    return;
+                }
             }
-
-            return records;
         }
     }
 
@@ -302,15 +322,16 @@ public sealed class ChangeJournal : IAsyncDisposable
     public Dictionary<string, JournalNode> StateAt(DateTime utc)
     {
         var state = new ReplayState();
-        foreach (var record in ReadAll())
+        ReadEach(record =>
         {
             if (record.At > utc)
             {
-                break;
+                return false;
             }
 
             state.Apply(record);
-        }
+            return true;
+        });
 
         return state.Nodes;
     }
@@ -342,7 +363,10 @@ public sealed class ChangeJournal : IAsyncDisposable
         var versionsSeen = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         DateTime? begins = null;
 
-        foreach (var record in ReadAll(cancellationToken))
+        ReadEach(Take, cancellationToken);
+        return new JournalView(utc, begins, then.Nodes, known, arrived, gaps, same, versions.ToDictionary(p => p.Key, p => (IReadOnlyList<(string, DateTime)>)p.Value, StringComparer.Ordinal));
+
+        bool Take(JournalRecord record)
         {
             if ((++read & 0x3FF) == 0)
             {
@@ -398,15 +422,26 @@ public sealed class ChangeJournal : IAsyncDisposable
             {
                 arrived.Remove(gone);
             }
-        }
 
-        return new JournalView(utc, begins, then.Nodes, known, arrived, gaps, same, versions.ToDictionary(p => p.Key, p => (IReadOnlyList<(string, DateTime)>)p.Value, StringComparer.Ordinal));
+            return true;
+        }
     }
 
     /// <summary>The moments after <paramref name="sinceUtc"/> at which changes may have been missed.</summary>
     public List<DateTime> GapsSince(DateTime sinceUtc)
     {
-        return ReadAll().Where(r => r.Kind == JournalRecordKind.Gap && r.At >= sinceUtc).Select(r => r.At).ToList();
+        var gaps = new List<DateTime>();
+        ReadEach(record =>
+        {
+            if (record.Kind == JournalRecordKind.Gap && record.At >= sinceUtc)
+            {
+                gaps.Add(record.At);
+            }
+
+            return true;
+        });
+
+        return gaps;
     }
 
     /// <summary>
@@ -626,7 +661,10 @@ public sealed class ChangeJournal : IAsyncDisposable
         {
             if (File.Exists(path))
             {
-                index = ReadFile(name, out var goodLength).Count;
+                // Counted as they are read: the day's records are not kept to be counted.
+                var held = 0L;
+                ReadFile(name, _ => { held++; return true; }, out var goodLength);
+                index = held;
                 using var truncate = new FileStream(path, FileMode.Open, FileAccess.Write);
                 if (truncate.Length != goodLength)
                 {
@@ -718,69 +756,121 @@ public sealed class ChangeJournal : IAsyncDisposable
     private List<JournalRecord> ReadFile(string name, out long goodLength)
     {
         var records = new List<JournalRecord>();
+        ReadFile(name, record => { records.Add(record); return true; }, out goodLength);
+        return records;
+    }
+
+    /// <summary>
+    /// Reads a file's records up to the first one that cannot be read, handing each over as it is read: the file is
+    /// read through a buffer, a record at a time, and neither it nor its records are held whole.
+    /// </summary>
+    /// <param name="take">Given each record; false ends the reading there.</param>
+    /// <param name="goodLength">How many bytes of the file, as far as it was read, hold readable records.</param>
+    /// <returns>False when <paramref name="take"/> ended the reading.</returns>
+    private bool ReadFile(string name, Func<JournalRecord, bool> take, out long goodLength)
+    {
         goodLength = 0;
 
-        byte[] data;
+        FileStream stream;
         try
         {
-            data = File.ReadAllBytes(PathOf(name));
+            stream = new FileStream(PathOf(name), new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                BufferSize = ReadBufferSize,
+                Options = FileOptions.SequentialScan,
+            });
         }
         catch (FileNotFoundException)
         {
-            return records;
+            return true;
         }
 
-        if (data.Length < Magic.Length || !data.AsSpan(0, Magic.Length).SequenceEqual(Magic))
+        using (stream)
         {
-            if (data.Length > 0)
+            Span<byte> head = stackalloc byte[4];
+            var got = stream.ReadAtLeast(head[..Magic.Length], Magic.Length, throwOnEndOfStream: false);
+            if (got < Magic.Length || !head[..Magic.Length].SequenceEqual(Magic))
             {
-                _logger.LogWarning("A change journal file is not in a known format and is ignored");
+                if (got > 0)
+                {
+                    _logger.LogWarning("A change journal file is not in a known format and is ignored");
+                }
+
+                return true;
             }
 
-            return records;
-        }
-
-        using var aes = new AesGcm(_key, TagSize);
-        var position = Magic.Length;
-        goodLength = position;
-
-        while (position + 4 <= data.Length)
-        {
-            var length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(position));
-            if (length < NonceSize + TagSize || length > MaxRecordSize || position + 4 + length > data.Length)
-            {
-                break;
-            }
-
-            var sealedRecord = data.AsSpan(position + 4, length);
-            var plaintext = new byte[length - NonceSize - TagSize];
-
-            try
-            {
-                aes.Decrypt(
-                    sealedRecord[..NonceSize],
-                    sealedRecord.Slice(NonceSize, plaintext.Length),
-                    sealedRecord[^TagSize..],
-                    plaintext,
-                    AssociatedData(name, records.Count));
-            }
-            catch (AuthenticationTagMismatchException)
-            {
-                _logger.LogWarning("A change journal record could not be decrypted; the rest of its file is ignored");
-                break;
-            }
-
-            var record = JsonSerializer.Deserialize<JournalRecord>(plaintext, Json);
-            if (record is null)
-            {
-                break;
-            }
-
-            records.Add(record);
-            position += 4 + length;
+            using var aes = new AesGcm(_key, TagSize);
+            var fileLength = stream.Length;
+            long position = Magic.Length;
+            long index = 0;
             goodLength = position;
-        }
 
-        return records;
+            // One record's bytes, sealed and in plain: kept from record to record, and grown for a longer one.
+            var sealedBytes = new byte[1024];
+            var plain = new byte[1024];
+
+            while (position + 4 <= fileLength)
+            {
+                if (stream.ReadAtLeast(head, 4, throwOnEndOfStream: false) < 4)
+                {
+                    break;
+                }
+
+                var length = BinaryPrimitives.ReadInt32LittleEndian(head);
+                if (length < NonceSize + TagSize || length > MaxRecordSize || position + 4 + length > fileLength)
+                {
+                    break;
+                }
+
+                if (sealedBytes.Length < length)
+                {
+                    sealedBytes = new byte[Math.Max(length, sealedBytes.Length * 2)];
+                    plain = new byte[sealedBytes.Length];
+                }
+
+                var sealedRecord = sealedBytes.AsSpan(0, length);
+                if (stream.ReadAtLeast(sealedRecord, length, throwOnEndOfStream: false) < length)
+                {
+                    break;
+                }
+
+                var plaintext = plain.AsSpan(0, length - NonceSize - TagSize);
+
+                try
+                {
+                    aes.Decrypt(
+                        sealedRecord[..NonceSize],
+                        sealedRecord.Slice(NonceSize, plaintext.Length),
+                        sealedRecord[^TagSize..],
+                        plaintext,
+                        AssociatedData(name, index));
+                }
+                catch (AuthenticationTagMismatchException)
+                {
+                    _logger.LogWarning("A change journal record could not be decrypted; the rest of its file is ignored");
+                    break;
+                }
+
+                var record = JsonSerializer.Deserialize<JournalRecord>(plaintext, Json);
+                if (record is null)
+                {
+                    break;
+                }
+
+                index++;
+                position += 4 + length;
+                goodLength = position;
+
+                if (!take(record))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 }

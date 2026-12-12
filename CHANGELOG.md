@@ -30,7 +30,8 @@ then is listed under it.
   list. Putting the folder back in place is stopped first. Before, the panel went with the folder's card and a
   put-back went on with nothing to stop it by.
 - **Looking at the Drive history is quicker for a long history, and stops when you press Stop.** It used to take
-  longer the more folder listings the history held, and a look that was stopped carried on to its end unseen.
+  longer the more folder listings the history held, and a look that was stopped carried on to its end unseen. It
+  also takes less memory: the history is gone through as it is read, not read whole first.
 
 ### Fixed
 

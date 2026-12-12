@@ -47,6 +47,40 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The journal's files are read through a buffer, a record at a time, into room kept from one record to the next
+    /// (review of the changes since 1.0.0-beta.3, performance finding 3: every record of every file was held at once).
+    /// Records longer than that room and than the buffer, between short ones and over two days' files, come back
+    /// whole and in order, and the history begins at the first of them.
+    /// </summary>
+    [Fact]
+    public async Task Records_of_any_length_read_back_whole_one_file_after_another()
+    {
+        var begins = _time.GetUtcNow().UtcDateTime;
+        string[] names = ["a", new string('n', 5_000), "b", new string('m', 200_000), "c", new string('o', 70_000), "d"];
+        for (var i = 0; i < names.Length; i++)
+        {
+            _journal.RecordPresent($"f{i}", "root", names[i], isFolder: false, "r", null, null);
+            _time.Advance(i == 3 ? TimeSpan.FromDays(1) : TimeSpan.FromSeconds(1));
+        }
+
+        await Flush();
+
+        Assert.Equal(2, Directory.EnumerateFiles(_directory).Count());
+        Assert.Equal(names, _journal.ReadAll(Ct).Select(r => r.Name));
+        Assert.Equal(begins, _journal.BeginsUtc());
+        Assert.Equal(names.Order(StringComparer.Ordinal), _journal.StateAt(_time.GetUtcNow().UtcDateTime).Values.Select(n => n.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(names[..2], _journal.StateAt(begins.AddSeconds(1)).Values.Select(n => n.Name).Order(StringComparer.Ordinal));
+
+        // Opened again, the next record goes after the ones there: they were counted as the file was read.
+        await _journal.DisposeAsync();
+        _journal = Open();
+        _journal.RecordPresent("last", "root", "e", isFolder: false, "r", null, null);
+        await Flush();
+
+        Assert.Equal([.. names, "e"], _journal.ReadAll(Ct).Select(r => r.Name));
+    }
+
     [Fact]
     public async Task The_state_at_a_moment_follows_creations_moves_new_versions_and_removals()
     {
