@@ -423,6 +423,8 @@ public sealed partial class DADriveService
 
     /// <summary>Says how a restore ended, with every item it did not do as asked, or did otherwise (each also listed, up to the panel's limit).</summary>
     /// <param name="versions">How many entries at the start concern the oldest versions kept.</param>
+    private static readonly IReadOnlySet<string> EmptyShown = new HashSet<string>(StringComparer.Ordinal);
+
     private void EndRestore(RestoreJob job, string stage, string text, IReadOnlyList<ReportEntry> report, int versions = 0)
     {
         var lines = RestoreReport.Panel(report, versions);
@@ -430,6 +432,11 @@ public sealed partial class DADriveService
         {
             job.Report = report;
             job.ReportId = Guid.NewGuid().ToString("N");
+
+            // Ended: what the look worked out is not used again (a new look works it out anew, and a copy taken up
+            // again reads the history again), and for a large folder it is most of what the job holds.
+            job.Plan = null;
+            job.Shown = EmptyShown;
         }
 
         SetRestore(job, stage, text, lines, progress: null);
@@ -542,7 +549,8 @@ public sealed partial class DADriveService
     /// to the trash on the look's word). The name an item in the way is put aside under is not part of it, nor one an
     /// item passes through on its way to its name then: they depend on the other names there at the time.
     /// </summary>
-    private static string Effect(RestoreStep step, IReadOnlyDictionary<string, DriveNow> now)
+    /// <param name="childrenNow">What each folder holds now, by the folder's ID: made once for all the steps, when first asked for.</param>
+    private static string Effect(RestoreStep step, IReadOnlyDictionary<string, DriveNow> now, Func<ILookup<string, DriveNow>> childrenNow)
     {
         var what = step.Kind switch
         {
@@ -560,13 +568,37 @@ public sealed partial class DADriveService
         what += "|" + State(item);
         if (step.Kind == RestoreStepKind.Trash && item.IsFolder)
         {
-            what += "{" + string.Join(",", now.Values.Where(i => RestorePlanner.Above(i.Id, now).Contains(step.Id)).Select(State).Order(StringComparer.Ordinal)) + "}";
+            // Everything in it, from the folder down. It was looked for by walking up from every item on the Drive,
+            // for each folder going to the trash.
+            var children = childrenNow();
+            var inside = new List<DriveNow>();
+            var seen = new HashSet<string>(StringComparer.Ordinal) { step.Id };
+            var pending = new Stack<string>();
+            pending.Push(step.Id);
+            while (pending.TryPop(out var folderId))
+            {
+                foreach (var child in children[folderId])
+                {
+                    if (seen.Add(child.Id))
+                    {
+                        inside.Add(child);
+                        pending.Push(child.Id);
+                    }
+                }
+            }
+
+            what += "{" + string.Join(",", inside.Select(State).Order(StringComparer.Ordinal)) + "}";
         }
 
         return what;
     }
 
-    private static HashSet<string> Effects(RestorePlan plan, IReadOnlyDictionary<string, DriveNow> now) => [.. plan.Steps.Select(step => Effect(step, now))];
+    private static HashSet<string> Effects(RestorePlan plan, IReadOnlyDictionary<string, DriveNow> now)
+    {
+        ILookup<string, DriveNow>? children = null;
+
+        return [.. plan.Steps.Select(step => Effect(step, now, () => children ??= now.Values.ToLookup(item => item.ParentId, StringComparer.Ordinal)))];
+    }
 
     /// <summary>
     /// Whether putting back, worked out again from the Drive and the history as they are now, would do anything the look
@@ -814,6 +846,38 @@ public sealed partial class DADriveService
 
             var made = new Dictionary<string, string>(StringComparer.Ordinal);
             string Actual(string id) => made.TryGetValue(id, out var madeId) ? madeId : id;
+
+            // The folders above what could not be put back, as the Drive is now: a folder to go to the trash is
+            // looked up here. Each such folder went through every failed item and walked up from it, also from the
+            // many that are not on the Drive now (what a folder still in the trash holds is listed among them):
+            // 10,000 of those and 100 folders to trash made a million walks (review of the changes since
+            // 1.0.0-beta.3, performance finding 4). Nothing is read between here and the last step, so it holds.
+            var aboveFailed = new HashSet<string>(StringComparer.Ordinal);
+            void NoteAbove(string id)
+            {
+                if (now.ContainsKey(id))
+                {
+                    aboveFailed.UnionWith(RestorePlanner.Above(id, now));
+                }
+            }
+
+            bool Fail(string id)
+            {
+                if (!failed.Add(id))
+                {
+                    return false;
+                }
+
+                NoteAbove(id);
+
+                return true;
+            }
+
+            foreach (var id in failed)
+            {
+                NoteAbove(id);
+            }
+
             var steps = plan.Steps;
             for (var i = 0; i < steps.Count; i++)
             {
@@ -829,7 +893,7 @@ public sealed partial class DADriveService
                 if (failed.Contains(step.Id) || (step.ParentId is { } parent && failed.Contains(parent)))
                 {
                     // An earlier step for it, or for the folder it goes into, could not be taken.
-                    if (failed.Add(step.Id))
+                    if (Fail(step.Id))
                     {
                         failures.Add((step.Path, "its destination folder could not be put back"));
                     }
@@ -853,11 +917,11 @@ public sealed partial class DADriveService
                             break;
 
                         case RestoreStepKind.Trash:
-                            if (failed.Any(f => RestorePlanner.Above(f, now).Contains(step.Id)))
+                            if (aboveFailed.Contains(step.Id))
                             {
                                 // What was there then could not all be moved out of it: it stays, so as not to take that along.
                                 failures.Add((step.Path, "left where it is, as it still holds something that could not be moved back"));
-                                failed.Add(step.Id);
+                                Fail(step.Id);
                                 continue;
                             }
 
@@ -885,7 +949,7 @@ public sealed partial class DADriveService
                 catch (Exception ex) when (ex is not OperationCanceledException || !job.Cancel.IsCancellationRequested)
                 {
                     _logger.LogInformation("A step of putting a folder back failed ({Kind}): {ExceptionType}", step.Kind, ex.GetType().Name);
-                    failed.Add(step.Id);
+                    Fail(step.Id);
                     failures.Add((step.Path, ex is ServiceException ? ex.Message : ex is TimeoutException ? "the Drive did not answer in time" : Failures.Describe(ex)));
                 }
             }

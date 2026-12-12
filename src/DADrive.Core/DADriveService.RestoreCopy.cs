@@ -181,7 +181,14 @@ public sealed partial class DADriveService
                 }
             }
 
-            var toFetch = new FolderDownload.Plan { Bytes = plan.Bytes };
+            // One way to fetch, and one to be told of the oldest given, for all the files: each carries what it takes
+            // (its version and its time from then), not delegates of its own.
+            var toFetch = new FolderDownload.Plan
+            {
+                Bytes = plan.Bytes,
+                Fetch = (file, local, progress, ct, named) => FetchAsItWasAsync(browser, view, new CopyFile(file.Id, file.Relative, file.RevisionId!, file.Size, file.LastWriteTimeUtc), folderKey, oldestIfGone, local, progress, ct, named),
+                UsedOldest = (file, note) => UsedOldest(file.Relative, note),
+            };
             toFetch.Folders.AddRange(plan.Folders);
 
             // Taken up again, the history is read anew and may place something otherwise than it did (a name that
@@ -199,8 +206,9 @@ public sealed partial class DADriveService
                     Math.Max(0, file.Size ?? 0),
                     looksLikeDocument,
                     file.RevisionId,
-                    (local, progress, ct, named) => FetchAsItWasAsync(browser, view, file, folderKey, oldestIfGone, local, progress, ct, named),
-                    oldestIfGone ? note => UsedOldest(file.Relative, note) : null));
+                    AsItWas: true,
+                    OldestIfGone: oldestIfGone,
+                    LastWriteTimeUtc: file.LastWriteTimeUtc));
             }
 
             var records = new FolderDownloadRecords(_paths.FolderDownloadsDirectory, backend.AccountId, _folderDownloadsUnderWay, _folderOptions.Trash ?? new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash());
@@ -312,15 +320,38 @@ public sealed partial class DADriveService
         }
 
         // Every file given another version, not in the copy, not fetched, and every item left out, each with why.
-        static List<ReportEntry> Entries(FolderDownload? download, CopyPlan? plan, List<(string Path, string Why)> oldest) =>
+        // The same reason is given to many files: each of its wordings is made once, not once a row (a hundred
+        // thousand rows held as many copies of a few sentences; performance finding 2 of the same review).
+        static List<ReportEntry> Entries(FolderDownload? download, CopyPlan? plan, List<(string Path, string Why)> oldest)
+        {
+            var worded = new Dictionary<(int Kind, string Why), string>();
+            string Worded(int kind, string why)
+            {
+                if (!worded.TryGetValue((kind, why), out var said))
+                {
+                    worded[(kind, why)] = said = kind switch
+                    {
+                        0 => why.TrimEnd('.'),
+                        1 => $"it could not be made on this computer, and what is in it was left out ({why.TrimEnd('.')})",
+                        _ => $"left out, as {why}",
+                    };
+                }
+
+                return said;
+            }
+
+            return Listed(download, plan, oldest, Worded);
+        }
+
+        static List<ReportEntry> Listed(FolderDownload? download, CopyPlan? plan, List<(string Path, string Why)> oldest, Func<int, string, string> worded) =>
         [
             .. oldest.Select(o => new ReportEntry(o.Path, RestoreReport.GivenOldest, o.Why)),
             .. download?.NotToBeHad.Select(n => new ReportEntry(n.Relative, RestoreReport.NotInCopy, n.Why)) ?? [],
-            .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, n.Why.TrimEnd('.'))) ?? [],
-            .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, $"it could not be made on this computer, and what is in it was left out ({n.Why.TrimEnd('.')})")) ?? [],
+            .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, worded(0, n.Why))) ?? [],
+            .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, worded(1, n.Why))) ?? [],
             .. download?.LeftFromEarlier.Select(path => new ReportEntry(path, RestoreReport.KeptFromEarlier, "it arrived before the copy was stopped and is left in it, though the Drive history can no longer tell whether it was at this place then")) ?? [],
             .. download?.MovedToTrash.Select(path => new ReportEntry(path, RestoreReport.MovedToTrash, "it arrived before the copy was stopped; the Drive history now says it was not at this place then, so it went to this computer's Trash")) ?? [],
-            .. plan?.LeftOut.Select(l => new ReportEntry(l.Path, RestoreReport.LeftOut, $"left out, as {l.Why}")) ?? [],
+            .. plan?.LeftOut.Select(l => new ReportEntry(l.Path, RestoreReport.LeftOut, worded(2, l.Why))) ?? [],
         ];
     }
 

@@ -292,7 +292,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     /// <summary>
     /// A folder brought from what <paramref name="read"/> says is in it, rather than from the Drive as it is now: a copy
-    /// of a sync folder as it was at a moment, say, whose files each say how they are fetched (<see cref="PlannedFile.Fetch"/>).
+    /// of a sync folder as it was at a moment, say, whose files are fetched its own way (<see cref="Plan.Fetch"/>).
     /// </summary>
     /// <param name="key">What the record of a run that did not all arrive is kept under, with the folder it was made in: the same key and place, and it is taken up again.</param>
     public async Task RunAsync(string key, Func<CancellationToken, Task<Plan>> read, string name, string localFolder, IProgress<double>? progress, CancellationToken cancellationToken)
@@ -839,6 +839,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         public List<PlannedFile> Files { get; } = [];
 
+        /// <summary>How the files marked <see cref="PlannedFile.AsItWas"/> are fetched: one way for all of them.</summary>
+        public Fetcher? Fetch { get; init; }
+
+        /// <summary>Told of a file that was given the oldest version kept, with what is said of it: as it arrives, or kept from an earlier run that gave it.</summary>
+        public Action<PlannedFile, string>? UsedOldest { get; init; }
+
         /// <summary>Items that could not be read (their names are not known here).</summary>
         public int Unreadable { get; set; }
 
@@ -897,7 +903,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// gives the file only once complete, telling <c>named</c> the SHA-1 of what it wrote the moment it has. It throws
     /// <see cref="NotToBeHadException"/> for a file there is no way to have (a version the Drive no longer keeps).
     /// </summary>
-    internal delegate Task Fetcher(string localPath, IProgress<double> progress, CancellationToken cancellationToken, VersionNamed named);
+    internal delegate Task Fetcher(PlannedFile file, string localPath, IProgress<double> progress, CancellationToken cancellationToken, VersionNamed named);
 
     internal delegate void VersionNamed(string sha1, long size, string revision, string? oldestNote);
 
@@ -905,8 +911,15 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     internal sealed class NotToBeHadException(string why) : Exception(why);
 
     /// <param name="RevisionId">The version fetched, as the Drive names it: what a resumed download tells the file it brought by.</param>
-    /// <param name="Fetch">How it is fetched; none, as it is on the Drive now.</param>
-    internal sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null, Fetcher? Fetch = null, Action<string>? UsedOldest = null)
+    /// <param name="AsItWas">
+    /// Fetched by the plan's own way (<see cref="Plan.Fetch"/>), at the version named: a file of a folder as it was at
+    /// a moment. Otherwise as it is on the Drive now. The way is the plan's, one for all its files: each file had two
+    /// delegates of its own, which for a folder of half a million files kept a million of them, and what they held,
+    /// for as long as the download ran (review of the changes since 1.0.0-beta.3, performance finding 1).
+    /// </param>
+    /// <param name="OldestIfGone">The user's word for this download: a file whose version is gone may be given the oldest kept.</param>
+    /// <param name="LastWriteTimeUtc">For a file fetched as it was: the time it had then, which goes with its content from then.</param>
+    internal sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null, bool AsItWas = false, bool OldestIfGone = false, DateTime? LastWriteTimeUtc = null)
     {
         /// <summary>
         /// What tells this version of the file from another, for a resumed download: the Drive's name for the version.
@@ -916,7 +929,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         // Older historical-copy records identified substitutes as exact matches. Verify those by fetching again.
         public bool Accepts(FolderDownloadRecord.Line was) => was.L == Id && Version is { } version
-            && (Fetch is null ? was.R == version : was.Requested == version && (was.OldestNote is null || UsedOldest is not null));
+            && (!AsItWas ? was.R == version : was.Requested == version && (was.OldestNote is null || OldestIfGone));
     }
 
     private sealed record Failed(List<(string Relative, string Why)> Files, bool GaveUp);
@@ -1185,9 +1198,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     if (earlier is not null && await KeptAsync(file, working, own, earlier, stalled, cancellationToken).ConfigureAwait(false))
                     {
                         // Brought by the earlier run, and as it came: not fetched again.
-                        if (earlier.Files[file.Relative].OldestNote is { } note)
+                        if (earlier.Files[file.Relative].OldestNote is { } note && file.OldestIfGone)
                         {
-                            file.UsedOldest?.Invoke(note);
+                            plan.UsedOldest?.Invoke(file, note);
                         }
 
                         Interlocked.Increment(ref _kept);
@@ -1198,7 +1211,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
                         var (folder, local) = PlaceToWrite(own, file);
                         await Closing(folder, Task.Run(() => WritePlaceholder(local), stalled.Token)).WaitAsync(stalled.Token).ConfigureAwait(false);
-                        record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.Fetch is null ? null : file.Version);
+                        record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.AsItWas ? file.Version : null);
                     }
                     else
                     {
@@ -1210,10 +1223,10 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // nothing had arrived (seen on the lab machine), and on resuming took the file for a stranger's.
                         void Named(string sha1, long size, string? revision, string? oldestNote)
                         {
-                            record?.Arrived(file.Relative, file.Id, revision, sha1, size, file.Fetch is null ? null : file.Version, oldestNote);
-                            if (oldestNote is not null)
+                            record?.Arrived(file.Relative, file.Id, revision, sha1, size, file.AsItWas ? file.Version : null, oldestNote);
+                            if (oldestNote is not null && file.OldestIfGone)
                             {
-                                file.UsedOldest?.Invoke(oldestNote);
+                                plan.UsedOldest?.Invoke(file, oldestNote);
                             }
 
                             Interlocked.Increment(ref _arrived);
@@ -1224,8 +1237,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         Task running;
                         try
                         {
-                            running = file.Fetch is { } fetch
-                                ? fetch(local, watch, stalled.Token, Named)
+                            running = file.AsItWas
+                                ? (plan.Fetch ?? throw new InvalidOperationException("A plan with files as they were says how they are fetched"))(file, local, watch, stalled.Token, Named)
                                 : browser.DownloadAsync(file.Id, local, watch, stalled.Token, sha1 => Named(sha1, file.Size, file.Version, null));
                         }
                         catch
