@@ -117,6 +117,27 @@ public sealed class PublicLinkDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_folder_with_an_incomplete_listing_is_never_named_as_a_complete_download()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Shared", Ct);
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+        foreach (var reply in (string[])[
+            """{"Code":1000,"LinkIDs":[],"More":true}""",
+            """{"Code":1000,"LinkIDs":["missing"],"More":false}""",
+            """{"Code":1000,"More":false}"""])
+        {
+            _drive.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal)
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(reply) } : null;
+            var target = Directory.CreateDirectory(Path.Combine(Downloads, Guid.NewGuid().ToString("N"))).FullName;
+            var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, target, Ct);
+            await WaitDoneAsync(service, transfer, "the incomplete listing refused");
+            Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
+            Assert.False(Directory.Exists(Path.Combine(target, "Shared")));
+        }
+    }
+
+    [Fact]
     public async Task A_link_with_its_owners_password_asks_for_it_and_opens_only_with_the_right_one()
     {
         await using var service = await _drive.StartServiceAsync();

@@ -285,6 +285,19 @@ public sealed class PhotosTests : IDisposable
     }
 
     [Fact]
+    public async Task An_album_listing_that_promises_another_page_but_cannot_continue_is_incomplete()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var album = await service.CreateAlbumAsync("Trip", Ct);
+        _drive.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"Code":1000,"Photos":[],"More":true}""") } : null;
+        var transfer = service.StartDownloadFolder(album, "Trip", Folder("downloads"));
+        await _drive.WaitUntilAsync(() => Line(service, transfer).Status is ActivityStatus.Done or ActivityStatus.Failed, "the incomplete album");
+        Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
+        Assert.False(Directory.Exists(Path.Combine(Folder("downloads"), "Trip")));
+    }
+
+    [Fact]
     public async Task The_timeline_is_read_to_its_end_whatever_its_pages_hold()
     {
         await using var service = await _drive.StartServiceAsync();

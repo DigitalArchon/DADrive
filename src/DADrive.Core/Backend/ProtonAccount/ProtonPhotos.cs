@@ -236,7 +236,7 @@ internal sealed class ProtonPhotos(ProtonApi api)
         }
     }
 
-    /// <summary>A list paged by anchor (<c>More</c>, <c>AnchorID</c>): to its end, or a page that brings nothing new.</summary>
+    /// <summary>A list paged by anchor. A stalled listing must not finish an album download as if it were complete.</summary>
     private async IAsyncEnumerable<(string LinkId, DateTime? Captured)> AnchoredAsync(string path, string field, string what, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -247,25 +247,35 @@ internal sealed class ProtonPhotos(ProtonApi api)
             using var page = await SendAsync(HttpMethod.Get, anchor is null ? path : $"{path}{separator}AnchorID={Escape(anchor)}", what, cancellationToken).ConfigureAwait(false);
             var root = page!.RootElement;
             var fresh = 0;
-            if (root.TryGetProperty(field, out var entries) && entries.ValueKind == JsonValueKind.Array)
+            if (!root.TryGetProperty(field, out var entries) || entries.ValueKind != JsonValueKind.Array)
             {
-                foreach (var entry in entries.EnumerateArray())
+                throw new ServiceException($"Proton did not give the list for {what}.");
+            }
+
+            foreach (var entry in entries.EnumerateArray())
+            {
+                var linkId = Id(Text(entry, "LinkID"));
+                if (seen.Add(linkId))
                 {
-                    if (Text(entry, "LinkID") is { Length: > 0 and <= LongestId } linkId && seen.Add(linkId))
-                    {
-                        fresh++;
-                        yield return (linkId, Time(entry, "CaptureTime"));
-                    }
+                    fresh++;
+                    yield return (linkId, Time(entry, "CaptureTime"));
                 }
             }
 
-            if (fresh == 0 || !(root.TryGetProperty("More", out var more) && more.ValueKind == JsonValueKind.True) || Text(root, "AnchorID") is not { Length: > 0 and <= LongestId } next)
+            if (!root.TryGetProperty("More", out var more) || !more.GetBoolean())
             {
                 yield break;
             }
 
+            if (fresh == 0 || Text(root, "AnchorID") is not { Length: > 0 and <= LongestId } next || next == anchor)
+            {
+                throw new ServiceException($"Proton said there was more in {what} but did not give the rest of the list.");
+            }
+
             anchor = next;
         }
+
+        throw new ServiceException($"There are more items in {what} than DA Drive can list.");
     }
 
     /// <summary>
@@ -296,7 +306,7 @@ internal sealed class ProtonPhotos(ProtonApi api)
                 }
             }
 
-            read.AddRange(batch.Where(entry => found.ContainsKey(entry.LinkId)).Select(entry => found[entry.LinkId]));
+            read.AddRange(batch.Select(entry => found.GetValueOrDefault(entry.LinkId) ?? Unreadable(entry)));
 
             return read;
         }
@@ -309,19 +319,22 @@ internal sealed class ProtonPhotos(ProtonApi api)
         {
             try
             {
-                if (await client.GetNodeAsync(Uid(volume, entry.LinkId), cancellationToken).ConfigureAwait(false) is { } node && Item(node, listId, entry) is { } item)
-                {
-                    read.Add(item);
-                }
+                var node = await client.GetNodeAsync(Uid(volume, entry.LinkId), cancellationToken).ConfigureAwait(false);
+                read.Add(node is null ? Unreadable(entry) : Item(node, listId, entry) ?? Unreadable(entry));
             }
             catch (Exception ex) when (IsOfOneItem(ex))
             {
-                var album = listId == AlbumsId;
-                read.Add(new DriveItem((album ? AlbumPrefix : PhotoPrefix) + entry.LinkId, listId, "Unreadable item", album, null, entry.Captured, Held: true));
+                read.Add(Unreadable(entry));
             }
         }
 
         return read;
+
+        DriveItem Unreadable((string LinkId, DateTime? Captured, bool Favourite) entry)
+        {
+            var album = listId == AlbumsId;
+            return new DriveItem((album ? AlbumPrefix : PhotoPrefix) + entry.LinkId, listId, "Unreadable item", album, null, entry.Captured, Held: true);
+        }
     }
 
     private static DriveItem? Item(Node node, string listId, (string LinkId, DateTime? Captured, bool Favourite) entry)

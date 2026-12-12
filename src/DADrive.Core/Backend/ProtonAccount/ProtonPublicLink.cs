@@ -350,18 +350,21 @@ internal sealed class ProtonPublicLink : IPublicLink
             var path = $"v2/volumes/{Escape(VolumeId)}/folders/{Escape(folderId)}/children" + (anchor is null ? "" : $"?AnchorID={Escape(anchor)}");
             using (var page = await GetAsync(path, "the folder's content", cancellationToken).ConfigureAwait(false))
             {
-                if (page.RootElement.TryGetProperty("LinkIDs", out var linkIds) && linkIds.ValueKind == JsonValueKind.Array)
+                if (!page.RootElement.TryGetProperty("LinkIDs", out var linkIds) || linkIds.ValueKind != JsonValueKind.Array)
                 {
-                    foreach (var linkId in linkIds.EnumerateArray())
+                    throw Unreadable();
+                }
+
+                foreach (var linkId in linkIds.EnumerateArray())
+                {
+                    var id = Id(linkId.GetString());
+                    if (seen.Add(id))
                     {
-                        if (linkId.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
-                        {
-                            fresh.Add(id);
-                        }
+                        fresh.Add(id);
                     }
                 }
 
-                more = page.RootElement.TryGetProperty("More", out var said) && said.ValueKind == JsonValueKind.True;
+                more = page.RootElement.TryGetProperty("More", out var said) && said.GetBoolean();
                 next = Text(page.RootElement, "AnchorID");
             }
 
@@ -372,20 +375,29 @@ internal sealed class ProtonPublicLink : IPublicLink
 
             foreach (var chunk in fresh.Chunk(DetailsAtOnce))
             {
-                foreach (var item in await ReadAsync(chunk, folderKey, folderId, cancellationToken).ConfigureAwait(false))
+                var items = await ReadAsync(chunk, folderKey, folderId, cancellationToken).ConfigureAwait(false);
+                if (items.Count != chunk.Length)
+                {
+                    throw new ServiceException("Proton did not give every item listed in the shared folder. Try downloading it again.");
+                }
+
+                foreach (var item in items)
                 {
                     yield return item.Info;
                 }
             }
 
-            // An end that does not rest on the server: a page that brings nothing new ends it too.
-            if (more && next is { Length: > 0 and <= LongestId } && fresh.Count > 0)
+            if (!more)
             {
-                anchor = next;
-                continue;
+                yield break;
             }
 
-            break;
+            if (next is not { Length: > 0 and <= LongestId } || next == anchor || fresh.Count == 0)
+            {
+                throw new ServiceException("Proton said there was more in the shared folder but did not give the rest of the list.");
+            }
+
+            anchor = next;
         }
     }
 
