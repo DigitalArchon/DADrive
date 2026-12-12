@@ -132,7 +132,14 @@ internal sealed class EngineHarness : IAsyncDisposable
         try
         {
             prepare?.Invoke(harness);
+
+            // A folder with files on demand starts with its store empty: DA Drive makes it so, and a store that holds
+            // anything at the first start is refused. What the test put there is put in once the engine runs, as a program
+            // writing through the mount puts it.
+            var aside = harness._folder.Combine("staged");
+            var staged = onDemand ? MoveTop(harness.LocalRoot, aside) : [];
             await harness.StartAgentAsync();
+            MoveTop(aside, harness.LocalRoot, staged);
 
             return harness;
         }
@@ -144,6 +151,39 @@ internal sealed class EngineHarness : IAsyncDisposable
     }
 
     public string Local(params string[] parts) => Path.Combine([LocalRoot, .. parts]);
+
+    /// <summary>
+    /// Moves what is at the top of one folder into another (made if need be), as it is: each item keeps its inode, times
+    /// and mode (a folder that may not be written is let be written for its move). Only the names given, if any. The
+    /// names moved.
+    /// </summary>
+    private static string[] MoveTop(string from, string to, string[]? names = null)
+    {
+        names ??= Directory.Exists(from) ? [.. Directory.EnumerateFileSystemEntries(from).Select(Path.GetFileName).OfType<string>()] : [];
+        Directory.CreateDirectory(to);
+        foreach (var name in names)
+        {
+            var (source, target) = (Path.Combine(from, name), Path.Combine(to, name));
+            var item = new DirectoryInfo(source);
+            var locked = item.LinkTarget is null && item.Exists && !item.UnixFileMode.HasFlag(UnixFileMode.UserWrite);
+            if (locked)
+            {
+                File.SetUnixFileMode(source, item.UnixFileMode | UnixFileMode.UserWrite);
+            }
+
+            if (Linux.Interop.Libc.RenameAt2(Linux.Interop.Libc.AT_FDCWD, source, Linux.Interop.Libc.AT_FDCWD, target, 0) != 0)
+            {
+                throw new IOException($"{name} could not be moved ({System.Runtime.InteropServices.Marshal.GetLastPInvokeError()})");
+            }
+
+            if (locked)
+            {
+                File.SetUnixFileMode(target, item.UnixFileMode);
+            }
+        }
+
+        return names;
+    }
 
     /// <summary>As the service does when the user asks for it, or has answered what something was held for.</summary>
     public void SyncNow() => _sync?.SyncNow();
@@ -266,13 +306,65 @@ internal sealed class EngineHarness : IAsyncDisposable
         }
     }
 
-    /// <summary>What is in the local sync folder: relative path to file content, or null for a folder. The engine's own working files are left out.</summary>
+    /// <summary>
+    /// What is in the local sync folder: relative path to file content, or null for a folder. The engine's own working
+    /// files are left out. In a folder with files on demand, a file whose content is on the Drive only is shown by the
+    /// size its state gives (<see cref="OnTheDriveOnly"/>): a placeholder is an empty file.
+    /// </summary>
     public SortedDictionary<string, string?> LocalSnapshot()
     {
         var result = new SortedDictionary<string, string?>(StringComparer.Ordinal);
-        Collect(LocalRoot, string.Empty, result);
+        Collect(LocalRoot, string.Empty, result, IsOnDemand);
 
         return result;
+    }
+
+    /// <summary>Whether the folder is one with files on demand: the engine syncs its store, in its on-demand mode.</summary>
+    public bool IsOnDemand => OnDemand is not null;
+
+    /// <summary>How <see cref="LocalSnapshot"/> shows a file whose content is on the Drive only, by the Drive's size its state gives.</summary>
+    public static string OnTheDriveOnly(long size) => $"(on the Drive only, {size} bytes)";
+
+    /// <summary>Whether a file of a folder with files on demand is a placeholder: its content on the Drive only.</summary>
+    public bool IsOnTheDriveOnly(string relativePath) => DriveSizeOf(Local(relativePath)) is not null;
+
+    /// <summary>
+    /// The content of a file here as a program opening it is given it: in a folder with files on demand, a file whose
+    /// content is on the Drive only is fetched first, as the mount has it fetched (it is here from then on).
+    /// </summary>
+    public async Task<string> ReadLocalAsync(string relativePath)
+    {
+        if (OnDemand is { } store && IsOnTheDriveOnly(relativePath))
+        {
+            await store.FetchAsync(relativePath, InodeOf(relativePath), null, TestContext.Current.CancellationToken);
+        }
+
+        return File.ReadAllText(Local(relativePath));
+    }
+
+    /// <summary>
+    /// <see cref="LocalSnapshot"/> with every file's content, as programs opening them are given it: in a folder with
+    /// files on demand, every file whose content is on the Drive only is fetched first.
+    /// </summary>
+    public async Task<SortedDictionary<string, string?>> LocalContentAsync()
+    {
+        foreach (var (path, content) in LocalSnapshot())
+        {
+            if (content is not null && IsOnDemand && IsOnTheDriveOnly(path))
+            {
+                await ReadLocalAsync(path);
+            }
+        }
+
+        return LocalSnapshot();
+    }
+
+    /// <summary>The Drive's size a placeholder's state gives; null for any other file (or one whose state cannot be read).</summary>
+    private static long? DriveSizeOf(string path)
+    {
+        using var fd = LinuxFs.Open(Linux.Interop.Libc.AT_FDCWD, path, Linux.Interop.Libc.O_RDONLY | Linux.Interop.Libc.O_NOFOLLOW | Linux.Interop.Libc.O_NONBLOCK, "open");
+
+        return OnDemandState.TryRead(fd.Value, out var state) ? state.DriveSize : null;
     }
 
     /// <summary>
@@ -297,7 +389,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(timeoutSeconds))
         {
-            if (SnapshotsEqual(LocalSnapshot(), DriveSnapshot()))
+            if (SnapshotsAgree(LocalSnapshot(), DriveSnapshot()))
             {
                 equalSince ??= Stopwatch.GetTimestamp();
                 if (Stopwatch.GetElapsedTime(equalSince.Value) >= AgreementTime && Status == SyncStatus.Idle)
@@ -422,12 +514,19 @@ internal sealed class EngineHarness : IAsyncDisposable
         static string Shorten(string text) => text.Length <= 40 ? text : text[..40] + "…";
     }
 
-    private static bool SnapshotsEqual(SortedDictionary<string, string?> a, SortedDictionary<string, string?> b)
+    /// <summary>
+    /// Whether the local folder holds what the Drive does: the same items, each file with the same content; or, for a file
+    /// whose content is on the Drive only, with the Drive's size.
+    /// </summary>
+    private static bool SnapshotsAgree(SortedDictionary<string, string?> local, SortedDictionary<string, string?> drive)
     {
-        return a.Count == b.Count && a.Zip(b).All(pair => pair.First.Key == pair.Second.Key && pair.First.Value == pair.Second.Value);
+        return local.Count == drive.Count && local.Zip(drive).All(pair => pair.First.Key == pair.Second.Key && Agree(pair.First.Value, pair.Second.Value));
+
+        static bool Agree(string? here, string? there) =>
+            here == there || (here is not null && there is not null && here == OnTheDriveOnly(Encoding.UTF8.GetByteCount(there)));
     }
 
-    private static void Collect(string directory, string prefix, SortedDictionary<string, string?> result)
+    private static void Collect(string directory, string prefix, SortedDictionary<string, string?> result, bool onDemand)
     {
         foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
         {
@@ -447,13 +546,13 @@ internal sealed class EngineHarness : IAsyncDisposable
             if (entry is DirectoryInfo)
             {
                 result[path] = null;
-                Collect(entry.FullName, path + "/", result);
+                Collect(entry.FullName, path + "/", result, onDemand);
             }
             else
             {
                 try
                 {
-                    result[path] = File.ReadAllText(entry.FullName);
+                    result[path] = onDemand && DriveSizeOf(entry.FullName) is { } size ? OnTheDriveOnly(size) : File.ReadAllText(entry.FullName);
                 }
                 catch (IOException)
                 {

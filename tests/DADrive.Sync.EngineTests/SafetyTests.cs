@@ -9,12 +9,12 @@ namespace DADrive.Sync.EngineTests;
 /// changed, the local folder vanished, the remote side is failing. The assertion is always the same
 /// in spirit: nothing that anyone wrote is gone for good.
 /// </summary>
-public sealed class ConflictTests
+public class ConflictTests : EngineScenario
 {
     [Fact]
     public async Task When_both_sides_edit_a_file_both_versions_are_kept()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("report.txt", "original"));
+        await using var h = await StartAsync(x => x.WriteLocal("report.txt", "original"));
         await h.ConvergeAsync();
         await h.StopAgentAsync();
 
@@ -24,7 +24,7 @@ public sealed class ConflictTests
         await h.StartAgentAsync();
         await h.ConvergeAsync();
 
-        var local = h.LocalSnapshot();
+        var local = await h.LocalContentAsync();
         Assert.Equal(2, local.Count);
         Assert.Contains("edited on this computer", local.Values);
         Assert.Contains("edited on another device", local.Values);
@@ -42,7 +42,7 @@ public sealed class ConflictTests
     {
         var name = string.Concat(Enumerable.Repeat("報告書", 24)) + ".txt";
         Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 212, 230);
-        await using var h = await EngineHarness.StartAsync();
+        await using var h = await StartAsync();
         await h.ConvergeAsync();
         await h.StopAgentAsync();
 
@@ -53,7 +53,7 @@ public sealed class ConflictTests
         await h.StartAgentAsync();
         await h.ConvergeAsync();
 
-        var local = h.LocalSnapshot();
+        var local = await h.LocalContentAsync();
         Assert.Equal(2, local.Count);
         Assert.Contains("made on this computer", local.Values);
         Assert.Contains("made on another device", local.Values);
@@ -63,7 +63,7 @@ public sealed class ConflictTests
     [Fact]
     public async Task A_file_edited_locally_survives_being_removed_on_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("draft.txt", "original"));
+        await using var h = await StartAsync(x => x.WriteLocal("draft.txt", "original"));
         await h.ConvergeAsync();
         await h.StopAgentAsync();
 
@@ -80,7 +80,7 @@ public sealed class ConflictTests
     [Fact]
     public async Task A_file_edited_on_the_drive_survives_being_removed_locally()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("draft.txt", "original"));
+        await using var h = await StartAsync(x => x.WriteLocal("draft.txt", "original"));
         await h.ConvergeAsync();
         await h.StopAgentAsync();
 
@@ -90,14 +90,14 @@ public sealed class ConflictTests
         await h.StartAgentAsync();
         await h.ConvergeAsync();
 
-        Assert.Contains("work from another device", h.LocalSnapshot().Values);
+        Assert.Contains("work from another device", (await h.LocalContentAsync()).Values);
         Assert.Contains("work from another device", h.Drive.Snapshot().Values);
     }
 
     [Fact]
     public async Task While_the_drive_refuses_changes_nothing_is_lost_and_sync_catches_up_afterwards()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("a.txt", "a"));
+        await using var h = await StartAsync(x => x.WriteLocal("a.txt", "a"));
         await h.ConvergeAsync();
 
         h.Drive.FailWritesWith = FileSystemErrorCode.ServerError;
@@ -115,16 +115,22 @@ public sealed class ConflictTests
     }
 }
 
+/// <summary><see cref="ConflictTests"/> in a folder with files on demand.</summary>
+public sealed class ConflictOnDemandTests : ConflictTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>
 /// What happens when the local sync folder itself is not what it was. A vanished folder must never be
 /// read as "the user deleted everything".
 /// </summary>
-public sealed class MissingFolderTests
+public class MissingFolderTests : EngineScenario
 {
     [Fact]
     public async Task Deleting_the_whole_sync_folder_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
@@ -139,7 +145,7 @@ public sealed class MissingFolderTests
     [Fact]
     public async Task Renaming_the_sync_folder_away_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
@@ -155,7 +161,7 @@ public sealed class MissingFolderTests
     [Fact]
     public async Task Starting_with_the_sync_folder_gone_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -181,7 +187,7 @@ public sealed class MissingFolderTests
     public async Task Starting_with_an_empty_folder_in_place_of_the_sync_folder_does_not_empty_the_drive()
     {
         // What an unmounted disk looks like: the path is there, but it is another, empty folder.
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -205,13 +211,19 @@ public sealed class MissingFolderTests
     }
 }
 
+/// <summary><see cref="MissingFolderTests"/> in a folder with files on demand.</summary>
+public sealed class MissingFolderOnDemandTests : MissingFolderTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>A folder, or files, found missing when DA Drive starts, rather than seen being removed.</summary>
-public sealed class FolderMissingAtStartupTests
+public class FolderMissingAtStartupTests : EngineScenario
 {
     [Fact]
     public async Task A_folder_found_missing_at_startup_stays_on_the_drive_until_the_user_confirms()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -245,7 +257,7 @@ public sealed class FolderMissingAtStartupTests
     [Fact]
     public async Task An_answer_to_a_held_removal_takes_effect_at_once_however_long_the_question_stood()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         Directory.Delete(h.Local("docs"), recursive: true);
@@ -267,7 +279,7 @@ public sealed class FolderMissingAtStartupTests
     [Fact]
     public async Task Files_found_missing_at_startup_are_removed_from_the_drive_into_its_trash()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
 
@@ -282,13 +294,19 @@ public sealed class FolderMissingAtStartupTests
     }
 }
 
+/// <summary><see cref="FolderMissingAtStartupTests"/> in a folder with files on demand.</summary>
+public sealed class FolderMissingAtStartupOnDemandTests : FolderMissingAtStartupTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>A folder seen being removed while DA Drive runs.</summary>
-public sealed class FolderRemovalSeenTests
+public class FolderRemovalSeenTests : EngineScenario
 {
     [Fact]
     public async Task A_folder_removed_while_the_app_is_watching_is_removed_from_the_drive_without_asking()
     {
-        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await using var h = await StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
 
         Directory.Delete(h.Local("photos"), recursive: true);
@@ -304,6 +322,12 @@ public sealed class FolderRemovalSeenTests
         Assert.Equal(["top.txt"], h.Drive.Snapshot().Keys);
         Assert.Empty(h.Gate.HeldFolderRemovals);
     }
+}
+
+/// <summary><see cref="FolderRemovalSeenTests"/> in a folder with files on demand.</summary>
+public sealed class FolderRemovalSeenOnDemandTests : FolderRemovalSeenTests
+{
+    protected override bool OnDemand => true;
 }
 
 /// <summary>A sync folder with something in it to lose.</summary>

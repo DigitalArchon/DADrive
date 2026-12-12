@@ -7,12 +7,12 @@ namespace DADrive.Sync.EngineTests;
 /// ordinary changes from both sides, what the journal says the Drive held (every path, and which version of
 /// each file) is exactly what the Drive did hold.
 /// </summary>
-public sealed class ChangeJournalEngineTests
+public class ChangeJournalEngineTests : EngineScenario
 {
     [Fact]
     public async Task The_journal_knows_what_the_drive_held_at_each_moment()
     {
-        await using var h = await EngineHarness.StartAsync(
+        await using var h = await StartAsync(
             x =>
             {
                 Directory.CreateDirectory(x.Local("docs"));
@@ -69,7 +69,7 @@ public sealed class ChangeJournalEngineTests
     [Fact]
     public async Task Turning_the_journal_off_stops_recording_at_once()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("a.txt", "a"), journal: true);
+        await using var h = await StartAsync(x => x.WriteLocal("a.txt", "a"), journal: true);
         await h.ConvergeAsync();
         Assert.True(await h.Journal!.FlushAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         var recorded = h.Journal.ReadAll(TestContext.Current.CancellationToken).Count;
@@ -88,4 +88,10 @@ public sealed class ChangeJournalEngineTests
     {
         return string.Concat(tree.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"  {p.Key}{(p.Value.IsFolder ? "/" : $"  {p.Value.RevisionId}")}\n"));
     }
+}
+
+/// <summary><see cref="ChangeJournalEngineTests"/> in a folder with files on demand.</summary>
+public sealed class ChangeJournalEngineOnDemandTests : ChangeJournalEngineTests
+{
+    protected override bool OnDemand => true;
 }

@@ -7,17 +7,24 @@ namespace DADrive.Sync.EngineTests;
 /// 6 December, items 58 and 46). The engine planned the folder's removal before it saw the save; the folder went to the
 /// Trash with the save in it, which never reached the Drive. Now the folder stays, and the save goes up.
 /// </summary>
-public sealed class SavedWhileRemovedTests
+public class SavedWhileRemovedTests : EngineScenario
 {
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_folder_removed_on_the_Drive_while_a_file_in_it_is_saved_here_stays_with_the_save(bool edit)
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("P", "sub"));
             x.WriteLocal("P/sub/old.txt", "old v1");
+
+            // With files on demand, a new file from the Drive is not downloaded, and a newer version of one whose content is
+            // here is: that is the download here.
+            if (OnDemand)
+            {
+                x.WriteLocal("big.bin", "made here");
+            }
         });
         await h.ConvergeAsync();
 
@@ -60,4 +67,10 @@ public sealed class SavedWhileRemovedTests
             Directory.Exists(trashed) ? Directory.EnumerateFiles(trashed, "*", SearchOption.AllDirectories) : [],
             f => File.ReadAllText(f) == "SAVED HERE DURING THE CYCLE" && !File.Exists(saved));
     }
+}
+
+/// <summary><see cref="SavedWhileRemovedTests"/> in a folder with files on demand.</summary>
+public sealed class SavedWhileRemovedOnDemandTests : SavedWhileRemovedTests
+{
+    protected override bool OnDemand => true;
 }

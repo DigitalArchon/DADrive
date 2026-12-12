@@ -3,12 +3,12 @@
 namespace DADrive.Sync.EngineTests;
 
 /// <summary>Changes made in the local folder while syncing must arrive on the Drive, unchanged and without side effects.</summary>
-public sealed class LocalChangeTests
+public class LocalChangeTests : EngineScenario
 {
     [Fact]
     public async Task Local_changes_reach_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync();
+        await using var h = await StartAsync();
         await h.ConvergeAsync();
 
         Directory.CreateDirectory(h.Local("docs"));
@@ -36,7 +36,7 @@ public sealed class LocalChangeTests
     [Fact]
     public async Task A_file_saved_the_way_git_saves_its_objects_reaches_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(x => Directory.CreateDirectory(x.Local("objects", "ab")));
+        await using var h = await StartAsync(x => Directory.CreateDirectory(x.Local("objects", "ab")));
         await h.ConvergeAsync();
 
         h.WriteLocal("objects/tmp_obj_1", "object");
@@ -50,7 +50,7 @@ public sealed class LocalChangeTests
     [Fact]
     public async Task Saving_a_file_the_way_editors_do_becomes_a_new_version_of_the_same_remote_file()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("notes.md", "version 1"));
+        await using var h = await StartAsync(x => x.WriteLocal("notes.md", "version 1"));
         await h.ConvergeAsync();
         var remoteId = h.Drive.IdOf("notes.md");
 
@@ -68,7 +68,7 @@ public sealed class LocalChangeTests
     [Fact]
     public async Task Renaming_a_local_folder_moves_it_remotely_without_uploading_its_files_again()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("album", "2024"));
             x.WriteLocal("album/2024/1.jpg", "one");
@@ -87,7 +87,7 @@ public sealed class LocalChangeTests
     [Fact]
     public async Task A_folder_tree_dropped_into_the_sync_folder_is_uploaded_whole()
     {
-        await using var h = await EngineHarness.StartAsync();
+        await using var h = await StartAsync();
         await h.ConvergeAsync();
 
         var outside = Path.Combine(Path.GetDirectoryName(h.LocalRoot)!, "elsewhere");
@@ -102,13 +102,19 @@ public sealed class LocalChangeTests
     }
 }
 
+/// <summary><see cref="LocalChangeTests"/> in a folder with files on demand.</summary>
+public sealed class LocalChangeOnDemandTests : LocalChangeTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>Files with more than one name (hard links): synced under one of them, and never taken for a move.</summary>
-public sealed class SeveralNamesTests
+public class SeveralNamesTests : EngineScenario
 {
     [Fact]
     public async Task A_second_name_for_a_synced_file_does_not_move_it_on_the_drive_even_after_a_restart()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("docs"));
             x.WriteLocal("a.txt", "a");
@@ -134,7 +140,7 @@ public sealed class SeveralNamesTests
     [Fact]
     public async Task A_file_with_two_names_stays_under_the_name_it_was_synced_under_after_a_restart()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("docs"));
             x.WriteLocal("docs/a.txt", "a");
@@ -158,7 +164,7 @@ public sealed class SeveralNamesTests
     [Fact]
     public async Task A_name_given_while_a_new_file_is_held_back_keeps_the_file_on_the_drive_when_the_other_goes()
     {
-        await using var h = await EngineHarness.StartAsync();
+        await using var h = await StartAsync();
         await h.ConvergeAsync();
 
         // A second name at once, while the new file is still held back.
@@ -180,7 +186,7 @@ public sealed class SeveralNamesTests
     [Fact]
     public async Task A_file_saved_over_by_a_rename_lives_on_under_its_further_name()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("project"));
             x.WriteLocal("project/x.txt", "old");
@@ -207,7 +213,7 @@ public sealed class SeveralNamesTests
     [Fact]
     public async Task A_file_in_a_folder_moved_out_whole_lives_on_under_its_further_name_inside()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("project"));
             Directory.CreateDirectory(x.Local("keep"));
@@ -226,14 +232,20 @@ public sealed class SeveralNamesTests
     }
 }
 
+/// <summary><see cref="SeveralNamesTests"/> in a folder with files on demand.</summary>
+public sealed class SeveralNamesOnDemandTests : SeveralNamesTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>Names that differ only in case, and what is in a sync folder but never synced.</summary>
-public sealed class LocalNamesAndLeftOutTests
+public class LocalNamesAndLeftOutTests : EngineScenario
 {
     [Fact]
     public async Task Two_names_that_differ_only_in_case_are_two_files()
     {
         // Linux tells them apart, and so does the Drive; Proton's engine, made for Windows, did not.
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.WriteLocal("Makefile", "upper");
             x.WriteLocal("makefile", "lower");
@@ -248,7 +260,7 @@ public sealed class LocalNamesAndLeftOutTests
     [Fact]
     public async Task A_file_made_beside_a_synced_one_of_the_same_name_in_another_case_is_a_new_file()
     {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("Notes.txt", "the notes"));
+        await using var h = await StartAsync(x => x.WriteLocal("Notes.txt", "the notes"));
         await h.ConvergeAsync();
         var notesId = h.Drive.IdOf("Notes.txt");
 
@@ -270,7 +282,7 @@ public sealed class LocalNamesAndLeftOutTests
         Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");
 
         // As lost+found at the top of a disk is (root's, mode 700), or any folder of another user's.
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.WriteLocal("a.txt", "a");
             x.WriteLocal("b.txt", "b");
@@ -296,7 +308,7 @@ public sealed class LocalNamesAndLeftOutTests
     [Fact]
     public async Task Symbolic_links_stay_local_and_are_left_alone()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.WriteLocal("real.txt", "real");
             File.CreateSymbolicLink(x.Local("link.txt"), x.Local("real.txt"));
@@ -308,4 +320,10 @@ public sealed class LocalNamesAndLeftOutTests
         Assert.Equal("/etc", new FileInfo(h.Local("link-to-etc")).LinkTarget);
         Assert.Equal(h.Local("real.txt"), new FileInfo(h.Local("link.txt")).LinkTarget);
     }
+}
+
+/// <summary><see cref="LocalNamesAndLeftOutTests"/> in a folder with files on demand.</summary>
+public sealed class LocalNamesAndLeftOutOnDemandTests : LocalNamesAndLeftOutTests
+{
+    protected override bool OnDemand => true;
 }

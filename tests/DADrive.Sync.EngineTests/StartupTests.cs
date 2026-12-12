@@ -3,14 +3,14 @@
 namespace DADrive.Sync.EngineTests;
 
 /// <summary>What the engine does with the state it finds when it starts: first run, and after having been stopped.</summary>
-public sealed class StartupTests
+public class StartupTests : EngineScenario
 {
     private static readonly DateTime SomeTime = new(2025, 6, 1, 8, 15, 30, DateTimeKind.Utc);
 
     [Fact]
     public async Task What_is_already_on_each_side_at_the_start_ends_up_on_both()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("local-folder", "inner"));
             x.WriteLocal("local-only.txt", "from this computer");
@@ -29,7 +29,8 @@ public sealed class StartupTests
                 "remote-folder", "remote-folder/photo.jpg", "remote-only.txt",
             ],
             h.LocalSnapshot().Keys);
-        Assert.Equal("from the cloud", File.ReadAllText(h.Local("remote-only.txt")));
+        Assert.Equal(OnDemand, h.IsOnDemand && h.IsOnTheDriveOnly("remote-only.txt"));
+        Assert.Equal("from the cloud", await h.ReadLocalAsync("remote-only.txt"));
         Assert.Equal(SomeTime, File.GetLastWriteTimeUtc(h.Local("remote-only.txt")));
         Assert.Equal("from this computer", h.Drive.Snapshot()["local-only.txt"]);
         Assert.Empty(h.Drive.TrashSnapshot());
@@ -39,7 +40,7 @@ public sealed class StartupTests
     [Fact]
     public async Task Changes_made_on_both_sides_while_the_app_was_not_running_are_synced_when_it_starts()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.WriteLocal("keep.txt", "keep");
             x.WriteLocal("edit-locally.txt", "old");
@@ -69,7 +70,7 @@ public sealed class StartupTests
                 ["edit-remotely.txt"] = "new remote content",
                 ["keep.txt"] = "keep",
             },
-            h.LocalSnapshot());
+            await h.LocalContentAsync());
         Assert.Equal(["delete-locally.txt", "delete-remotely.txt"], h.Drive.TrashSnapshot().Keys);
         Assert.True(File.Exists(Path.Combine(h.TrashPath, "files", "delete-remotely.txt")));
     }
@@ -82,7 +83,7 @@ public sealed class StartupTests
     [Fact]
     public async Task What_is_put_into_a_folder_the_engine_had_just_made_when_it_was_paused_is_synced_when_it_goes_on()
     {
-        await using var h = await EngineHarness.StartAsync();
+        await using var h = await StartAsync();
         await h.ConvergeAsync();
 
         h.PauseWhenLogged("Executed Create Directory");
@@ -104,7 +105,7 @@ public sealed class StartupTests
                 ["sub/mine.txt"] = "from this computer",
                 ["sub/scan.bin"] = "from the cloud",
             },
-            h.LocalSnapshot());
+            await h.LocalContentAsync());
         Assert.Empty(h.Drive.TrashSnapshot());
         Assert.Equal(0, h.LogLines("Inconsistent detected update"));
     }
@@ -112,7 +113,7 @@ public sealed class StartupTests
     [Fact]
     public async Task What_was_moved_or_renamed_here_while_the_app_was_not_running_is_moved_on_the_drive_not_sent_again()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             Directory.CreateDirectory(x.Local("a"));
             Directory.CreateDirectory(x.Local("b"));
@@ -162,7 +163,7 @@ public sealed class StartupTests
     [Fact]
     public async Task What_was_moved_or_renamed_on_the_drive_while_the_app_was_not_running_is_moved_here_not_fetched_again()
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.Drive.CreateFolder("r");
             x.Drive.CreateFolder("s");
@@ -190,7 +191,7 @@ public sealed class StartupTests
                 ["s/r"] = null,
                 ["s/r/five.txt"] = "five",
             },
-            h.LocalSnapshot());
+            await h.LocalContentAsync());
 
         // The same files here, moved: none fetched again, none put in the computer's trash.
         Assert.Equal(inodes["r"], h.InodeOf("s/r"));
@@ -200,4 +201,10 @@ public sealed class StartupTests
         Assert.False(Directory.Exists(Path.Combine(h.TrashPath, "files")));
         Assert.Empty(h.Drive.TrashSnapshot());
     }
+}
+
+/// <summary><see cref="StartupTests"/> in a folder with files on demand.</summary>
+public sealed class StartupOnDemandTests : StartupTests
+{
+    protected override bool OnDemand => true;
 }

@@ -7,7 +7,7 @@ namespace DADrive.Sync.EngineTests;
 /// 25): moved over it, or written anew in its place, as rsync -a, tar and VeraCrypt (which keeps a container's time)
 /// do. The engine took it for the old file, unchanged, and never uploaded it.
 /// </summary>
-public sealed class ReplacedInPlaceTests
+public class ReplacedInPlaceTests : EngineScenario
 {
     private static readonly DateTime Earlier = new(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
 
@@ -16,7 +16,7 @@ public sealed class ReplacedInPlaceTests
     [InlineData(false)]
     public async Task A_file_replaced_by_other_content_of_the_same_size_and_time_goes_up(bool movedOver)
     {
-        await using var h = await EngineHarness.StartAsync(x =>
+        await using var h = await StartAsync(x =>
         {
             x.WriteLocal("vault.hc", "AAAAAAAAAAAAAAAA");
             File.SetLastWriteTimeUtc(x.Local("vault.hc"), Earlier);
@@ -41,4 +41,10 @@ public sealed class ReplacedInPlaceTests
         await h.WaitUntilAsync(() => h.DriveSnapshot().GetValueOrDefault("vault.hc") == "BBBBBBBBBBBBBBBB", "the new content on the Drive");
         await h.ConvergeAsync();
     }
+}
+
+/// <summary><see cref="ReplacedInPlaceTests"/> in a folder with files on demand.</summary>
+public sealed class ReplacedInPlaceOnDemandTests : ReplacedInPlaceTests
+{
+    protected override bool OnDemand => true;
 }

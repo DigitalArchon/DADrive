@@ -31,12 +31,12 @@ internal static class MassRemoval
 }
 
 /// <summary>Removals the engine makes on the Drive, because things were removed locally.</summary>
-public sealed class MassRemovalToDriveTests
+public class MassRemovalToDriveTests : EngineScenario
 {
     [Fact]
     public async Task Files_removed_locally_one_by_one_stop_at_the_threshold_until_the_user_says_go()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
 
         for (var i = 0; i < 25; i++)
@@ -62,7 +62,7 @@ public sealed class MassRemovalToDriveTests
     [Fact]
     public async Task A_few_removals_go_through_without_asking()
     {
-        await using var h = await EngineHarness.StartAsync(
+        await using var h = await StartAsync(
             x =>
             {
                 MassRemoval.Photos(x, 5);
@@ -83,13 +83,19 @@ public sealed class MassRemovalToDriveTests
     }
 }
 
+/// <summary><see cref="MassRemovalToDriveTests"/> in a folder with files on demand.</summary>
+public sealed class MassRemovalToDriveOnDemandTests : MassRemovalToDriveTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>A whole folder removed locally: counted by what is in it.</summary>
-public sealed class LargeFolderRemovalToDriveTests
+public class LargeFolderRemovalToDriveTests : EngineScenario
 {
     [Fact]
     public async Task A_large_folder_removed_locally_is_held_even_though_the_removal_was_seen()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
@@ -111,8 +117,14 @@ public sealed class LargeFolderRemovalToDriveTests
     }
 }
 
+/// <summary><see cref="LargeFolderRemovalToDriveTests"/> in a folder with files on demand.</summary>
+public sealed class LargeFolderRemovalToDriveOnDemandTests : LargeFolderRemovalToDriveTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>A whole folder deleted with rm -r: a class of its own, so that it runs beside the one above (each takes minutes).</summary>
-public sealed class RecursiveFolderRemovalToDriveTests
+public class RecursiveFolderRemovalToDriveTests : EngineScenario
 {
     [Fact]
     public async Task A_large_folder_deleted_with_rm_r_is_stopped_at_the_threshold_in_whatever_order_it_is_seen()
@@ -121,7 +133,7 @@ public sealed class RecursiveFolderRemovalToDriveTests
         // delete any more, though it is a common way to remove a folder. Its removals may be seen file by file or as
         // the folder: what must hold either way is that no more than the threshold reaches the Drive before the user
         // says so, and that all of it goes once they do.
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
 
         Directory.Delete(h.Local("photos"), recursive: true);
@@ -140,13 +152,19 @@ public sealed class RecursiveFolderRemovalToDriveTests
     }
 }
 
+/// <summary><see cref="RecursiveFolderRemovalToDriveTests"/> in a folder with files on demand.</summary>
+public sealed class RecursiveFolderRemovalToDriveOnDemandTests : RecursiveFolderRemovalToDriveTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>Files given new versions on the Drive, because they were changed locally.</summary>
-public sealed class MassReplacementToDriveTests
+public class MassReplacementToDriveTests : EngineScenario
 {
     [Fact]
     public async Task Files_changed_locally_all_at_once_stop_at_the_threshold_until_the_user_says_go()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
 
         // As a program scrambling files would: every file rewritten.
@@ -171,13 +189,19 @@ public sealed class MassReplacementToDriveTests
     }
 }
 
+/// <summary><see cref="MassReplacementToDriveTests"/> in a folder with files on demand.</summary>
+public sealed class MassReplacementToDriveOnDemandTests : MassReplacementToDriveTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>Removals the engine makes locally, because things were removed on the Drive.</summary>
-public sealed class MassRemovalToLocalTests
+public class MassRemovalToLocalTests : EngineScenario
 {
     [Fact]
     public async Task Files_removed_on_the_drive_stop_at_the_threshold_locally_until_the_user_says_go()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
         h.Drive.EngineActions.Clear();
 
@@ -203,13 +227,19 @@ public sealed class MassRemovalToLocalTests
     }
 }
 
+/// <summary><see cref="MassRemovalToLocalTests"/> in a folder with files on demand.</summary>
+public sealed class MassRemovalToLocalOnDemandTests : MassRemovalToLocalTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>Files replaced locally, because they were given new versions on the Drive.</summary>
-public sealed class MassReplacementToLocalTests
+public class MassReplacementToLocalTests : EngineScenario
 {
     [Fact]
     public async Task Files_replaced_on_the_drive_stop_at_the_threshold_locally_and_the_old_versions_go_to_the_Trash()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
 
         // As a server replaying other versions would, or another device scrambling files: every file given new content.
@@ -240,13 +270,19 @@ public sealed class MassReplacementToLocalTests
     }
 }
 
+/// <summary><see cref="MassReplacementToLocalTests"/> in a folder with files on demand.</summary>
+public sealed class MassReplacementToLocalOnDemandTests : MassReplacementToLocalTests
+{
+    protected override bool OnDemand => true;
+}
+
 /// <summary>A whole folder removed on the Drive: counted by what is in it.</summary>
-public sealed class LargeFolderRemovalToLocalTests
+public class LargeFolderRemovalToLocalTests : EngineScenario
 {
     [Fact]
     public async Task A_large_folder_removed_on_the_drive_is_held_locally()
     {
-        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await using var h = await StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
         await h.ConvergeAsync();
 
         h.Drive.Trash("photos");
@@ -261,4 +297,10 @@ public sealed class LargeFolderRemovalToLocalTests
 
         Assert.Equal(30, Directory.GetFiles(Path.Combine(h.TrashPath, "files", "photos")).Length);
     }
+}
+
+/// <summary><see cref="LargeFolderRemovalToLocalTests"/> in a folder with files on demand.</summary>
+public sealed class LargeFolderRemovalToLocalOnDemandTests : LargeFolderRemovalToLocalTests
+{
+    protected override bool OnDemand => true;
 }
