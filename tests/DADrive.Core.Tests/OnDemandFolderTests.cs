@@ -192,6 +192,12 @@ public sealed class OnDemandFolderTests : IDisposable
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
             id = (await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct)).Id;
             await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted, "mounted");
+
+            // A second click on Mount again must not detach a working mount.
+            var process = Assert.Single(service.MountsReport()).ProcessId;
+            Assert.NotNull(process);
+            await service.MountAgainAsync(id, Ct);
+            Assert.Equal(process, Assert.Single(service.MountsReport()).ProcessId);
         }
 
         // Unmounted when the service ended, and no earlier version would ever read it as an ordinary folder.

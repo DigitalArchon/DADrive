@@ -82,33 +82,25 @@ internal sealed class MountKeeper : IAsyncDisposable
         await MountAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The user's "Mount again": whatever happened before, it is tried afresh.</summary>
-    public async Task MountAgainAsync(CancellationToken cancellationToken)
-    {
-        if (Status == MountStatus.Stopped)
-        {
-            return;
-        }
+    /// <summary>The user's "Mount again" retries a failed or ejected mount and leaves a working one alone.</summary>
+    public Task MountAgainAsync(CancellationToken cancellationToken) => MountAsync(cancellationToken, requested: true);
 
-        lock (_endings)
-        {
-            _endings.Clear();
-        }
-
-        Status = MountStatus.Starting;
-        Problem = null;
-        _changed();
-        await MountAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task MountAsync(CancellationToken cancellationToken)
+    private async Task MountAsync(CancellationToken cancellationToken, bool requested = false)
     {
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (Status is MountStatus.Mounted or MountStatus.Stopped)
+            if (Status is MountStatus.Mounted or MountStatus.Stopped || (!requested && Status != MountStatus.Starting))
             {
                 return;
+            }
+
+            if (requested)
+            {
+                _endings.Clear();
+                Status = MountStatus.Starting;
+                Problem = null;
+                _changed();
             }
 
             var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse };
@@ -143,12 +135,14 @@ internal sealed class MountKeeper : IAsyncDisposable
 
     private async Task WatchAsync(OnDemandMount mount)
     {
+        var stopping = _stopping.Token;
         await mount.Ended.ConfigureAwait(false);
-        if (!mount.EndedByItself || _stopping.IsCancellationRequested)
+        if (!mount.EndedByItself || stopping.IsCancellationRequested)
         {
             return;
         }
 
+        TimeSpan delay;
         await _turn.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -168,16 +162,10 @@ internal sealed class MountKeeper : IAsyncDisposable
                 return;
             }
 
-            int count;
-            lock (_endings)
-            {
-                var now = DateTime.UtcNow;
-                _endings.RemoveAll(at => now - at > EndingsCounted);
-                _endings.Add(now);
-                count = _endings.Count;
-            }
-
-            if (count > AgainAfter.Length)
+            var now = DateTime.UtcNow;
+            _endings.RemoveAll(at => now - at > EndingsCounted);
+            _endings.Add(now);
+            if (_endings.Count > AgainAfter.Length)
             {
                 Status = MountStatus.Failed;
                 Problem = "Its mount kept ending, so it is not mounted again by itself.";
@@ -186,6 +174,7 @@ internal sealed class MountKeeper : IAsyncDisposable
                 return;
             }
 
+            delay = AgainAfter[_endings.Count - 1];
             Status = MountStatus.Starting;
             _changed();
         }
@@ -196,8 +185,8 @@ internal sealed class MountKeeper : IAsyncDisposable
 
         try
         {
-            await Task.Delay(AgainAfter[Math.Min(_endings.Count, AgainAfter.Length) - 1], _stopping.Token).ConfigureAwait(false);
-            await MountAsync(_stopping.Token).ConfigureAwait(false);
+            await Task.Delay(delay, stopping).ConfigureAwait(false);
+            await MountAsync(stopping).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
