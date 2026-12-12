@@ -53,12 +53,13 @@ public sealed class MountReportTests : IDisposable
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) ? held.Task : null;
         Task<string>? reading = null;
+        var waited = 0.0;
         try
         {
             reading = Task.Run(() => File.ReadAllTextAsync(Path.Combine(shown, "second.txt"), Ct), Ct);
             await _drive.WaitUntilAsync(() => service.MountsReport().Single() is { OpensWaiting: 1, OldestOpenSeconds: > 0 }, "the open reported waiting");
             var first = service.MountsReport().Single().OldestOpenSeconds!.Value;
-            await _drive.WaitUntilAsync(() => service.MountsReport().Single().OldestOpenSeconds > first, "the wait reported longer");
+            await _drive.WaitUntilAsync(() => (waited = service.MountsReport().Single().OldestOpenSeconds ?? 0) > first, "the wait reported longer");
         }
         finally
         {
@@ -69,7 +70,8 @@ public sealed class MountReportTests : IDisposable
         Assert.Equal("read while the Drive holds it back", await reading!.WaitAsync(TimeSpan.FromSeconds(60), Ct));
         var after = Assert.Single(service.MountsReport());
         Assert.Equal((0, null, 2L), (after.OpensWaiting, after.OldestOpenSeconds, after.OpensAnswered));
-        Assert.True(after.OpenLongestMs > once.OpenLongestMs, $"the held one the longest: {after}");
+        // The held one took at least as long as it was seen waiting (the first may have taken longer still, under load).
+        Assert.True(after.OpenLongestMs >= waited * 1000, $"the held one's wait counted: {after}, seen waiting {waited} s");
         await _drive.WaitUntilAsync(() => service.MountsReport().Single() is { LineQueued: 0, LineWritingSeconds: null }, "all said to the mount");
         Assert.Empty(_drive.Proton.Unexpected);
     }

@@ -468,7 +468,8 @@ public sealed class OnDemandMount : IAsyncDisposable
         {
             _fetches.TryRemove(id, out _);
             cancel.Dispose();
-            _line?.Answer(id, answer);
+
+            // Counted before it is answered: a program that has its file is in the report.
             if (_asked.TryRemove(id, out var asked))
             {
                 var took = Stopwatch.GetTimestamp() - asked;
@@ -478,6 +479,8 @@ public sealed class OnDemandMount : IAsyncDisposable
                     _answered++;
                 }
             }
+
+            _line?.Answer(id, answer);
         }
     }
 
