@@ -744,7 +744,7 @@ public sealed partial class DADriveService
     /// it is the only copy.
     /// </para>
     /// </remarks>
-    private async Task LetGoOfOnDemandAsync(SyncFolder folder, bool keepFetched)
+    private async Task LetGoOfOnDemandAsync(SyncFolder folder, bool keepFetched, bool detached = false)
     {
         lock (_lock)
         {
@@ -854,7 +854,9 @@ public sealed partial class DADriveService
         }
 
         var mode = keepFetched ? SyncFolder.RemovingKeeping : SyncFolder.RemovingDiscarding;
-        if (folder.Removing != mode)
+        // A forgotten folder whose engine outlasted sign-out is already off the list.
+        // Leave the new account's configuration and status entirely alone.
+        if (!detached && folder.Removing != mode)
         {
             // Written down before the first file is touched. A list that cannot be saved leaves everything as it was.
             if (_foldersUnreadable)
@@ -865,9 +867,12 @@ public sealed partial class DADriveService
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? f with { Removing = mode } : f)] });
         }
 
-        lock (_lock)
+        if (!detached)
         {
-            _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
+            lock (_lock)
+            {
+                _folderProblems[folder.Id] = (RemovalPendingText, Missing: false);
+            }
         }
 
         var kept = await TakeApartAsync(folder.Id, keepFetched, () =>
@@ -976,7 +981,10 @@ public sealed partial class DADriveService
 
         try
         {
-            await RemoveFolderHeldAsync(folderId, keepFetched).ConfigureAwait(false);
+            if (_folders.Folders.Any(f => f.Id == folderId && f.Removing is not null))
+            {
+                await RemoveFolderHeldAsync(folderId, keepFetched).ConfigureAwait(false);
+            }
         }
         catch (ServiceException ex)
         {

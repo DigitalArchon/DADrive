@@ -243,6 +243,52 @@ public sealed class OnDemandFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task Forgetting_an_on_demand_folder_waits_for_the_engine_without_holding_up_sign_out()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var shown = _drive.Folder.Combine("Drive");
+        var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted, "mounted");
+        var store = _drive.Paths.OnDemandStoreOf(added.Id);
+        var records = _drive.Paths.OnDemandEngineOf(added.Id);
+        await File.WriteAllTextAsync(Path.Combine(shown, "local.txt"), "keep this edit", Ct);
+        var engine = service.EngineOf(added.Id)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.DuringQuery = () =>
+        {
+            entered.TrySetResult();
+
+            return release.Task;
+        };
+        service.EngineStopLimit = TimeSpan.FromMilliseconds(100);
+        var query = engine.ItemStatesAsync(store, 10, Ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            await service.SignOutAsync(forgetSetUp: true, Ct).WaitAsync(TimeSpan.FromSeconds(15), Ct);
+            Assert.False(service.GetState().Account.SignedIn);
+            Assert.Empty(service.GetState().Folders);
+            Assert.Null(MountTable.TypeAt(shown));
+            Assert.False(engine.StillStopping.IsCompleted);
+            Assert.True(Directory.Exists(records));
+            Assert.Equal("keep this edit", await File.ReadAllTextAsync(Path.Combine(store, "local.txt"), Ct));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await query.WaitAsync(TimeSpan.FromSeconds(15), Ct);
+        await _drive.WaitUntilAsync(() => !Directory.Exists(store), "cleanup after the last query");
+        Assert.Equal("keep this edit", await File.ReadAllTextAsync(Path.Combine(shown, "local.txt"), Ct));
+        Assert.False(Directory.Exists(records));
+        Assert.Empty(service.GetState().Folders);
+    }
+
+    [Fact]
     public async Task Signing_out_and_forgetting_the_folders_unmounts_and_keeps_what_was_fetched()
     {
         Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");

@@ -1131,21 +1131,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 foreach (var folder in _folders.Folders)
                 {
-                    if (folder.OnDemand)
-                    {
-                        // Unmounted, and what was downloaded kept where it was shown, as when such a folder is removed.
-                        try
-                        {
-                            await LetGoOfOnDemandAsync(folder, keepFetched: true).ConfigureAwait(false);
-                        }
-                        catch (ServiceException ex)
-                        {
-                            storeKept = true;
-                            _logger.LogWarning("A folder with files on demand could not be let go of at sign-out: {Message}", ex.Message);
-                        }
-                    }
-
-                    DeleteEngineState(folder.Id);
+                    storeKept |= await ForgetFolderAsync(folder).ConfigureAwait(false);
                 }
             }
 
@@ -3386,29 +3372,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task ForgetAccountSetUpAsync()
     {
         await StopEnginesAsync().ConfigureAwait(false);
+        await UnmountAllAsync().ConfigureAwait(false);
         var storesKept = 0;
         foreach (var folder in _folders.Folders)
         {
-            if (folder.OnDemand)
+            if (await ForgetFolderAsync(folder).ConfigureAwait(false))
             {
-                // As at a sign-out that forgets the folders: unmounted, what was downloaded kept where it was shown
-                // as ordinary files, and the store deleted. (The folder was only taken off the list: it stayed
-                // mounted, showing the other account's files, and its store stayed in DA Drive's own folder.)
-                try
-                {
-                    await LetGoOfOnDemandAsync(folder, keepFetched: true).ConfigureAwait(false);
-                }
-                catch (ServiceException ex)
-                {
-                    storesKept++;
-                    _logger.LogWarning("A folder with files on demand could not be let go of when the account changed: {Message}", ex.Message);
-                }
+                storesKept++;
             }
-
-            DeleteEngineState(folder.Id);
         }
-
-        await UnmountAllAsync().ConfigureAwait(false);
 
         ForgetLeftovers();
         ForgetRecords();
@@ -6195,6 +6167,96 @@ public sealed partial class DADriveService : IAsyncDisposable
         await CloseContentRecordsAsync(folderIds).ConfigureAwait(false);
     }
 
+    // Held under _changes. Folder IDs are never reused, including across sign-outs. Keep
+    // both kinds of engine record out of the general sweep until the engine closes them.
+    private readonly HashSet<int> _forgettingAfterStop = [];
+
+    /// <returns>Whether a store has been left in DA Drive's own folder.</returns>
+    private async Task<bool> ForgetFolderAsync(SyncFolder folder)
+    {
+        lock (_lock)
+        {
+            if (IsStillStopping(folder.Id))
+            {
+                _forgettingAfterStop.Add(folder.Id);
+                _ = ForgetAfterStopAsync(folder, _folders.AccountId, _stillStopping[folder.Id].StillStopping);
+
+                return folder.OnDemand;
+            }
+        }
+
+        return await CleanUpForgottenFolderAsync(folder, detached: false).ConfigureAwait(false);
+    }
+
+    private async Task ForgetAfterStopAsync(SyncFolder folder, string? owner, Task stopped)
+    {
+        try
+        {
+            await stopped.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            try
+            {
+                // A failed save may have left the original folder on the list. Never remove
+                // a listed folder here, or publish old files into a newly chosen sync root.
+                if (_folders.Folders.Any(f => f.Id == folder.Id))
+                {
+                    return;
+                }
+
+                if (folder.MountPath is { } shown && ((_backend is not null && _backend.AccountId != owner)
+                    || _folders.Folders.Any(f => Overlaps(shown, f.ShownPath))))
+                {
+                    _foldersNotice = $"The earlier folder's downloaded files were kept in {_paths.OnDemandDirectory}.";
+                    DeleteEngineState(folder.Id, wasOnDemand: true);
+                }
+                else
+                {
+                    await CleanUpForgottenFolderAsync(folder, detached: true).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _forgettingAfterStop.Remove(folder.Id);
+                _changes.Release();
+            }
+
+            OnChanged();
+        }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+        {
+            // Quitting. Keep the store.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("A folder could not be forgotten after its engine stopped: {ExceptionType}", ex.GetType().Name);
+        }
+
+        static bool Overlaps(string one, string other) => one == other
+            || one.StartsWith(Path.TrimEndingDirectorySeparator(other) + "/", StringComparison.Ordinal)
+            || other.StartsWith(Path.TrimEndingDirectorySeparator(one) + "/", StringComparison.Ordinal);
+    }
+
+    private async Task<bool> CleanUpForgottenFolderAsync(SyncFolder folder, bool detached)
+    {
+        var kept = false;
+        if (folder.OnDemand)
+        {
+            try
+            {
+                await LetGoOfOnDemandAsync(folder, keepFetched: true, detached).ConfigureAwait(false);
+            }
+            catch (ServiceException ex)
+            {
+                kept = true;
+                _logger.LogWarning("A folder with files on demand could not be let go of when forgetting it: {Message}", ex.Message);
+            }
+        }
+
+        DeleteEngineState(folder.Id, wasOnDemand: folder.OnDemand);
+
+        return kept;
+    }
+
     /// <summary>
     /// What signing out must also take, besides the folders on the list: files set aside as damaged (they hold paths,
     /// Drive folder names and the account ID), and the records of sync folders no longer on the list (one set aside).
@@ -6209,11 +6271,17 @@ public sealed partial class DADriveService : IAsyncDisposable
                 File.Delete(aside);
             }
 
+            var retained = new HashSet<int>(_forgettingAfterStop);
+            if (!engineRecordsToo)
+            {
+                retained.UnionWith(_folders.Folders.Select(f => f.Id));
+            }
+
             if (Directory.Exists(_paths.EngineStateDirectory))
             {
                 foreach (var records in Directory.GetDirectories(_paths.EngineStateDirectory))
                 {
-                    if (!engineRecordsToo && _folders.Folders.Any(f => f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) == Path.GetFileName(records)))
+                    if (int.TryParse(Path.GetFileName(records), out var id) && retained.Contains(id))
                     {
                         continue;
                     }
@@ -6225,13 +6293,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             // What each file held when it was last synced goes with its folder, and stays with a folder that stays: a
             // damaged file found before signing out is restored against it, and without it whatever has rotted since
             // would be recorded afresh as good. (All of it was deleted here from when signing out forgot the folders.)
-            if (engineRecordsToo)
+            if (retained.Count == 0)
             {
                 _vault?.DeleteAll("content-");
             }
             else
             {
-                _vault?.DeleteAllBut("content-", [.. _folders.Folders.Select(f => ContentRecords.ItemName(f.Id))]);
+                _vault?.DeleteAllBut("content-", [.. retained.Select(ContentRecords.ItemName)]);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -6240,7 +6308,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
-    private void DeleteEngineState(int folderId)
+    private void DeleteEngineState(int folderId, bool wasOnDemand = false)
     {
         lock (_lock)
         {
@@ -6263,7 +6331,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _logger.LogWarning("Could not delete the content record of a removed sync folder: {ExceptionType}", ex.GetType().Name);
         }
 
-        var directory = EngineStateOf(folderId);
+        var directory = wasOnDemand ? _paths.OnDemandEngineOf(folderId) : EngineStateOf(folderId);
         try
         {
             if (Directory.Exists(directory))
