@@ -105,11 +105,11 @@ Every machine ran the same five suites, 1,658 tests, built once and copied to ea
 | Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,633 | 25 | 0 |
 | Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,633 | 25 | 0 |
 | Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,634 | 24 | 0 |
-| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,644 | 14 | 0 |
+| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,644 | 14 | 2 |
 | CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,640 | 18 | 0 |
 | Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,644 | 14 | 0 |
 
-No test failed in the run before this release, on any machine. In the run before it, two tests new in this release failed once each, both faults of the tests: on CachyOS, a test took a program to be waiting on the mount only if the kernel named the function it waited in as Fedora's does, which CachyOS's kernel, built with another compiler, does not; on Omarchy, under load, a burst of changes came down to one line before it was written, and a test waited for a pipe that never filled. Both now wait for what they need, and the next run, on all six, passed. The keyring and mount-namespace runs below were not repeated for this release: nothing since beta.1 changed the code they test.
+In the last run, with engine patch 36, two tests of change records failed once each on Fedora, under the run of all four machines at once: a go at passing accepted changes on had one second in those tests, and a file slowed past it by the load made a go with no answer, which is not followed by another at once. Forced (each file taking 1.1 seconds), the test stalled the same way. A go now has three seconds in those tests (it has two minutes in DA Drive itself), and the Core suite then passed on Fedora again. In the run before, two tests new in this release had failed once each, both faults of the tests: on CachyOS, a test took a program to be waiting on the mount only if the kernel named the function it waited in as Fedora's does, which CachyOS's kernel, built with another compiler, does not; on Omarchy, under load, a burst of changes came down to one line before it was written, and a test waited for a pipe that never filled. The keyring and mount-namespace runs below were not repeated for this release: nothing since beta.1 changed the code they test.
 
 | Suite | Tests | What it exercises |
 | --- | ---: | --- |
