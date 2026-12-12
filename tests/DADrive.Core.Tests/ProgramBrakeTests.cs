@@ -9,9 +9,69 @@ public sealed class ProgramBrakeTests
 {
     private sealed class Clock : TimeProvider
     {
+        private readonly List<Timer> _timers = [];
+
         public DateTimeOffset Now { get; set; } = new(2026, 12, 12, 10, 0, 0, TimeSpan.Zero);
 
         public override DateTimeOffset GetUtcNow() => Now;
+
+        /// <summary>How many waits have a limit running: a wait has begun once its timer is made.</summary>
+        public int Waiting
+        {
+            get
+            {
+                lock (_timers)
+                {
+                    return _timers.Count(t => !t.Ended);
+                }
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new Timer(callback, state);
+            lock (_timers)
+            {
+                _timers.Add(timer);
+            }
+
+            return timer;
+        }
+
+        /// <summary>Every limit that is running runs out, as after <see cref="ProgramBrake.AnswerLimit"/>.</summary>
+        public void RunOut()
+        {
+            Now += ProgramBrake.AnswerLimit + TimeSpan.FromSeconds(1);
+            Timer[] due;
+            lock (_timers)
+            {
+                due = [.. _timers.Where(t => !t.Ended)];
+                _timers.Clear();
+            }
+
+            foreach (var timer in due)
+            {
+                timer.Fire();
+            }
+        }
+
+        private sealed class Timer(TimerCallback callback, object? state) : ITimer
+        {
+            public bool Ended { get; private set; }
+
+            public void Fire() => callback(state);
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => !Ended;
+
+            public void Dispose() => Ended = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Ended = true;
+
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private static MountOpen Open(string program, int n = 0) => new($"file {n}", 1234, program);
@@ -55,6 +115,46 @@ public sealed class ProgramBrakeTests
         Assert.False(again.IsCompleted);
         Assert.True(brake.Answer("tool", false));
         Assert.Equal(ProgramBrake.BlockedText, await again);
+    }
+
+    /// <summary>
+    /// A program whose open went unanswered stays held, with its question: the user was away, and the program may come
+    /// again. (The question went with the open that waited for it: a program run each night could then never be
+    /// allowed or blocked, and was given twenty more files every time it came.)
+    /// </summary>
+    [Fact]
+    public async Task A_program_that_went_unanswered_stays_held_until_the_user_answers()
+    {
+        var clock = new Clock();
+        var allowed = new List<string>();
+        var brake = new ProgramBrake(() => allowed, () => [], () => { }, clock);
+        var ct = TestContext.Current.CancellationToken;
+        for (var i = 0; i < ProgramBrake.MostPerMinute; i++)
+        {
+            Assert.Null(await brake.RefuseAsync(Open("nightly", i), "/d", ct));
+        }
+
+        var first = brake.RefuseAsync(Open("nightly", 20), "/d", ct);
+        Assert.False(first.IsCompleted);
+        Assert.Equal(1, clock.Waiting);
+        clock.RunOut();
+        Assert.Equal(ProgramBrake.UnansweredText, await first.WaitAsync(TimeSpan.FromSeconds(5), ct));
+
+        // Ten minutes on, with its minute long past: still held, and still asked about.
+        Assert.Equal("nightly", Assert.Single(brake.Held).Program);
+        var next = brake.RefuseAsync(Open("nightly", 21), "/d", ct);
+        Assert.False(next.IsCompleted);
+        Assert.Equal(1, clock.Waiting);
+        clock.RunOut();
+        Assert.Equal(ProgramBrake.UnansweredText, await next.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        Assert.Single(brake.Held);
+
+        // The next day's sweep of old names leaves it, and the user's answer ends it.
+        clock.Now += TimeSpan.FromDays(1);
+        Assert.Null(await brake.RefuseAsync(Open("other"), "/d", ct));
+        Assert.Single(brake.Held);
+        Assert.True(brake.Answer("nightly", allow: true));
+        Assert.Empty(brake.Held);
     }
 
     [Fact]

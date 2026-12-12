@@ -14,6 +14,13 @@ public sealed record HeldProgram(string Program, string Folder, int Opened, Date
 /// says to allow it (it is then never held again) or to block it (its opens are refused from then on); unanswered,
 /// within <see cref="AnswerLimit"/>, they are refused. Known thumbnailers and indexers never get here: the mount refuses
 /// them by itself.
+/// <para>
+/// A program whose open went unanswered stays held, and its question stays, until the user answers (or the account
+/// is signed out): nobody was there to answer, and the program is as likely to come again (one run every night, say).
+/// Were the question to go with the open that waited for it, such a program could never be allowed or blocked, and
+/// would be given <see cref="MostPerMinute"/> more files each time it came. A question whose opens were all given up
+/// (the program ended, the folder was unmounted) before any of them went unanswered goes with them.
+/// </para>
 /// </summary>
 internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Func<IReadOnlyCollection<string>> blocked, Action changed, TimeProvider? time = null)
 {
@@ -36,7 +43,7 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Queue<DateTime>> _recent = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (HeldProgram Held, TaskCompletionSource<bool> Answer, int Waiting)> _held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (HeldProgram Held, TaskCompletionSource<bool> Answer, int Waiting, bool Unanswered)> _held = new(StringComparer.Ordinal);
 
     public IReadOnlyList<HeldProgram> Held => Snapshot(MostPrograms);
 
@@ -113,7 +120,7 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
                     return null;
                 }
 
-                held = (new HeldProgram(program, folder, times.Count, now), new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), 1);
+                held = (new HeldProgram(program, folder, times.Count, now), new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), 1, false);
                 _held[program] = held;
                 newlyHeld = true;
             }
@@ -130,30 +137,35 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
             changed();
         }
 
+        var unanswered = false;
         try
         {
             return await answer.WaitAsync(AnswerLimit, _time, cancellationToken).ConfigureAwait(false) ? null : BlockedText;
         }
         catch (TimeoutException)
         {
+            unanswered = true;
+
             return UnansweredText;
         }
         finally
         {
-            // A cancellation (including an unmount) or timeout can leave nobody to answer.
-            // Keep the rate history until it expires, and never touch a newer prompt.
+            // A cancellation (including an unmount) can leave nobody to answer: the question goes with its last open.
+            // One that went unanswered stays (see the class). Keep the rate history until it expires, and never touch
+            // a newer prompt.
             var removed = false;
             lock (_lock)
             {
                 if (_held.TryGetValue(program, out var pending) && pending.Answer.Task == answer)
                 {
-                    if (pending.Waiting == 1)
+                    pending = pending with { Waiting = pending.Waiting - 1, Unanswered = pending.Unanswered || unanswered };
+                    if (pending.Waiting == 0 && !pending.Unanswered)
                     {
                         removed = _held.Remove(program);
                     }
                     else
                     {
-                        _held[program] = pending with { Waiting = pending.Waiting - 1 };
+                        _held[program] = pending;
                     }
                 }
             }
