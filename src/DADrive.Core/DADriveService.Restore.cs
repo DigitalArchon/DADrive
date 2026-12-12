@@ -61,6 +61,12 @@ public sealed partial class DADriveService
         /// <summary>Once it has ended: every item it did not do as asked, or did otherwise, for the user to save whole (see <see cref="SaveRestoreReportAsync"/>).</summary>
         public IReadOnlyList<ReportEntry>? Report { get; set; }
 
+        /// <summary>
+        /// A name for <see cref="Report"/> as it is now, made anew each time the job ends: a save names the list it
+        /// means, and one asked for while another list was on show is refused (the place and name were chosen for that one).
+        /// </summary>
+        public string? ReportId { get; set; }
+
         /// <summary>A new one for each run: a copy that was stopped can be started again.</summary>
         public CancellationTokenSource Cancel { get; set; } = new();
 
@@ -296,7 +302,7 @@ public sealed partial class DADriveService
         ? (job.Stage == "ready"
             ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
             : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress))
-            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed", Reported = job.Stage is "done" or "stopped" or "failed" ? job.Report?.Count ?? 0 : 0 }
+            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed", Reported = job.Stage is "done" or "stopped" or "failed" ? job.Report?.Count ?? 0 : 0, ReportId = job.Stage is "done" or "stopped" or "failed" ? job.ReportId : null }
         : null;
 
     /// <summary>
@@ -324,6 +330,7 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             job.Report = report;
+            job.ReportId = Guid.NewGuid().ToString("N");
         }
 
         SetRestore(job, stage, text, lines, progress: null);

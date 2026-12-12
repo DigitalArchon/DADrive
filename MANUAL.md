@@ -1043,7 +1043,13 @@ not run it: a file's name is anyone's who can name a file in the folder.
   is started again.
 - It is written as a new file, never over one that is there, and only once whole. A place that
   does not take it within twenty seconds (a share that has gone) is given up, and nothing is
-  left under the name you chose.
+  left under the name you chose. One exception: if the list already had its name when the
+  place stopped answering, or the folder cannot be read to confirm it, the list is there, whole,
+  and DA Drive says that it was saved but that the disk did not say it was written through
+  (after a power cut it could be missing).
+- The list saved is the one on show when you pressed the button. If another put-back or copy
+  has ended by the time you have chosen a place (in a second window, or the same copy resumed),
+  nothing is saved and DA Drive says so: press the button again for the list shown now.
 - The list of an encrypted folder names its files in plain. It is not saved into a sync folder
   that is not encrypted, from where it would go up to the Drive as it is.
 
@@ -1102,6 +1108,11 @@ old state before deciding to put the folder itself back.
   renamed while the copy is being made, the rest still arrives in it, nothing is written into
   another folder put at its old place, and the copy stops and says that the folder has moved.
   Move it back, then press **Resume**.
+- **Made, but not confirmed by the disk.** Once the copy has its own name it is made, and
+  there is nothing left to resume. If the disk then fails to say that it was written through
+  (it does not answer in time, the folder cannot be read, or you press Stop just then), the
+  result still says where the copy is and adds that after a power cut some of it could be
+  missing.
 - **Open the copy** opens it in the file manager once it is made. **Save the full list…** saves
   every file the copy left out, gave another version or could not fetch (see
   [The full list](#the-full-list)).

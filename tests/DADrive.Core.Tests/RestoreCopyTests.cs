@@ -361,6 +361,62 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Equal(tree, RestoreCopySteps.Snapshot(moved));
     }
 
+    /// <summary>
+    /// The copy's folder has its own name, and the folder it is in cannot be opened to be written through (one that may
+    /// be written to and not read): the copy is made, and is said to be, with what is not known of it. It was said to
+    /// have failed and offered to be resumed, which failed on the name the copy had (review of the changes since
+    /// 1.0.0-beta.3, finding 3).
+    /// </summary>
+    [Fact]
+    public async Task A_copy_that_has_its_name_is_made_and_not_one_to_resume_when_the_disk_does_not_say_it_was_written_through()
+    {
+        var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        for (var i = 0; i < 4; i++)
+        {
+            tree[$"film {i}.mkv"] = $"film {i}";
+        }
+
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, tree);
+        await using var _ = service;
+        var films = await service.ListDriveAsync(remote, Ct);
+        var filmBlobs = films.SelectMany(item => _drive.Proton.Drive.Find(item.Id)!.Active!.Blocks.Values).Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var looked = await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("4 files", StringComparison.Ordinal));
+
+        // Two files arrive; the Drive holds the others back while the folder the copy is made in loses its read permission.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        _drive.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && filmBlobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
+        RestoreInfo ended;
+        try
+        {
+            service.StartCopy(folderId, moment, copies);
+            string? part = null;
+            await _drive.WaitUntilAsync(
+                () => (part = Directory.EnumerateDirectories(copies).SingleOrDefault()) is not null && Directory.GetFiles(part, "film *").Length == 2 && Volatile.Read(ref sent) > 2,
+                "two files arrived, and a third asked for");
+            File.SetUnixFileMode(copies, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            _drive.Proton.HoldAnswer = null;
+            release.SetResult();
+            ended = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+            File.SetUnixFileMode(copies, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // Made: where it is, what is not known of it, and nothing to go on with.
+        var made = Assert.Single(Directory.GetDirectories(copies));
+        Assert.True((ended.Stage, ended.CanResume, ended.CopyPath) == ("done", false, made), ended.Stage + ": " + ended.Text);
+        Assert.DoesNotContain(".part", made, StringComparison.Ordinal);
+        Assert.Contains("4 files", ended.Text, StringComparison.Ordinal);
+        Assert.EndsWith("The disk did not say that all of it was written through: after a power cut some of it could be missing.", ended.Text, StringComparison.Ordinal);
+        Assert.Equal(tree, RestoreCopySteps.Snapshot(made));
+        Assert.Throws<ServiceException>(() => service.StartCopy(folderId, looked.MomentUtc, copies));
+    }
+
     [Fact]
     public async Task A_copy_stopped_part_way_keeps_what_arrived_and_goes_on_from_there()
     {
@@ -448,15 +504,15 @@ public sealed class EncryptedRestoreCopyTests : EncryptedFolderSyncBase
         // from where it would go up to the Drive as it is; saved beside the copy.
         var plainHere = Directory.CreateDirectory(A.Folder.Combine("Plain here")).FullName;
         await a.AddFolderAsync(plainHere, await a.CreateDriveFolderAsync(a.DriveRoot()!, "Plain", Ct), "Plain", Ct);
-        var refused = await Assert.ThrowsAsync<ServiceException>(() => a.SaveRestoreReportAsync(Path.Combine(plainHere, "list.csv"), Ct));
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => a.SaveListAsync(Path.Combine(plainHere, "list.csv"), Ct));
         Assert.Contains("names the files of an encrypted folder in plain", refused.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(plainHere, "list.csv")));
-        await a.SaveRestoreReportAsync(Path.Combine(copies, "list.csv"), Ct);
+        await a.SaveListAsync(Path.Combine(copies, "list.csv"), Ct);
         Assert.Equal(2, RestoreReportTests.ReadCsv(Path.Combine(copies, "list.csv")).Count);
 
         // The list still contains plaintext after the source has been removed from the sync list.
         await a.RemoveFolderAsync(folder.Id, Ct);
-        await Assert.ThrowsAsync<ServiceException>(() => a.SaveRestoreReportAsync(Path.Combine(plainHere, "later.csv"), Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => a.SaveListAsync(Path.Combine(plainHere, "later.csv"), Ct));
         Assert.False(File.Exists(Path.Combine(plainHere, "later.csv")));
     }
 }

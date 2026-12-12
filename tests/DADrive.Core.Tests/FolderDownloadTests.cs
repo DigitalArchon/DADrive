@@ -1038,6 +1038,90 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(part, "first.txt"), Ct));
     }
 
+    /// <summary>
+    /// The folder has its own name, and the disk does not say that it was written through (it fails, it does not answer
+    /// in time, or Stop comes first): all of it is there under its name, and it is not a download to resume. It forgot
+    /// its record and said it could be resumed all the same, and the resume failed on the name the folder had (review
+    /// of the changes since 1.0.0-beta.3, finding 3).
+    /// </summary>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("stalled")]
+    [InlineData("stopped")]
+    public async Task A_folder_that_has_its_name_is_whole_and_not_one_to_resume_when_the_disk_does_not_say_it_was_written_through(string how)
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        _drive.File(top, "b.txt", "b");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        using var release = new ManualResetEventSlim();
+        var download = new FolderDownload(
+            _drive,
+            _slots,
+            TimeSpan.FromSeconds(30),
+            how == "stalled" ? TimeSpan.FromSeconds(1) : null,
+            new FolderDownloadRecords(_folder.Combine("records"), "account", _underWay, new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))));
+        download.BeforeWrittenThrough = how switch
+        {
+            // Written to and searched, not read: it cannot be opened to be flushed.
+            "failed" => () => File.SetUnixFileMode(into, UnixFileMode.UserWrite | UnixFileMode.UserExecute),
+            "stalled" => () => release.Wait(TimeSpan.FromSeconds(30), Ct),
+            _ => () =>
+            {
+                stop.Cancel();
+                release.Wait(TimeSpan.FromSeconds(30), Ct);
+            },
+        };
+
+        try
+        {
+            if (how == "stopped")
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.RunAsync(top, "Archive", into, null, stop.Token));
+                Assert.Contains("has its name \"Archive\"", download.StoppedNote, StringComparison.Ordinal);
+            }
+            else
+            {
+                var failure = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, stop.Token));
+                Assert.Equal(FolderDownload.NotWrittenThroughText("Archive"), failure.Message);
+            }
+        }
+        finally
+        {
+            release.Set();
+            File.SetUnixFileMode(into, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.True(download.Named);
+        Assert.False(download.CanResume);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["Archive/"] = null, ["Archive/a.txt"] = "a", ["Archive/b.txt"] = "b" }, Tree(into));
+        Assert.Empty(Directory.Exists(_folder.Combine("records")) ? Directory.GetFiles(_folder.Combine("records"), "*", SearchOption.AllDirectories) : []);
+    }
+
+    /// <summary>
+    /// A file has its name, and its folder could not be written through: it has arrived (it is there, and recorded), and
+    /// only the disk's word is missing, which the download says at its end. Counted as not fetched, it was asked for
+    /// again and failed on its own name.
+    /// </summary>
+    [Fact]
+    public async Task A_file_that_has_its_name_has_arrived_though_the_disk_did_not_say_its_folder_was_written_through()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        _drive.File(top, "b.txt", "b");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        _drive.AfterContent = (id, _) => _drive.NameOf(id) == "a.txt" ? throw new NamedNotWrittenThroughException() : Task.CompletedTask;
+
+        var download = Resumable();
+        var failure = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
+        Assert.Equal(FolderDownload.NotWrittenThroughText("Archive"), failure.Message);
+        Assert.True(download.Named);
+        Assert.Equal((2, 0, false), (download.Arrived, download.NotFetched.Count, download.CanResume));
+        Assert.Equal(2, _drive.Asked.Count);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["Archive/"] = null, ["Archive/a.txt"] = "a", ["Archive/b.txt"] = "b" }, Tree(into));
+    }
+
     [Fact]
     public async Task A_directory_that_replaces_the_working_folder_is_never_given_the_downloads_name()
     {

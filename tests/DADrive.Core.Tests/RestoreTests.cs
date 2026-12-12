@@ -409,6 +409,10 @@ internal static class RestoreSteps
         return looked!;
     }
 
+    /// <summary>Saves the full list that is on show now, as the page does: with the name the state gives it.</summary>
+    public static Task<ReportSavedInfo> SaveListAsync(this DADriveService service, string path, CancellationToken cancellationToken) =>
+        service.SaveRestoreReportAsync(path, service.GetState().Restore?.ReportId, cancellationToken);
+
     public static async Task<RestoreInfo> RestoreReachesAsync(ProtonDriveHarness drive, DADriveService service, params string[] stages)
     {
         await drive.WaitUntilAsync(() => service.GetState().Restore is { } r && stages.Contains(r.Stage), () => $"the restore {string.Join(" or ", stages)}; it is {service.GetState().Restore?.Stage}: {service.GetState().Restore?.Text} {string.Join("; ", service.GetState().Restore?.Details ?? [])}");

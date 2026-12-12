@@ -2178,7 +2178,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
-            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadAsync(id, target, watched, limited));
+            var named = new System.Runtime.CompilerServices.StrongBox<bool>();
+
+            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadAsync(id, target, watched, limited, _ => Volatile.Write(ref named.Value, true)), hasName: () => Volatile.Read(ref named.Value));
         });
     }
 
@@ -2199,7 +2201,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Runs a download with that limit: given up, with a word of its own, when nothing has come for that long.</summary>
     /// <param name="restoring">A version downloaded to be put back (into DA Drive's own folder): said as that.</param>
-    private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download, bool restoring = false)
+    /// <param name="hasName">
+    /// Whether the file has its name by now, where the download tells: one given up after that is there, whole, and is
+    /// not said to have left nothing (review of the changes since 1.0.0-beta.3, finding 3).
+    /// </param>
+    private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download, bool restoring = false, Func<bool>? hasName = null)
     {
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = DownloadStallLimit;
@@ -2216,7 +2222,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ServiceException(restoring
+            throw new ServiceException(hasName?.Invoke() == true
+                ? "It is saved under its name, but the folder you chose did not say in time that it was written through (a share that stopped answering just then): after a power cut it could be missing."
+                : restoring
                 ? "The version made no progress for some minutes (nothing came from the Drive, or the disk DA Drive keeps it on until it goes up again did not take it), so putting it back was given up. Nothing was changed on the Drive. Try again."
                 : watch.AllCame
                 ? "All of it came from the Drive, but the folder you chose did not take it in time (a share that stopped answering, or a very slow or full disk), so the download was given up. Nothing was kept. Try again, or download to another folder."
@@ -2338,7 +2346,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
-            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, target, watched, limited));
+            var named = new System.Runtime.CompilerServices.StrongBox<bool>();
+
+            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, target, watched, limited, (_, _) => Volatile.Write(ref named.Value, true)), hasName: () => Volatile.Read(ref named.Value));
         });
     }
 

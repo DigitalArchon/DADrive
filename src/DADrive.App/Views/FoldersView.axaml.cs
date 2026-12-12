@@ -55,6 +55,9 @@ public sealed partial class FoldersView : UserControl
             return;
         }
 
+        // The list on show now: the card is made again when the folder's state changes, and another restore may have
+        // ended by the time a place is chosen.
+        var reportId = card.ReportId;
         var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save the full list",
@@ -65,7 +68,7 @@ public sealed partial class FoldersView : UserControl
         });
         if (file?.TryGetLocalPath() is { } path)
         {
-            await card.SaveReportAsync(path);
+            await card.SaveReportAsync(path, reportId);
         }
     }
 

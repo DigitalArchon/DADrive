@@ -60,6 +60,7 @@ internal static class Failures
         HttpRequestException => "Proton could not be reached. Try again in a moment.",
         TimeoutException => "The Drive did not answer in time.",
         UnauthorizedAccessException => "That is not allowed here: the file or folder on this computer cannot be read or written.",
+        Backend.NamedNotWrittenThroughException => Backend.NamedNotWrittenThroughException.Text,
         IOException => "A file on this computer could not be read or written.",
         _ => $"It did not work ({exception.GetType().Name}).",
     };

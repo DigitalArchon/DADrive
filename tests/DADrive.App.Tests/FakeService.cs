@@ -12,6 +12,9 @@ internal sealed class FakeService : IServiceClient
 
     public List<(string Method, object? Parameters)> Calls { get; } = [];
 
+    /// <summary>What a save of the full list answers: whether the disk said it was written through.</summary>
+    public bool ReportWrittenThrough { get; set; } = true;
+
     public Dictionary<string, byte[]> Thumbnails { get; } = [];
 
     public Dictionary<string, List<DriveItemInfo>> Drive { get; } = new()
@@ -139,6 +142,7 @@ internal sealed class FakeService : IServiceClient
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
             Methods.ResumeTransfer => 9,
+            Methods.SaveRestoreReport => new ReportSavedInfo(((ReportSaveRequest)parameters!).Path, ReportWrittenThrough),
             Methods.GetDriveLink => Links.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListPeople => People.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? [],
             Methods.ShareWith => Invite((ShareWithRequest)parameters!),

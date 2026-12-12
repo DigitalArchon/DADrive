@@ -396,7 +396,14 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     }
 
     /// <summary>Saves the full list where the user chose; the service writes it.</summary>
-    internal Task SaveReportAsync(string path) => owner.SaveReportAsync(path);
+    /// <param name="reportId">The list on show when the place was asked for: see <see cref="ReportId"/>.</param>
+    internal Task SaveReportAsync(string path, string? reportId) => owner.SaveReportAsync(path, reportId);
+
+    /// <summary>
+    /// The list on show now. Taken before the place to save it is asked for: by the time the user has chosen one, another
+    /// restore or copy may have ended, and the name chosen was for this list.
+    /// </summary>
+    internal string? ReportId => Restore?.ReportId;
 
     public string RestoreText => Restore?.Text ?? string.Empty;
 
@@ -838,10 +845,14 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal Task CallRestoreAsync(string method, object? request) => TryAsync(() => Service.CallAsync(method, request));
 
     /// <summary>The full list of the last restore or copy, saved at <paramref name="path"/> by the service (within its own limit, which this waits a little past).</summary>
-    internal Task SaveReportAsync(string path) => TryAsync(async () =>
+    /// <param name="reportId">The list that was on show when the place was chosen (<see cref="RestoreInfo.ReportId"/>): the service saves no other under that name.</param>
+    internal Task SaveReportAsync(string path, string? reportId) => TryAsync(async () =>
     {
-        await Service.CallAsync(Methods.SaveRestoreReport, new ReportSaveRequest(path), TimeSpan.FromSeconds(30));
-        Report($"The full list was saved: {path}");
+        var saved = await Service.CallAsync<ReportSavedInfo>(Methods.SaveRestoreReport, new ReportSaveRequest(path, reportId), TimeSpan.FromSeconds(30));
+        var where = saved?.Path ?? path;
+        Report(saved is { WrittenThrough: false }
+            ? $"The full list was saved: {where}. The disk did not say it was written through: after a power cut it could be missing."
+            : $"The full list was saved: {where}");
     });
 
     private void TellPicking()

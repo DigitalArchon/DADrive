@@ -24,12 +24,30 @@ public sealed partial class DADriveService
     /// <summary>For tests: a destination that stalls before the temporary file gets its name.</summary>
     internal Action? BeforeNamingReport { get; set; }
 
+    /// <summary>For tests: a destination that stalls once the list has its name, as its folder is written through.</summary>
+    internal Action? AfterNamingReport { get; set; }
+
+    /// <summary>A save of the list that is being waited for: one at a time (a second one would write the same list beside it).</summary>
+    private int _savingReport;
+
+    /// <summary>What a save tells of itself from its own thread: read when it is let go of.</summary>
+    private sealed class ReportSave
+    {
+        /// <summary>The list has its name: it is there, whole, whatever the disk says next.</summary>
+        public volatile bool Named;
+    }
+
     /// <summary>
     /// Saves the full list of the last restore or copy that has ended, as CSV, at <paramref name="path"/>: a file that is
     /// not there yet. Written off the caller's thread and within <see cref="ReportWriteLimit"/>, under a name of its own
     /// until whole; nothing that is there is written over.
     /// </summary>
-    public async Task SaveRestoreReportAsync(string path, CancellationToken cancellationToken)
+    /// <param name="reportId">
+    /// The list meant (<see cref="RestoreInfo.ReportId"/>): the one on show when the place and name were chosen. Another
+    /// that has taken its place since (a second copy ended, this one was taken up again) is not saved under that name.
+    /// </param>
+    /// <returns>Where the list is, and whether the disk said it was written through.</returns>
+    public async Task<ReportSavedInfo> SaveRestoreReportAsync(string path, string? reportId, CancellationToken cancellationToken)
     {
         string text;
         IReadOnlyList<ReportEntry> report;
@@ -41,6 +59,11 @@ public sealed partial class DADriveService
                 throw new ServiceException("There is no list to save: no folder was put back, and no copy made, since it was last taken away.");
             }
 
+            if (reportId is null || !string.Equals(reportId, job.ReportId, StringComparison.Ordinal))
+            {
+                throw new ServiceException("The list that was on show has been replaced by another since: nothing was saved. Look at what is shown now, then save its list.");
+            }
+
             (text, report) = (job.Text, kept);
             encrypted = job.Encrypted;
         }
@@ -50,24 +73,49 @@ public sealed partial class DADriveService
             throw new ServiceException("Choose where to save the list.");
         }
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(ReportWriteLimit);
-        var token = limit.Token;
-        var writing = Task.Run(() => WriteReport(Path.GetFullPath(path), text, report, encrypted, token), token);
-        _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        if (Interlocked.CompareExchange(ref _savingReport, 1, 0) != 0)
+        {
+            throw new ServiceException("The list is being saved already: wait for that to end.");
+        }
+
         try
         {
-            await writing.WaitAsync(token).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ReportWriteLimit);
+            var token = limit.Token;
+            var full = Path.GetFullPath(path);
+            var save = new ReportSave();
+            var writing = Task.Run(() => WriteReport(full, text, report, encrypted, save, token), token);
+            _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            try
+            {
+                return new ReportSavedInfo(full, await writing.WaitAsync(token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && token.IsCancellationRequested)
+            {
+                if (save.Named)
+                {
+                    // It has its name, whole: only the disk's word is missing (a share that stopped answering as the
+                    // folder was written through). Said as it is; said to have failed, the user saved it again
+                    // elsewhere and found two (review of the changes since 1.0.0-beta.3, finding 3).
+                    _logger.LogWarning("The list of a restore was saved, and the disk did not say in time that it was written through");
+
+                    return new ReportSavedInfo(full, WrittenThrough: false);
+                }
+
+                // Let go of: a write to a share that has gone never returns. What it leaves is its hidden temporary file.
+                _logger.LogWarning("Saving the list of a restore did not end in time and was let go of");
+                throw new ServiceException("The folder you chose did not take the list in time (a share that has gone, or a disk that is not there). Choose another place.");
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && token.IsCancellationRequested)
+        finally
         {
-            // Let go of: a write to a share that has gone never returns. What it leaves is its hidden temporary file.
-            _logger.LogWarning("Saving the list of a restore did not end in time and was let go of");
-            throw new ServiceException("The folder you chose did not take the list in time (a share that has gone, or a disk that is not there). Choose another place.");
+            Volatile.Write(ref _savingReport, 0);
         }
     }
 
-    private void WriteReport(string path, string summary, IReadOnlyList<ReportEntry> entries, bool encrypted, CancellationToken cancellationToken)
+    /// <returns>Whether the disk said the list, under its name, was written through.</returns>
+    private bool WriteReport(string path, string summary, IReadOnlyList<ReportEntry> entries, bool encrypted, ReportSave save, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(path);
@@ -96,7 +144,6 @@ public sealed partial class DADriveService
 
         var temporary = DownloadTemporary.For(path);
         var created = false;
-        var named = false;
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -111,8 +158,22 @@ public sealed partial class DADriveService
             // A stalled write may return after its caller gave up, or after the destination started syncing.
             BeforeNamingReport?.Invoke();
             CheckDestination();
-            DownloadTemporary.GiveName(temporary, path);
-            named = true;
+            DownloadTemporary.GiveName(temporary, path, () =>
+            {
+                save.Named = true;
+                AfterNamingReport?.Invoke();
+            });
+
+            return true;
+        }
+        catch (NamedNotWrittenThroughException)
+        {
+            // There, whole and under its name: the folder could not be opened to be written through (one that may be
+            // written to and not read), or the disk failed as it was. Not a save that failed: taken for one, it was
+            // said that something of that name was there already, which was the list itself.
+            _logger.LogWarning("The list of a restore was saved, and the disk did not say it was written through");
+
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -122,7 +183,7 @@ public sealed partial class DADriveService
         }
         finally
         {
-            if (created && !named)
+            if (created && !save.Named)
             {
                 try
                 {

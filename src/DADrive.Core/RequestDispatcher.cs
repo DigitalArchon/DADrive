@@ -191,8 +191,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             }
 
             case Methods.SaveRestoreReport:
-                await service.SaveRestoreReportAsync(Params<ReportSaveRequest>().Path, ct);
-                return null;
+            {
+                var request = Params<ReportSaveRequest>();
+                return Protocol.ToNode(await service.SaveRestoreReportAsync(request.Path, request.ReportId, ct));
+            }
 
             case Methods.StartCopy:
             {

@@ -134,6 +134,7 @@ public sealed partial class DADriveService
             job.Text = "Making the copy…";
             job.Details = [];
             job.Report = null;
+            job.ReportId = null;
         }
 
         var folder = _folders.Folders.FirstOrDefault(f => f.Id == job.FolderId);
@@ -255,6 +256,13 @@ public sealed partial class DADriveService
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            if (download is { Named: true } whole && plan is not null)
+            {
+                MadeUnconfirmed(whole, plan, "It was stopped before the disk had said that the folder was written through: after a power cut some of it could be missing.");
+
+                return;
+            }
+
             // Started again, it goes on from what arrived (or begins, if nothing did): the look's word still holds.
             lock (_lock)
             {
@@ -267,6 +275,13 @@ public sealed partial class DADriveService
         catch (Exception ex)
         {
             _logger.LogWarning("A copy of a folder as it was failed: {ExceptionType}", ex.GetType().Name);
+            if (download is { Named: true } whole && plan is not null)
+            {
+                MadeUnconfirmed(whole, plan, "The disk did not say that all of it was written through: after a power cut some of it could be missing.");
+
+                return;
+            }
+
             lock (_lock)
             {
                 job.CanResume = true;
@@ -274,6 +289,22 @@ public sealed partial class DADriveService
 
             var substitutions = Given(oldest);
             EndRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", Entries(download, plan, substitutions), substitutions.Count);
+        }
+
+        // The folder has its own name, and the run ended otherwise than well after that: the copy is made and is where
+        // it was to be, with nothing under the working name to go on from. Said as made, with what is not known of it;
+        // offered to be resumed, the resume failed on the name the copy has (review of the changes since 1.0.0-beta.3,
+        // finding 3).
+        void MadeUnconfirmed(FolderDownload made, CopyPlan copied, string caveat)
+        {
+            lock (_lock)
+            {
+                job.CopyPath = Path.Combine(job.CopyTo!, job.CopyName!);
+                job.CanResume = false;
+            }
+
+            var substitutions = Given(oldest);
+            EndRestore(job, "done", DescribeCopyMade(job.MomentUtc, job.CopyName!, job.CopyTo!, copied, made, substitutions.Count) + " " + caveat, Entries(made, copied, substitutions), substitutions.Count);
         }
 
         static List<(string Path, string Why)> Given(List<(string Path, string Why)> oldest)
@@ -328,6 +359,11 @@ public sealed partial class DADriveService
             await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, (sha1, size) => named(sha1, size, file.RevisionId, null), file.LastWriteTimeUtc).ConfigureAwait(false);
 
             return;
+        }
+        catch (NamedNotWrittenThroughException)
+        {
+            // It is there, under its name: no other version is looked for, and nothing more is asked of the Drive.
+            throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

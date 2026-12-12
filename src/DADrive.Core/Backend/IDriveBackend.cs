@@ -28,6 +28,18 @@ public sealed record TrashFailure(string Id, string Problem);
 /// </param>
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc, DateTime? SaidGoneUtc = null, IReadOnlyList<Proton.Drive.Sdk.Nodes.UnverifiedPart>? Acceptable = null);
 
+/// <summary>
+/// A file or folder has its name, and the folder it is in could not be written through to disk (or was not asked to in
+/// time): it is there, and whether it would be after a power cut is not known. Not a failure to save: what was named
+/// stays, is counted, and is not saved again.
+/// </summary>
+internal sealed class NamedNotWrittenThroughException(Exception? inner = null)
+    : IOException("It has its name, but the disk did not say it was written through", inner)
+{
+    /// <summary>What is said of it, in words that fit after the item's name or stand alone.</summary>
+    public const string Text = "It is saved under its name, but the disk did not say it was written through: after a power cut it could be missing.";
+}
+
 /// <summary>The file a download from the Drive page is written to until it is complete and has its name.</summary>
 internal static class DownloadTemporary
 {
@@ -63,8 +75,16 @@ internal static class DownloadTemporary
     /// Gives a finished download its name, in one step and never over something there. It was "look, then rename":
     /// what appeared at the name in between was replaced. Where the file system has no such step, as before.
     /// </summary>
+    /// <param name="named">
+    /// Called the moment the file has its name, before its folder is written through: from then on it is this
+    /// download's file under that name, whatever the disk says next. Told only after the folder was written through,
+    /// a download whose file had its name counted as failed when the disk did not confirm it (or took too long): the
+    /// file was there and nothing knew of it, and a resume took it for a stranger's (review of the changes since
+    /// 1.0.0-beta.3, finding 3).
+    /// </param>
+    /// <exception cref="NamedNotWrittenThroughException">It has its name, and its folder could not be written through.</exception>
     /// <exception cref="IOException">Something has that name, or the rename failed.</exception>
-    public static void GiveName(string temporary, string localFilePath)
+    public static void GiveName(string temporary, string localFilePath, Action? named = null)
     {
         if (DADrive.Sync.Linux.Interop.Libc.RenameAt2(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, temporary, DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, localFilePath, DADrive.Sync.Linux.Interop.Libc.RENAME_NOREPLACE) != 0)
         {
@@ -77,7 +97,15 @@ internal static class DownloadTemporary
             File.Move(temporary, localFilePath, overwrite: false);
         }
 
-        WriteThrough(localFilePath);
+        named?.Invoke();
+        try
+        {
+            WriteThrough(localFilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new NamedNotWrittenThroughException(ex);
+        }
     }
 
     /// <summary>

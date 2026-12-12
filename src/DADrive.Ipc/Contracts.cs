@@ -296,14 +296,31 @@ public sealed record ServiceState(
 /// fetched, left as they are). <paramref name="Details"/> lists the first of them; the full list is saved on the
 /// user's word (<see cref="Methods.SaveRestoreReport"/>).
 /// </param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0);
+/// <param name="ReportId">
+/// Once it has ended: a name for the list as it is now, made anew each time a restore or copy ends (a copy taken up
+/// again ends with another list, of the same folder and moment). Given back with where to save it
+/// (<see cref="ReportSaveRequest"/>), so that the list saved is the one that was on show when the place was chosen.
+/// </param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0, string? ReportId = null);
 
 /// <summary>Putting a folder back in place as previewed.</summary>
 /// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
 public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false);
 
 /// <summary>Where to save the full list of the last restore or copy: a file that is not there yet.</summary>
-public sealed record ReportSaveRequest(string Path);
+/// <param name="ReportId">
+/// Which list (<see cref="RestoreInfo.ReportId"/>, as it was when the place was chosen): another one that has taken its
+/// place since is not saved under the name chosen for this one.
+/// </param>
+public sealed record ReportSaveRequest(string Path, string? ReportId = null);
+
+/// <summary>The full list, saved.</summary>
+/// <param name="Path">Where it is.</param>
+/// <param name="WrittenThrough">
+/// The disk said the file and its name were written through. False: the list is there, whole and under its name, but
+/// after a power cut it could be missing.
+/// </param>
+public sealed record ReportSavedInfo(string Path, bool WrittenThrough = true);
 
 /// <summary>Confirm the historical copy at the moment and destination displayed in the preview.</summary>
 public sealed record CopyStartRequest(int FolderId, DateTime MomentUtc, string CopyTo, bool OldestIfGone = false);

@@ -34,7 +34,7 @@ public sealed class RestoreReportTests : IDisposable
         service.ReportWriteLimit = TimeSpan.FromSeconds(1);
         try
         {
-            var failure = await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(saved, Ct));
+            var failure = await Assert.ThrowsAsync<ServiceException>(() => service.SaveListAsync(saved, Ct));
             Assert.Contains("in time", failure.Message, StringComparison.Ordinal);
             Assert.Single(Directory.GetFiles(copies, ".~*"));
         }
@@ -45,6 +45,107 @@ public sealed class RestoreReportTests : IDisposable
 
         await _drive.WaitUntilAsync(() => Directory.GetFiles(copies, ".~*").Length == 0, "the temporary report to be removed");
         Assert.False(File.Exists(saved));
+    }
+
+    /// <summary>
+    /// The list has its name, and the disk does not say that its folder was written through (a folder that may be written
+    /// to and not read cannot be opened for that; a share stops answering just then): it is saved, and said to be, with
+    /// what is not known of it. Said to have failed, it was "already something of that name" (review of the changes
+    /// since 1.0.0-beta.3, finding 3).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_list_that_has_its_name_is_said_to_be_saved_when_the_disk_does_not_say_it_was_written_through(bool stalled)
+    {
+        var (service, _, _, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["a.txt"] = "a" });
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, copies, r => !r.NothingToPutBack);
+        service.StartCopy(id, moment, copies);
+        await RestoreSteps.RestoreReachesAsync(_drive, service, "done");
+
+        var lists = Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName;
+        var saved = Path.Combine(lists, "list.csv");
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            if (stalled)
+            {
+                service.AfterNamingReport = () => release.Wait(TimeSpan.FromSeconds(30), Ct);
+                service.ReportWriteLimit = TimeSpan.FromSeconds(1);
+            }
+            else
+            {
+                // Written to and searched, not read: the list is made and named in it, and it cannot be opened to be flushed.
+                File.SetUnixFileMode(lists, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            var result = await service.SaveListAsync(saved, Ct);
+            Assert.Equal(new ReportSavedInfo(saved, WrittenThrough: false), result);
+        }
+        finally
+        {
+            release.Set();
+            File.SetUnixFileMode(lists, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // There, whole, and nothing else: no temporary, and not removed by the write that was let go of.
+        Assert.Equal(["Path", "What", "Why"], ReadCsv(saved)[0]);
+        Assert.Equal([saved], Directory.GetFileSystemEntries(lists));
+    }
+
+    /// <summary>
+    /// The place and the name are chosen for the list on show. By the time they are, another copy may have ended (a second
+    /// window, or the same copy taken up again: the folder and the moment stay as they were and the list is another):
+    /// that one is not saved under the name chosen for the first (review of the changes since 1.0.0-beta.3, finding 5).
+    /// </summary>
+    [Fact]
+    public async Task A_list_is_saved_only_as_the_one_that_was_on_show_when_its_place_was_chosen()
+    {
+        var (service, _, remote, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["a.txt"] = "a", ["b.txt"] = "b" });
+        await using var lifetime = service;
+        var items = await service.ListDriveAsync(remote, Ct);
+        var web = await _drive.SignInAsync();
+        await using var _web = web;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var lists = Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName;
+
+        // One copy, missing one file: its list is on show in a first window, which asks where to save it.
+        var a = items.Single(i => i.Name == "a.txt").Id;
+        await web.Browser.TrashAsync(a, Ct);
+        await DeleteForGoodAsync(service, [a]);
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        service.StartCopy(id, moment, copies);
+        var first = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        Assert.True(first is { Stage: "done", Reported: 1, ReportId: not null }, first.Stage + ": " + first.Text);
+
+        // Meanwhile a second window takes it away and makes another copy, of the same folder and moment, missing two.
+        service.DismissRestore();
+        var b = items.Single(i => i.Name == "b.txt").Id;
+        await web.Browser.TrashAsync(b, Ct);
+        await DeleteForGoodAsync(service, [b]);
+        var again = Directory.CreateDirectory(_drive.Folder.Combine("Copies again")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, again, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+
+        // While that one is only looked at, or running, there is no list.
+        Assert.Null(service.GetState().Restore!.ReportId);
+        service.StartCopy(id, moment, again);
+        var second = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        Assert.True(second is { Reported: 2, ReportId: not null }, second.Stage + ": " + second.Text);
+        Assert.NotEqual(first.ReportId, second.ReportId);
+
+        // The first window's save, with the place chosen for its list: refused, and nothing written.
+        var stale = Path.Combine(lists, "the first.csv");
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(stale, first.ReportId, Ct));
+        Assert.Contains("replaced by another", refused.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(stale, null, Ct));
+        Assert.Empty(Directory.GetFileSystemEntries(lists));
+
+        // The second window's, for the list it shows: saved.
+        var saved = Path.Combine(lists, "the second.csv");
+        Assert.Equal(new ReportSavedInfo(saved), await service.SaveRestoreReportAsync(saved, second.ReportId, Ct));
+        Assert.Equal(2, ReadCsv(saved).Count - 2);
     }
 
     [Fact]
@@ -85,7 +186,7 @@ public sealed class RestoreReportTests : IDisposable
         // The list: every one of them.
         var lists = Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName;
         var saved = Path.Combine(lists, "the full list.csv");
-        await service.SaveRestoreReportAsync(saved, Ct);
+        await service.SaveListAsync(saved, Ct);
         var rows = ReadCsv(saved);
         Assert.Equal(["Path", "What", "Why"], rows[0]);
         Assert.Equal(("Summary", done.Text), (rows[1][1], rows[1][2]));
@@ -95,14 +196,14 @@ public sealed class RestoreReportTests : IDisposable
 
         // Never over a file that is there, nor where it is not said where.
         var before = await File.ReadAllBytesAsync(saved, Ct);
-        Assert.Contains("already something of that name", (await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(saved, Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("already something of that name", (await Assert.ThrowsAsync<ServiceException>(() => service.SaveListAsync(saved, Ct))).Message, StringComparison.Ordinal);
         Assert.Equal(before, await File.ReadAllBytesAsync(saved, Ct));
-        await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync("the full list.csv", Ct));
-        await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(Path.Combine(lists, "not there", "list.csv"), Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.SaveListAsync("the full list.csv", Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.SaveListAsync(Path.Combine(lists, "not there", "list.csv"), Ct));
 
         // Taken away, there is no list to save.
         service.DismissRestore();
-        Assert.Contains("no list to save", (await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(Path.Combine(lists, "later.csv"), Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("no list to save", (await Assert.ThrowsAsync<ServiceException>(() => service.SaveListAsync(Path.Combine(lists, "later.csv"), Ct))).Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -123,7 +224,7 @@ public sealed class RestoreReportTests : IDisposable
         Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == album.Id);
 
         var saved = _drive.Folder.Combine("list.csv");
-        await service.SaveRestoreReportAsync(saved, Ct);
+        await service.SaveListAsync(saved, Ct);
         var rows = ReadCsv(saved).Skip(2).ToList();
         Assert.DoesNotContain(rows, row => row[1] == RestoreReport.DeletedForGood);
         Assert.Equal(["Album", "Album/1.jpg"], rows.Where(row => row[1] == RestoreReport.NotPutBack).Select(row => row[0]));
@@ -158,7 +259,7 @@ public sealed class RestoreReportTests : IDisposable
         Assert.Equal(["gone.txt: deleted from the Drive for good, so it cannot be put back"], done.Details);
 
         var saved = Path.Combine(Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName, "put back.csv");
-        await service.SaveRestoreReportAsync(saved, Ct);
+        await service.SaveListAsync(saved, Ct);
         Assert.Equal(["gone.txt", RestoreReport.DeletedForGood, "deleted from the Drive for good, so it cannot be put back"], ReadCsv(saved)[2]);
     }
 

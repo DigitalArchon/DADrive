@@ -690,9 +690,11 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            DownloadTemporary.GiveName(temporary, localFilePath);
-            named = true;
-            onNamed?.Invoke(digest);
+            DownloadTemporary.GiveName(temporary, localFilePath, () =>
+            {
+                named = true;
+                onNamed?.Invoke(digest);
+            });
         }
         finally
         {

@@ -391,9 +391,11 @@ internal sealed class ProtonDriveBrowser(
             cancellationToken.ThrowIfCancellationRequested();
 
             // Never over an existing file: the name must still be free when the download is complete.
-            DownloadTemporary.GiveName(temporary, localFilePath);
-            hasName = true;
-            named?.Invoke(digest, length);
+            DownloadTemporary.GiveName(temporary, localFilePath, () =>
+            {
+                hasName = true;
+                named?.Invoke(digest, length);
+            });
         }
         finally
         {
@@ -713,9 +715,11 @@ internal sealed class ProtonDriveBrowser(
             cancellationToken.ThrowIfCancellationRequested();
 
             // Never over an existing file: the name must still be free when the download is complete.
-            DownloadTemporary.GiveName(temporary, localFilePath);
-            named = true;
-            onNamed?.Invoke(digest);
+            DownloadTemporary.GiveName(temporary, localFilePath, () =>
+            {
+                named = true;
+                onNamed?.Invoke(digest);
+            });
         }
         finally
         {

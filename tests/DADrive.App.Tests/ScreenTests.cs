@@ -1464,7 +1464,7 @@ public sealed class ScreenTests
 
         // Made: it can be opened, and the full list of what is not in it saved (the panel lists the first hundred).
         string[] listed = [.. Enumerable.Range(0, 99).Select(i => $"Scans/page {i:000}.pdf: it is no longer on the Drive (deleted for good), so no version of it is left"), "And 141 more: save the full list to see them all"];
-        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 2,072 files in 14 folders. 240 files could not be had and are not in it, as listed.", listed, null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30", Reported: 240) });
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 2,072 files in 14 folders. 240 files could not be had and are not in it, as listed.", listed, null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30", Reported: 240, ReportId: "list-1") });
         card = model.Folders.Folders[0];
         Assert.Equal((true, false, true), (card.HasCopy, card.CanResumeCopy, card.CanSaveReport));
         Assert.Equal("Documents as it was on 1 Dec 2026 at 09.30 - copy, the full list.csv", card.ReportFileName);
@@ -1476,9 +1476,21 @@ public sealed class ScreenTests
         }
         Headless.Settle();
         Headless.Screenshot(window, "06g-folder-copy-done");
-        await card.SaveReportAsync("/media/jamie/Backup/list.csv");
-        Assert.Equal((Methods.SaveRestoreReport, (object?)new ReportSaveRequest("/media/jamie/Backup/list.csv")), service.Calls[^1]);
+
+        // Saved as the list that was on show when the place was asked for, whatever is on show once it is chosen
+        // (another copy may have ended meanwhile: the service refuses to save that one under this name).
+        var onShow = card.ReportId;
+        Assert.Equal("list-1", onShow);
+        service.Set(service.State! with { Restore = card.Restore! with { ReportId = "list-2" } });
+        await model.Folders.Folders[0].SaveReportAsync("/media/jamie/Backup/list.csv", onShow);
+        Assert.Equal((Methods.SaveRestoreReport, (object?)new ReportSaveRequest("/media/jamie/Backup/list.csv", "list-1")), service.Calls[^1]);
         Assert.Equal("The full list was saved: /media/jamie/Backup/list.csv", model.Message);
+
+        // Saved, and the disk did not say it was written through: said as that, not as a save that failed.
+        service.ReportWrittenThrough = false;
+        await model.Folders.Folders[0].SaveReportAsync("/media/jamie/Backup/list 2.csv", "list-2");
+        Assert.Equal("The full list was saved: /media/jamie/Backup/list 2.csv. The disk did not say it was written through: after a power cut it could be missing.", model.Message);
+        service.ReportWrittenThrough = true;
 
         // Nothing to list: nothing to save.
         service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 2,312 files in 14 folders.", [], null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30") });

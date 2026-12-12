@@ -129,11 +129,35 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private volatile string? _where;
     private int _arrived;
 
+    /// <summary>The folder's own name, from the moment it has it: nothing is under the working name any more, and nothing is left to resume.</summary>
+    private volatile string? _named;
+
+    /// <summary>
+    /// Whether the folder has its own name: all of it arrived. A run that ends otherwise than well after that (the
+    /// disk did not say the folder was written through, or was stopped before it had) left the whole folder, under its
+    /// name: not one to resume.
+    /// </summary>
+    public bool Named => _named is not null;
+
+    /// <summary>The folder has its name and the disk said it was written through: the download ended well.</summary>
+    private volatile bool _writtenThrough;
+
+    /// <summary>Files that have their names, whose folders the disk did not say were written through.</summary>
+    private int _notWrittenThrough;
+
+    /// <summary>For tests: a disk that stalls as the folder, under its name, is written through.</summary>
+    internal Action? BeforeWrittenThrough { get; set; }
+
+    /// <summary>What a download says when all of it is there under its name, and the disk did not say all of it was written through.</summary>
+    internal static string NotWrittenThroughText(string name) =>
+        $"All of it arrived, and has its name \"{name}\", but the disk did not say that all of it was written through: after a power cut some of it could be missing, or the folder back under its working name.";
+
     /// <summary>How a download that kept what it brought says that it can go on from there.</summary>
     private const string ResumeNote = ". Resume, or a download of it into the same folder again, goes on from there";
 
     /// <summary>What to say of a download that was stopped: where what had arrived is, or what was left. Null if nothing was.</summary>
-    public string? StoppedNote => _where is not { } where ? null
+    public string? StoppedNote => _named is { } named ? _writtenThrough ? null : $"All of it had arrived, and has its name \"{named}\"; the disk had not yet said it was written through."
+        : _where is not { } where ? null
         : Volatile.Read(ref _arrived) > 0 ? $"What had arrived is in {where}{(CanResume ? ResumeNote : string.Empty)}."
         : _workingLeft ? $"Nothing had arrived, and {LeftBehind(where)}"
         : null;
@@ -730,23 +754,50 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 throw new ServiceException($"All of it arrived, and is in {where}, but it could not be given its name \"{name}\" there.");
             }
 
-            // Nothing is left to resume.
+            // It has its name: nothing is under the working name any more, and nothing is left to resume, whatever
+            // the disk says next. Noted only once the folder was written through, a disk that did not confirm it (a
+            // folder that cannot be opened to be flushed, a share that stopped answering just then) left a download
+            // that said it could be resumed, of a folder that had its name already; the resume then failed on that
+            // name (review of the changes since 1.0.0-beta.3, finding 3).
+            _named = name;
+            _where = null;
             record?.Forget();
 
+            // Written through off this thread and within the limit a file is given: a share that stops answering here
+            // is not waited for without end. Not confirmed is said as that, not as a download that failed.
+            var through = Task.Run(
+                () =>
+                {
+                    BeforeWrittenThrough?.Invoke();
+                    DownloadTemporary.WriteThrough(target);
+                },
+                CancellationToken.None);
+            _ = through.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            var confirmed = true;
             try
             {
-                DownloadTemporary.WriteThrough(target);
+                await through.WaitAsync(_downloadStallLimit, cancellationToken).ConfigureAwait(false);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
             {
-                throw new ServiceException($"All of it arrived, and has its name \"{name}\", but the disk did not say it was written through: after a power cut it could be back under its working name.");
+                confirmed = false;
             }
 
-            _where = null;
+            if (!confirmed || Volatile.Read(ref _notWrittenThrough) > 0)
+            {
+                throw new ServiceException(NotWrittenThroughText(name));
+            }
+
+            _writtenThrough = true;
         }
         catch (Exception ex)
         {
             Volatile.Write(ref _foldersNotMade, [.. plan.Folders.Where(notMade.ContainsKey).Select(f => (f, notMade[f]))]);
+            if (Named)
+            {
+                // All of it is there, under its name: nothing to remove, and nothing to resume.
+                throw;
+            }
 
             // What arrived stays where it is. A download that brought nothing leaves nothing: the empty folders it made
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
@@ -1208,6 +1259,17 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     Interlocked.Increment(ref _arrived);
                 }
 
+                Volatile.Write(ref inARow, 0);
+
+                return true;
+            }
+            catch (NamedNotWrittenThroughException)
+            {
+                // It has its name, and was counted and recorded as it got it: only the disk's word that its folder was
+                // written through is missing, which is said once the whole download is there. Taken for a failure, it
+                // was asked for again, and failed on its own name.
+                part.Report(1);
+                Interlocked.Increment(ref _notWrittenThrough);
                 Volatile.Write(ref inARow, 0);
 
                 return true;
