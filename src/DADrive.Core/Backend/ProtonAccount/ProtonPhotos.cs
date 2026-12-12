@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using DADrive.Ipc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk;
 using Proton.Drive.Sdk.Nodes;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
@@ -53,6 +54,8 @@ internal sealed class ProtonPhotos(ProtonApi api)
     private const int LongestId = 256;
 
     private string? _volumeId;
+
+    private ILogger Log => api.Services.GetService<ILoggerFactory>()?.CreateLogger("Photos") ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
     /// <summary>Whether an ID is of Photos (a list, an album or a photo) rather than of the Drive.</summary>
     public static bool Owns(string id) =>
@@ -137,7 +140,8 @@ internal sealed class ProtonPhotos(ProtonApi api)
     /// The favourites are asked for as such (<c>Tag=0</c>, a parameter of this request in the API description Proton
     /// publishes with its JavaScript SDK, which its web app's favourites use), so that Proton sends only them. Not
     /// relied on: each photo's own tags are still looked at, so a server that sends everything gives the same list,
-    /// later; and one that refuses the parameter is asked again without it.
+    /// later; and one that refuses the parameter is asked again without it. The log says which it was, in numbers
+    /// only: how many photos the first page held and how many of them were favourites, or that it was refused.
     /// </remarks>
     private async IAsyncEnumerable<(string, DateTime?, bool)> TimelineAsync(string volume, bool favouritesOnly, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -163,11 +167,13 @@ internal sealed class ProtonPhotos(ProtonApi api)
             {
                 // The parameter refused, before anything was read: the whole timeline, picked from here.
                 asFavourites = false;
+                Log.LogInformation("Favourites: Proton refused to be asked for them alone; the whole timeline is read for them");
 
                 continue;
             }
 
             var fresh = 0;
+            var favourites = 0;
             if (page.RootElement.TryGetProperty("Photos", out var photos) && photos.ValueKind == JsonValueKind.Array)
             {
                 foreach (var photo in photos.EnumerateArray())
@@ -181,11 +187,24 @@ internal sealed class ProtonPhotos(ProtonApi api)
                     last = linkId;
                     var favourite = photo.TryGetProperty("Tags", out var tags) && tags.ValueKind == JsonValueKind.Array
                         && tags.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var tag) && tag == (int)PhotoTag.Favorite);
+                    if (favourite)
+                    {
+                        favourites++;
+                    }
+
                     if (!favouritesOnly || favourite)
                     {
                         yield return (linkId, Time(photo, "CaptureTime"), favourite);
                     }
                 }
+            }
+
+            if (favouritesOnly && seen.Count == fresh)
+            {
+                // The first page: whether Proton sent the favourites alone, as asked, or everything.
+                Log.LogInformation(
+                    "Favourites: the first page held {Photos} photos, {Favourites} of them favourites ({How})",
+                    fresh, favourites, asFavourites ? "asked for alone" : "the whole timeline");
             }
 
             if (fresh == 0)

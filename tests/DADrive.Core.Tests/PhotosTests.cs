@@ -318,6 +318,16 @@ public sealed class PhotosTests : IDisposable
         Assert.Contains("Tag=0", asked[0], StringComparison.Ordinal);
         Assert.Equal(server != "refused", asked.Skip(1).All(query => query.Contains("Tag=0", StringComparison.Ordinal)));
         Assert.Empty(_drive.Proton.Unexpected);
+
+        // The log says which it was, in numbers: what came of a real server is read there.
+        var said = Assert.Single(_drive.Log.Lines, l => l.Contains("Favourites: the first page held", StringComparison.Ordinal));
+        Assert.Contains(server switch
+        {
+            "as asked" => "2 photos, 2 of them favourites (asked for alone)",
+            "everything" => "2 photos, 1 of them favourites (asked for alone)",
+            _ => "2 photos, 1 of them favourites (the whole timeline)",
+        }, said, StringComparison.Ordinal);
+        Assert.Equal(server == "refused", _drive.Log.Lines.Any(l => l.Contains("Favourites: Proton refused to be asked for them alone", StringComparison.Ordinal)));
     }
 
     /// <summary>
