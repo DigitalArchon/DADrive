@@ -1007,23 +1007,32 @@ public sealed class FolderDownloadTests : IDisposable
             Tree(moved));
     }
 
-    /// <summary>A folder of the download swapped for a link while files are coming: what is still to come for it is not written through the link.</summary>
+    /// <summary>
+    /// A folder of the download swapped for a link while files are coming: what is still to come for it is not written
+    /// through the link. Two folders with a file each: whichever file comes first (the download starts on several at
+    /// once, and which of them gets the one turn is not said), it is the other's folder that is swapped. With one
+    /// folder, and the swap after a file named beforehand, the test failed on a machine where the other file came first
+    /// (lab run of 12 December).
+    /// </summary>
     [Fact]
     public async Task A_link_put_in_place_of_a_folder_of_the_download_is_not_written_through()
     {
         var top = _drive.Folder("root", "Archive");
-        var sub = _drive.Folder(top, "Sub");
-        _drive.File(top, "first.txt", "first");
-        _drive.File(sub, "inner.txt", "inner");
+        _drive.File(_drive.Folder(top, "One"), "one.txt", "one");
+        _drive.File(_drive.Folder(top, "Two"), "two.txt", "two");
         var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
         var part = Path.Combine(into, "Archive.part");
         var elsewhere = Directory.CreateDirectory(_folder.Combine("elsewhere")).FullName;
+        string? first = null;
         _drive.AfterContent = (id, _) =>
         {
-            if (_drive.NameOf(id) == "first.txt")
+            var name = _drive.NameOf(id);
+            if (Interlocked.CompareExchange(ref first, name, null) is null)
             {
-                Directory.Delete(Path.Combine(part, "Sub"));
-                Directory.CreateSymbolicLink(Path.Combine(part, "Sub"), elsewhere);
+                // The other file's folder: made already, and still empty.
+                var other = Path.Combine(part, name == "one.txt" ? "Two" : "One");
+                Directory.Delete(other);
+                Directory.CreateSymbolicLink(other, elsewhere);
             }
 
             return Task.CompletedTask;
@@ -1035,7 +1044,9 @@ public sealed class FolderDownloadTests : IDisposable
         var failure = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
         Assert.Contains("DA Drive does not write through it", failure.Message, StringComparison.Ordinal);
         Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
-        Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(part, "first.txt"), Ct));
+        Assert.NotNull(first);
+        var (cameIn, content) = first == "one.txt" ? ("One", "one") : ("Two", "two");
+        Assert.Equal(content, await File.ReadAllTextAsync(Path.Combine(part, cameIn, first), Ct));
     }
 
     /// <summary>

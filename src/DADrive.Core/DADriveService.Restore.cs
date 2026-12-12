@@ -1240,7 +1240,7 @@ public sealed partial class DADriveService
     /// how far each of its uploads is), by the Drive page's transfers and by a put-back's own uploads. An upload waiting
     /// its turn behind them takes it as the sign that its turn is coming (see <see cref="UploadWatchedAsync"/>).
     /// </summary>
-    private void UploadMoved() => Interlocked.Increment(ref _uploadsMoved);
+    internal void UploadMoved() => Interlocked.Increment(ref _uploadsMoved);
 
     /// <summary>
     /// A put-back upload's progress: says when the first of it has gone up (its turn has come), puts the stall limit off

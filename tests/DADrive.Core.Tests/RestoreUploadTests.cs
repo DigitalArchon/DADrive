@@ -107,7 +107,9 @@ public sealed class RestoreUploadTests : RestoreVersionBase
 
     /// <summary>
     /// An upload whose first block went up and whose next does not is given up at the limit, as before: the limit runs
-    /// from its last progress.
+    /// from its last progress. Until some of it has gone up, another upload is said to move, as sync's would: on a
+    /// loaded machine the first block took longer than the test's two seconds, the upload was given up as one whose
+    /// turn never came, and the test, which is about the other case, failed (lab run of 12 December).
     /// </summary>
     [Fact]
     public async Task A_version_that_stalls_after_some_of_it_went_up_is_given_up()
@@ -128,6 +130,22 @@ public sealed class RestoreUploadTests : RestoreVersionBase
             var active = a.ActiveRevisionId;
             var moved = service.UploadsMoved;
             service.StartRestore(folderId);
+            var others = 0L;
+            await _drive.WaitUntilAsync(
+                () =>
+                {
+                    if (service.UploadsMoved - moved - others > 0)
+                    {
+                        return true;
+                    }
+
+                    service.UploadMoved();
+                    others++;
+
+                    return false;
+                },
+                "some of the file gone up");
+
             var failed = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
             Assert.True(failed.Stage == "failed", failed.Text + " | " + string.Join("; ", failed.Details));
             Assert.Contains("a.bin: putting the version up to the Drive made no progress for some minutes, so it was given up. Try again", failed.Details);
@@ -135,7 +153,7 @@ public sealed class RestoreUploadTests : RestoreVersionBase
 
             // Some of it had gone up: the first block.
             Assert.True(Volatile.Read(ref blocks) >= 2);
-            Assert.True(service.UploadsMoved > moved);
+            Assert.True(service.UploadsMoved - moved - others > 0);
         }
         finally
         {
