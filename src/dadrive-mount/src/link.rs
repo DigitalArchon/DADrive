@@ -5,7 +5,9 @@
 //!
 //! Sent to the service:
 //! - `{"fetch":ID,"inode":N,"path":"a/b","pid":P,"program":"name"}`: a program opens a file whose content is not here.
+//! - `{"empty":ID,"inode":N,"path":"a/b"}`: a program opens such a file only to replace it.
 //! - `{"givenUp":ID}`: the program that asked no longer waits (it was killed, or ended).
+//! - `{"writing":N,"open":true}`: a program has a file open for writing (false: the last one closed it).
 //! - `{"mounted":true}` once the mount answers.
 //!
 //! Sent by the service:
@@ -13,13 +15,14 @@
 //! - `{"id":ID,"errno":E}`: it is not, and the program is told E.
 //! - `{"id":ID,"progress":true}`: the fetch goes on (the helper's limit on waiting starts again).
 //! - `{"changed":{"parent":N,"name":"x","inode":M,"gone":false}}`: DA Drive changed the store behind the mount.
+//! - `{"refresh":true}`: it changed more than it holds word of: everything the kernel knows may have changed.
 //! - `{"quit":true}`: unmount and end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
 
@@ -44,10 +47,89 @@ pub enum Ending {
     LineClosed,
 }
 
+/// The most requests (a fetch, a file to empty) held for a service that is not reading them; more are refused, and
+/// the program that opened the file is told to try again.
+const MOST_LINES: usize = 1024;
+
+/// The most bytes of lines held for the service (a request carries the file's path).
+const MOST_BYTES: usize = 1024 * 1024;
+
+/// The most files whose writing began or ended that are held for the service at once.
+const MOST_WRITING: usize = 16 * 1024;
+
+/// What is still to be written to the service. Bounded, whatever the service does: it is another process, and one
+/// that has stopped reading must not make this one grow.
+#[derive(Default)]
+struct Outbox {
+    lines: VecDeque<String>,
+    bytes: usize,
+    /// Files whose writing began or ended, by inode: the last word for each (the service wants to know how a file is
+    /// now, not each time it changed).
+    writing: HashMap<u64, bool>,
+    /// A file's writing could not be held: said once, until there is room again.
+    writing_lost: bool,
+}
+
+impl Outbox {
+    /// A request, which can be refused: false when no more is held.
+    fn request(&mut self, line: String) -> bool {
+        if self.lines.len() >= MOST_LINES || self.bytes + line.len() > MOST_BYTES {
+            return false;
+        }
+        self.must(line);
+        true
+    }
+
+    /// A line that is never refused: there is at most one for each request taken (the program gave it up), and one
+    /// for the mount.
+    fn must(&mut self, line: String) {
+        self.bytes += line.len();
+        self.lines.push_back(line);
+    }
+
+    /// Whether the word was kept. One not kept leaves the service as it is with a file still held from upload for a
+    /// while (it lets go of it by itself), or one that goes up while it is written, as before the service knew of writers.
+    fn writing(&mut self, inode: u64, open: bool) -> bool {
+        if let Some(last) = self.writing.get_mut(&inode) {
+            *last = open;
+            return true;
+        }
+        if self.writing.len() >= MOST_WRITING {
+            let first = !self.writing_lost;
+            self.writing_lost = true;
+            if first {
+                crate::say("the service is not reading: which files are being written is no longer all kept for it");
+            }
+            return false;
+        }
+        self.writing.insert(inode, open);
+        true
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.writing.is_empty()
+    }
+
+    /// Everything held, as the bytes to write: the lines in their order, then how each file is being written.
+    fn take(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.bytes + self.writing.len() * 48);
+        for line in self.lines.drain(..) {
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        for (inode, open) in self.writing.drain() {
+            bytes.extend_from_slice(json!({ "writing": inode, "open": open }).to_string().as_bytes());
+            bytes.push(b'\n');
+        }
+        self.bytes = 0;
+        self.writing_lost = false;
+        bytes
+    }
+}
+
 pub struct Link {
-    /// Lines for the service, written by a thread of their own: nothing that answers the kernel ever waits on the
-    /// service reading them (a service that stops reading fills the pipe, and a write into a full pipe waits).
-    out: Mutex<Sender<String>>,
+    /// What is to be said to the service, written by a thread of its own: nothing that answers the kernel ever waits
+    /// on the service reading it (a service that stops reading fills the pipe, and a write into a full pipe waits).
+    out: Arc<(Mutex<Outbox>, Condvar)>,
     next: AtomicU64,
     waiting: Mutex<HashMap<u64, Sender<Answer>>>,
 }
@@ -57,59 +139,79 @@ const MOST_LINE: usize = 64 * 1024;
 
 impl Link {
     pub fn new() -> Arc<Link> {
-        let (sender, lines) = mpsc::channel::<String>();
+        let out = Arc::new((Mutex::new(Outbox::default()), Condvar::new()));
+        let held = out.clone();
         std::thread::Builder::new()
             .name("to-service".into())
             .spawn(move || {
-                let mut out = io::stdout();
-                for line in lines {
+                let mut stdout = io::stdout();
+                loop {
+                    let bytes = {
+                        let mut outbox = held.0.lock().unwrap_or_else(|e| e.into_inner());
+                        while outbox.is_empty() {
+                            outbox = held.1.wait(outbox).unwrap_or_else(|e| e.into_inner());
+                        }
+                        outbox.take()
+                    };
                     // A service that no longer reads is ending: the line closing ends the helper too.
-                    if out.write_all(line.as_bytes()).and_then(|()| out.flush()).is_err() {
+                    if stdout.write_all(&bytes).and_then(|()| stdout.flush()).is_err() {
                         break;
                     }
                 }
             })
             .expect("a thread can be started");
-        Arc::new(Link { out: Mutex::new(sender), next: AtomicU64::new(1), waiting: Mutex::new(HashMap::new()) })
+        Arc::new(Link { out, next: AtomicU64::new(1), waiting: Mutex::new(HashMap::new()) })
     }
 
-    fn send(&self, message: Value) {
+    fn with_outbox<T>(&self, then: impl FnOnce(&mut Outbox) -> T) -> T {
+        let result = then(&mut self.out.0.lock().unwrap_or_else(|e| e.into_inner()));
+        self.out.1.notify_one();
+        result
+    }
+
+    fn line(message: Value) -> String {
         let mut line = message.to_string();
         line.push('\n');
-        let _ = self.out.lock().unwrap_or_else(|e| e.into_inner()).send(line);
+        line
     }
 
     pub fn mounted(&self) {
-        self.send(json!({ "mounted": true }));
+        self.with_outbox(|out| out.must(Self::line(json!({ "mounted": true }))));
     }
 
-    /// Asks for a file's content; the answers come on the receiver, until one that is not progress.
-    pub fn fetch(&self, inode: u64, path: &str, pid: u32, program: &str) -> (u64, Receiver<Answer>) {
+    /// Asks the service for something of a file; the answers come on the receiver, until one that is not progress.
+    /// None when the service has not read what was asked of it before: nothing more is held for it.
+    fn ask(&self, message: impl FnOnce(u64) -> Value) -> Option<(u64, Receiver<Answer>)> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, sender);
-        self.send(json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program }));
-        (id, receiver)
+        let line = Self::line(message(id));
+        if !self.with_outbox(|out| out.request(line)) {
+            self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return None;
+        }
+        Some((id, receiver))
+    }
+
+    /// Asks for a file's content.
+    pub fn fetch(&self, inode: u64, path: &str, pid: u32, program: &str) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program }))
     }
 
     /// Asks for a file whose content is not here to be made an empty file of the user's (a program replaces it).
-    pub fn empty(&self, inode: u64, path: &str) -> (u64, Receiver<Answer>) {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = mpsc::channel();
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, sender);
-        self.send(json!({ "empty": id, "inode": inode, "path": path }));
-        (id, receiver)
+    pub fn empty(&self, inode: u64, path: &str) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "empty": id, "inode": inode, "path": path }))
     }
 
     /// A program opened a file for writing (the first), or closed the last such: it is not uploaded meanwhile.
     pub fn writing(&self, inode: u64, open: bool) {
-        self.send(json!({ "writing": inode, "open": open }));
+        self.with_outbox(|out| out.writing(inode, open));
     }
 
     /// The program no longer waits: the service may stop, unless another waits for the same file.
     pub fn give_up(&self, id: u64) {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        self.send(json!({ "givenUp": id }));
+        self.with_outbox(|out| out.must(Self::line(json!({ "givenUp": id }))));
     }
 
     /// Fails every fetch still waiting: the service is gone.
@@ -121,7 +223,7 @@ impl Link {
     }
 
     /// Reads the service's lines until it says to end, or its line closes. Run on a thread of its own.
-    pub fn read(&self, changed: &dyn Fn(Change)) -> Ending {
+    pub fn read(&self, changed: &dyn Fn(Change), refresh: &dyn Fn()) -> Ending {
         let stdin = io::stdin();
         let mut input = stdin.lock();
         let mut line = Vec::new();
@@ -143,6 +245,11 @@ impl Link {
             if message.get("quit").and_then(Value::as_bool) == Some(true) {
                 self.fail_all();
                 return Ending::Asked;
+            }
+
+            if message.get("refresh").and_then(Value::as_bool) == Some(true) {
+                refresh();
+                continue;
             }
 
             if let Some(change) = message.get("changed") {
@@ -206,5 +313,61 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_are_refused_past_what_is_held_and_a_given_up_one_is_still_said() {
+        let mut out = Outbox::default();
+        for i in 0..MOST_LINES {
+            assert!(out.request(format!("{i}\n")));
+        }
+        assert!(!out.request("one too many\n".into()));
+        out.must("given up\n".into());
+        assert_eq!(out.lines.len(), MOST_LINES + 1);
+
+        // Taken (written), there is room again.
+        let bytes = out.take();
+        assert!(bytes.starts_with(b"0\n1\n"));
+        assert!(bytes.ends_with(b"given up\n"));
+        assert!(out.is_empty());
+        assert!(out.request("again\n".into()));
+    }
+
+    #[test]
+    fn requests_are_refused_past_the_bytes_held() {
+        let mut out = Outbox::default();
+        let path = "p".repeat(4096);
+        let mut taken = 0;
+        while out.request(path.clone()) {
+            taken += 1;
+        }
+        assert_eq!(taken, MOST_BYTES / 4096);
+        assert!(out.bytes <= MOST_BYTES);
+    }
+
+    #[test]
+    fn a_files_writing_is_held_as_its_last_word_and_no_more_files_than_the_limit() {
+        let mut out = Outbox::default();
+        assert!(out.writing(7, true));
+        assert!(out.writing(7, false));
+        assert!(out.writing(8, true));
+        assert_eq!(out.writing.len(), 2);
+        let text = String::from_utf8(out.take()).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [r#"{"open":false,"writing":7}"#, r#"{"open":true,"writing":8}"#]);
+
+        for inode in 0..MOST_WRITING as u64 {
+            assert!(out.writing(inode, true));
+        }
+        assert!(!out.writing(u64::MAX, true));
+        // One already held still takes its last word.
+        assert!(out.writing(3, false));
+        assert_eq!(out.writing.len(), MOST_WRITING);
     }
 }

@@ -150,6 +150,93 @@ public sealed class OnDemandMountTests
         Assert.Equal(2, h.Drive.RevisionCountOf("a.txt"));
     }
 
+    [Fact]
+    public async Task The_mount_program_has_the_kernel_ask_anew_about_everything_when_told_more_changed_than_was_said()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        using var place = new TestFolder();
+        var store = Directory.CreateDirectory(place.Combine("store")).FullName;
+        var shown = Directory.CreateDirectory(place.Combine("shown")).FullName;
+        Directory.CreateDirectory(Path.Combine(store, "sub"));
+        File.WriteAllText(Path.Combine(store, "a.txt"), "as it was");
+        File.WriteAllText(Path.Combine(store, "sub", "b.txt"), "b");
+
+        // The program itself, spoken to as the service speaks to it.
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "dadrive-mount"), [store, shown])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var helper = Process.Start(start)!;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            Assert.Equal("""{"mounted":true}""", await helper.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(OnDemandMount.StartLimit, ct));
+            Assert.Equal("as it was", File.ReadAllText(Path.Combine(shown, "a.txt")));
+            Assert.Equal("b", File.ReadAllText(Path.Combine(shown, "sub", "b.txt")));
+
+            // Changed behind the mount, with no word of what: only that everything may have.
+            File.WriteAllText(Path.Combine(store, "a.txt"), "changed behind the mount, and longer");
+            await helper.StandardInput.WriteAsync("{\"refresh\":true}\n".AsMemory(), ct);
+            await helper.StandardInput.FlushAsync(ct);
+
+            // It says what it did (the top, the folder and the two files it was asked about), and goes on answering.
+            var said = await helper.StandardError.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("dadrive-mount: more changed behind the mount than was said one by one: 4 items are asked about anew", said);
+            Assert.Equal("changed behind the mount, and longer", File.ReadAllText(Path.Combine(shown, "a.txt")));
+
+            await helper.StandardInput.WriteAsync("{\"quit\":true}\n".AsMemory(), ct);
+            await helper.StandardInput.FlushAsync(ct);
+            await helper.WaitForExitAsync(ct).WaitAsync(OnDemandMount.StopLimit, ct);
+            Assert.Equal(0, helper.ExitCode);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(shown));
+        }
+        finally
+        {
+            if (!helper.HasExited)
+            {
+                helper.Kill(entireProcessTree: true);
+                await MountTable.ClearLeftOverAsync(shown, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, CancellationToken.None);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_mount_program_that_takes_nothing_said_to_it_is_ended_and_what_was_to_be_said_stays_within_its_limit()
+    {
+        Assert.SkipUnless(MountTable.FindFuse3() is not null, "Needs fusermount3 (the mount looks for it before it starts its program)");
+        await using var h = await EngineHarness.StartAsync(onDemand: true);
+        using var place = new TestFolder();
+
+        // In the mount program's place, one that says it has mounted and then reads nothing: its pipe fills.
+        var deaf = place.Combine("deaf");
+        File.WriteAllText(deaf, "#!/bin/sh\necho '{\"mounted\":true}'\nexec sleep 600\n");
+        File.SetUnixFileMode(deaf, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var mount = new OnDemandMount(h.OnDemand!, place.Combine("Drive"), new Microsoft.Extensions.Logging.Abstractions.NullLogger<OnDemandMount>(), deaf)
+        {
+            NoProgressLimit = TimeSpan.FromMilliseconds(500),
+        };
+        await mount.StartAsync(TestContext.Current.CancellationToken);
+
+        // Far more changes than a pipe holds, or the line: each is taken at once, whatever becomes of it.
+        var name = new string('n', 200);
+        var began = Stopwatch.GetTimestamp();
+        for (var i = 0; i < 100_000; i++)
+        {
+            h.OnDemand!.OnChanged(0, name + i, 0, false);
+        }
+
+        Assert.True(Stopwatch.GetElapsedTime(began) < TimeSpan.FromSeconds(5), "saying a change never waits for the mount program");
+        Assert.True(mount.Refreshes >= 1, "what was held was dropped for one word, rather than a hundred thousand lines kept");
+
+        // Nothing of the write was taken within the limit: the program is ended, as one that ended by itself (the
+        // keeper mounts again).
+        await mount.Ended.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.True(mount.EndedByItself);
+        Assert.False(mount.Ejected);
+    }
+
     private static string WriteTemp(TestFolder place, byte[] content)
     {
         var path = place.Combine("expected.bin");

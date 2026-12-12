@@ -146,7 +146,8 @@ fn main() {
         std::thread::Builder::new()
             .name("service".into())
             .spawn(move || {
-                let why = match link.read(&|change| store.forget_changed(&notifier, change.parent, &change.name, change.inode, change.gone)) {
+                let changed = |change: link::Change| store.forget_changed(&notifier, change.parent, &change.name, change.inode, change.gone);
+                let why = match link.read(&changed, &|| store.forget_all(&notifier)) {
                     link::Ending::Asked => "asked",
                     link::Ending::LineClosed => "service gone",
                 };
@@ -165,14 +166,15 @@ fn main() {
         .expect("a thread can be started");
 
     if let Some(mut announcer) = announcer {
-        let (announcements, queue) = mpsc::channel::<fs::Announcement>();
-        store.set_announcer(announcer.pid(), announcements);
+        let queue = Arc::new(announce::Queue::default());
+        store.set_announcer(announcer.pid(), queue.clone());
         let store = store.clone();
         let mount_point = mount_point.clone();
         std::thread::Builder::new()
             .name("announce".into())
             .spawn(move || {
-                for change in queue {
+                loop {
+                    let change = queue.next();
                     if !announcer.is_alive() {
                         match announce::Announcer::start(&mount_point) {
                             Ok(fresh) => {

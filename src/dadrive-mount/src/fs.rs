@@ -87,7 +87,7 @@ pub struct Store {
     /// What that process is about to do, by folder (as the kernel knows it) and name.
     expected: Mutex<HashMap<(u64, Vec<u8>), Op>>,
     /// Where announcements go, to the thread that has the child make them.
-    announcements: Mutex<Option<std::sync::mpsc::Sender<Announcement>>>,
+    announcements: OnceLock<Arc<crate::announce::Queue>>,
     next_fake: AtomicU64,
     /// Files open for writing through the mount, by store inode: how many handles.
     writers: Mutex<HashMap<u64, u32>>,
@@ -275,7 +275,7 @@ impl Store {
             notifier: OnceLock::new(),
             announcer: AtomicU32::new(0),
             expected: Mutex::new(HashMap::new()),
-            announcements: Mutex::new(None),
+            announcements: OnceLock::new(),
             next_fake: AtomicU64::new(FAKE_INODES),
             writers: Mutex::new(HashMap::new()),
         })
@@ -305,9 +305,9 @@ impl Store {
         self.announcer.store(pid, Ordering::Release);
     }
 
-    pub fn set_announcer(&self, pid: u32, announcements: std::sync::mpsc::Sender<Announcement>) {
+    pub fn set_announcer(&self, pid: u32, announcements: Arc<crate::announce::Queue>) {
         self.announcer.store(pid, Ordering::Release);
-        *self.announcements.lock().unwrap_or_else(|e| e.into_inner()) = Some(announcements);
+        let _ = self.announcements.set(announcements);
     }
 
     /// What the announcing child is about to do with a name, if the request is the child's.
@@ -554,7 +554,10 @@ impl Store {
         let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
         // The service is told the program's process (a thread's own name can be anything), for its brake and block list.
         let process = readers::process_of(pid).unwrap_or(pid);
-        let (id, answers) = self.link.fetch(st.st_ino, &path, process, &readers::name_of(process));
+        // The service has not read what was asked of it before: the program is told to try again, as when too many wait.
+        let Some((id, answers)) = self.link.fetch(st.st_ino, &path, process, &readers::name_of(process)) else {
+            return Err(Errno::EAGAIN);
+        };
         let mut last_word = Instant::now();
         loop {
             match answers.recv_timeout(LOOK_EVERY) {
@@ -583,7 +586,9 @@ impl Store {
             return Err(Errno::ENOENT);
         };
         let st = sys::stat_fd(node.as_raw_fd()).map_err(errno)?;
-        let (id, answers) = self.link.empty(st.st_ino, &path);
+        let Some((id, answers)) = self.link.empty(st.st_ino, &path) else {
+            return Err(Errno::EAGAIN);
+        };
         match answers.recv_timeout(Duration::from_secs(30)) {
             Ok(Answer::Done) => Ok(()),
             Ok(Answer::Failed(code)) => Err(Errno::from_i32(code)),
@@ -636,9 +641,20 @@ impl Store {
                 _ => return,
             }
         };
-        if let Some(sender) = self.announcements.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = sender.send(Announcement { dir, folder_inode: folder_stat.st_ino, folder_kernel: parent.0, name: name.as_bytes().to_vec(), op });
+        if let Some(queue) = self.announcements.get() {
+            queue.add(Announcement { dir, folder_inode: folder_stat.st_ino, folder_kernel: parent.0, name: name.as_bytes().to_vec(), op });
         }
+    }
+
+    /// DA Drive changed more in the store than it held word of: the kernel's knowledge of every item it knows is
+    /// dropped. Names are asked anew by themselves within `TTL`; programs watching a folder are not told of what
+    /// changed in it (there is no word of what did), and see it when they next read the folder.
+    pub fn forget_all(&self, notifier: &fuser::Notifier) {
+        let known: Vec<u64> = self.nodes.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        for inode in &known {
+            let _ = notifier.inval_inode(INodeNo(*inode), 0, 0);
+        }
+        crate::say(&format!("more changed behind the mount than was said one by one: {} items are asked about anew", known.len()));
     }
 }
 

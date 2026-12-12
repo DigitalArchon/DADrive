@@ -13,12 +13,16 @@
 //! The child is started before the mount opens /dev/fuse, and never holds it: whatever it waits on in the kernel ends
 //! when the mount ends. It ends with the helper (its parent's death is a signal to it) or at the end of its input.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
+
+use crate::fs::Announcement;
 
 use serde_json::{json, Value};
 
@@ -37,6 +41,84 @@ pub enum Op {
     Folder,
     /// A name gone: removed through the mount (unlink, or rmdir for a folder).
     Gone { folder: bool },
+}
+
+/// The most changes held to be announced; they are made one at a time, each within `LIMIT`.
+const MOST_HELD: usize = 4096;
+
+/// The most bytes of changes held to be announced (each carries its folder's path and its name).
+const MOST_HELD_BYTES: usize = 1024 * 1024;
+
+/// What an announcement takes beside its folder's path and its name.
+const HELD_OVERHEAD: usize = 64;
+
+/// The changes still to be announced, in their order. Bounded: past the limit a change is not announced (it is real
+/// all the same, and the kernel was told to forget what it knew: only programs watching the folder are not told, and
+/// see it when they next read the folder). The same change of the same name, with nothing else of that name held
+/// since, is held once.
+#[derive(Default)]
+pub struct Queue {
+    held: Mutex<Held>,
+    more: Condvar,
+}
+
+#[derive(Default)]
+struct Held {
+    changes: VecDeque<(u64, Announcement)>,
+    bytes: usize,
+    /// The last change held of each name, by folder (as the kernel knows it) and name: what it does, and its number.
+    last: HashMap<(u64, Vec<u8>), (Op, u64)>,
+    next: u64,
+    /// Changes are being left out: said once, until all that is held has been announced.
+    leaving_out: bool,
+}
+
+impl Queue {
+    /// Whether the change is held to be announced (or one that says the same already is).
+    pub fn add(&self, change: Announcement) -> bool {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (change.folder_kernel, change.name.clone());
+        if held.last.get(&key).is_some_and(|(op, _)| *op == change.op) {
+            return true;
+        }
+
+        let bytes = change.dir.len() + change.name.len() + HELD_OVERHEAD;
+        if held.changes.len() >= MOST_HELD || held.bytes + bytes > MOST_HELD_BYTES {
+            if !held.leaving_out {
+                held.leaving_out = true;
+                crate::say("more changes behind the mount than are held to be announced: programs watching a folder see the rest when they read it again");
+            }
+            return false;
+        }
+
+        held.next += 1;
+        let number = held.next;
+        held.last.insert(key, (change.op, number));
+        held.bytes += bytes;
+        held.changes.push_back((number, change));
+        drop(held);
+        self.more.notify_one();
+        true
+    }
+
+    /// The next change to announce: waits for one.
+    pub fn next(&self) -> Announcement {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some((number, change)) = held.changes.pop_front() {
+                held.bytes -= change.dir.len() + change.name.len() + HELD_OVERHEAD;
+                let key = (change.folder_kernel, change.name.clone());
+                if held.last.get(&key).is_some_and(|(_, last)| *last == number) {
+                    held.last.remove(&key);
+                }
+                if held.changes.is_empty() {
+                    held.leaving_out = false;
+                }
+                return change;
+            }
+            held = self.more.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// The helper's end of the child.
@@ -158,4 +240,52 @@ fn make(mount_point: &Path, request: &Value) -> bool {
         };
     unsafe { libc::close(fd) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(folder: u64, name: &str, op: Op) -> Announcement {
+        Announcement { dir: "a/b".into(), folder_inode: folder, folder_kernel: folder, name: name.as_bytes().to_vec(), op }
+    }
+
+    #[test]
+    fn the_same_change_is_held_once_and_a_name_gone_then_there_again_keeps_its_order() {
+        let queue = Queue::default();
+        assert!(queue.add(change(1, "a", Op::File)));
+        assert!(queue.add(change(1, "a", Op::File)));
+        assert!(queue.add(change(1, "a", Op::Gone { folder: false })));
+        assert!(queue.add(change(1, "a", Op::File)));
+        assert!(queue.add(change(2, "a", Op::File)));
+        let ops: Vec<(u64, Op)> = (0..4).map(|_| queue.next()).map(|c| (c.folder_kernel, c.op)).collect();
+        assert_eq!(ops, [(1, Op::File), (1, Op::Gone { folder: false }), (1, Op::File), (2, Op::File)]);
+
+        // Announced, it is no longer the last held of its name: the same again is held again.
+        let held = queue.held.lock().unwrap();
+        assert!(held.changes.is_empty() && held.last.is_empty() && held.bytes == 0);
+        drop(held);
+        assert!(queue.add(change(1, "a", Op::File)));
+        assert_eq!(queue.next().op, Op::File);
+    }
+
+    #[test]
+    fn no_more_changes_are_held_than_the_limit_and_there_is_room_again_once_they_are_announced() {
+        let queue = Queue::default();
+        for i in 0..MOST_HELD {
+            assert!(queue.add(change(1, &format!("n{i}"), Op::File)));
+        }
+        assert!(!queue.add(change(1, "one too many", Op::File)));
+        assert_eq!(queue.held.lock().unwrap().changes.len(), MOST_HELD);
+        assert_eq!(queue.next().name, b"n0");
+        assert!(queue.add(change(1, "room again", Op::File)));
+
+        let bytes = Queue::default();
+        let long = "x".repeat(255);
+        let mut taken = 0;
+        while bytes.add(Announcement { dir: "d".repeat(4000), folder_inode: 1, folder_kernel: 1, name: format!("{taken}{long}").into_bytes(), op: Op::File }) {
+            taken += 1;
+        }
+        assert!(taken < MOST_HELD && bytes.held.lock().unwrap().bytes <= MOST_HELD_BYTES);
+    }
 }

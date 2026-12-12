@@ -50,10 +50,10 @@ public sealed class OnDemandMount : IAsyncDisposable
     private readonly string _helperPath;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _fetches = new();
-    private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly TaskCompletionSource _mounted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Process? _process;
+    private MountLine? _line;
     private int _stopping;
 
     /// <param name="helperPath">dadrive-mount; next to the service's own program when not given.</param>
@@ -76,6 +76,12 @@ public sealed class OnDemandMount : IAsyncDisposable
     /// mount is told meanwhile that the open goes on. Everything is allowed when not set.
     /// </summary>
     public Func<MountOpen, CancellationToken, Task<string?>>? Refuse { get; init; }
+
+    /// <summary>How long the helper may take nothing said to it before it is ended; <see cref="MountLine.NoProgressLimit"/> when not set.</summary>
+    internal TimeSpan? NoProgressLimit { get; init; }
+
+    /// <summary>How many times the changes held for the helper were dropped for one word that everything may have changed.</summary>
+    internal int Refreshes => _line?.Refreshes ?? 0;
 
     /// <summary>Told of each file fetched for a program, and of each refused: the open, and the refusal (null when fetched).</summary>
     public event Action<MountOpen, string?>? Opened;
@@ -155,6 +161,9 @@ public sealed class OnDemandMount : IAsyncDisposable
         }
 
         _process = process;
+
+        // Written as bytes, by the line's one writer: nothing else writes to the helper.
+        _line = new MountLine(process.StandardInput.BaseStream, () => OnLineStalled(process), NoProgressLimit);
         _store.Changed += OnStoreChanged;
         _ = Task.Run(() => ReadAsync(process));
         _ = Task.Run(() => LogErrorsAsync(process));
@@ -204,7 +213,7 @@ public sealed class OnDemandMount : IAsyncDisposable
 
         if (_process is { } process)
         {
-            await SendAsync(new JsonObject { ["quit"] = true }).ConfigureAwait(false);
+            _line?.Quit();
             try
             {
                 await process.WaitForExitAsync().WaitAsync(StopLimit).ConfigureAwait(false);
@@ -374,7 +383,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             var program = message["program"]?.GetValue<string>() ?? string.Empty;
             if (path is null || inode == 0)
             {
-                _ = AnswerAsync(id, Errno.Invalid);
+                _line?.Answer(id, Errno.Invalid);
 
                 return;
             }
@@ -397,7 +406,7 @@ public sealed class OnDemandMount : IAsyncDisposable
         try
         {
             // Word goes on while the open waits, for the user's answer as for the engine and the bytes.
-            using var heartbeat = new Timer(_ => _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true }), null, ProgressEvery, ProgressEvery);
+            using var heartbeat = new Timer(_ => _line?.Progress(id), null, ProgressEvery, ProgressEvery);
             if (Refuse is { } refuse && await refuse(open, cancel.Token).ConfigureAwait(false) is { } refusal)
             {
                 answer = Errno.Denied;
@@ -412,7 +421,7 @@ public sealed class OnDemandMount : IAsyncDisposable
                 if (Stopwatch.GetElapsedTime(Interlocked.Read(ref lastWord)) >= ProgressEvery)
                 {
                     Interlocked.Exchange(ref lastWord, Stopwatch.GetTimestamp());
-                    _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true });
+                    _line?.Progress(id);
                 }
             });
 
@@ -439,7 +448,7 @@ public sealed class OnDemandMount : IAsyncDisposable
         {
             _fetches.TryRemove(id, out _);
             cancel.Dispose();
-            await AnswerAsync(id, answer).ConfigureAwait(false);
+            _line?.Answer(id, answer);
         }
     }
 
@@ -466,7 +475,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             answer = Errno.IO;
         }
 
-        await AnswerAsync(id, answer).ConfigureAwait(false);
+        _line?.Answer(id, answer);
     }
 
     private sealed class Progress(Action report) : IProgress<long>
@@ -474,51 +483,32 @@ public sealed class OnDemandMount : IAsyncDisposable
         public void Report(long value) => report();
     }
 
-    private Task AnswerAsync(long id, int errno) =>
-        SendAsync(errno == 0 ? new JsonObject { ["id"] = id, ["done"] = true } : new JsonObject { ["id"] = id, ["errno"] = errno });
-
     private void OnStoreChanged(long parentId, string name, long id, bool gone)
     {
         // The mount knows items by their inode numbers: the low half of a file ID on ext4 (see FileId), all of it on btrfs.
-        _ = SendAsync(new JsonObject
-        {
-            ["changed"] = new JsonObject
-            {
-                ["parent"] = InodeOf(parentId),
-                ["name"] = name,
-                ["inode"] = InodeOf(id),
-                ["gone"] = gone,
-            },
-        });
+        _line?.Changed(InodeOf(parentId), name, InodeOf(id), gone);
     }
 
     private ulong InodeOf(long id) => id == 0 ? 0 : _store.InodeOf(id);
 
-    private async Task SendAsync(JsonObject message)
+    /// <summary>
+    /// The helper took nothing said to it within <see cref="MountLine.NoProgressLimit"/>: it no longer reads, so no
+    /// program waiting on it would be answered, and part of a line may be in its pipe. It is ended; whoever keeps the
+    /// mount sees it end by itself, and mounts again.
+    /// </summary>
+    private void OnLineStalled(Process process)
     {
-        if (_process is not { } process)
+        if (Volatile.Read(ref _stopping) == 0)
         {
-            return;
+            _logger.LogWarning("DA Drive's mount program took nothing said to it for {Seconds} seconds; it is ended", (NoProgressLimit ?? MountLine.NoProgressLimit).TotalSeconds);
         }
 
-        var line = message.ToJsonString() + "\n";
         try
         {
-            await _writing.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await process.StandardInput.WriteAsync(line.AsMemory(), limit.Token).ConfigureAwait(false);
-                await process.StandardInput.FlushAsync(limit.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _writing.Release();
-            }
+            process.Kill(entireProcessTree: true);
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {
-            // The helper is gone or not reading: WatchAsync sees it end.
         }
     }
 
