@@ -1,6 +1,6 @@
 # Roadmap
 
-As of `1.0.0-beta.3`, 10 December 2026: what DA Drive does not do yet and is still to come, what
+As of `1.0.0-beta.3`, 10 December 2026, with what was built since: what DA Drive does not do yet and is still to come, what
 was decided against, and how the one large piece left is to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
@@ -57,6 +57,22 @@ A review of beta.2, the day it was published; the [release history](../CHANGELOG
 - a second review, of those fixes, before publishing: what it found in the role setting, the
   put-back, the notices and the build is fixed, and the role setting's one limit is said in
   the manual.
+
+## Built since the third beta
+
+Asked for on 12 December 2026, each tried on the test account as well as on the stand-in; the
+[release history](../CHANGELOG.md) has each:
+
+- **Proton Docs written as Markdown**, read here with a small Rust library of DA Drive's own (yrs,
+  the Rust implementation of Yjs), every change checked against its author's signature;
+- **downloading from a public link someone gave you**, as a visitor, through a session of the
+  link's own;
+- **Proton Photos**: the timeline, favourites, albums, and imports that skip what is there already.
+  Trying them on a real account found that Proton's SDK disposed the key every other check of the
+  user's address relied on (engine patch 35).
+
+Not done with them: a held photo cannot be accepted yet, as a held item of the Drive can; Docs
+shared with you are not exported, nor Sheets; links are downloaded, not bookmarked.
 
 ## Still to come
 
