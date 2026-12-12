@@ -8,6 +8,7 @@ using DADrive.Core.Configuration;
 using DADrive.Core.Restore;
 using DADrive.Ipc;
 using DADrive.Sync.Journal;
+using DADrive.Sync.Safety;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
 using Microsoft.Extensions.Logging;
@@ -59,25 +60,11 @@ public sealed partial class DADriveService
                 job.CopyName = name;
             }
 
-            var resumes = await CheckCopyPlaceAsync(job.CopyTo!, name, token).ConfigureAwait(false);
-
-            await FlushHistoryAsync(journal, token).ConfigureAwait(false);
-            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), token).WaitAsync(token).ConfigureAwait(false);
-            if (view.Begins is not { } begins || begins > job.MomentUtc)
-            {
-                throw new ServiceException(view.Begins is { } first
-                    ? $"The Drive history goes back to {Shown(first)}; it knows nothing of an earlier moment."
-                    : "The Drive history has recorded nothing yet.");
-            }
-
+            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, token).ConfigureAwait(false);
+            job.CopyPlace = place.Identity;
+            var (view, plan) = await ReadCopyPlanAsync(job, folder, backend, journal, token).ConfigureAwait(false);
             job.Limits = await LimitsAsync(token).ConfigureAwait(false);
-            var plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend));
-            if (plan.Files.Count == 0 && plan.Folders.Count == 0 && plan.LeftOut.Count == 0 && !plan.Complete)
-            {
-                throw new ServiceException($"The Drive history knows nothing of what was in this folder on {Shown(job.MomentUtc)}: it was not recording it then.");
-            }
-
-            var described = DescribeCopy(job.MomentUtc, name, job.CopyTo!, plan, view, job.Limits, resumes, DateTime.UtcNow);
+            var described = DescribeCopy(job.MomentUtc, name, job.CopyTo!, plan, view, job.Limits, place.Resumes, DateTime.UtcNow);
             lock (_lock)
             {
                 (job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack) = (described.VersionsGone, described.VersionsUnforeseen, described.Nothing);
@@ -96,23 +83,50 @@ public sealed partial class DADriveService
         }
     }
 
+    private async Task<(JournalView View, CopyPlan Plan)> ReadCopyPlanAsync(RestoreJob job, SyncFolder folder, IDriveBackend backend, ChangeJournal journal, CancellationToken token)
+    {
+        await FlushHistoryAsync(journal, token).ConfigureAwait(false);
+        var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), token).WaitAsync(token).ConfigureAwait(false);
+        if (view.Begins is not { } begins || begins > job.MomentUtc)
+        {
+            throw new ServiceException(view.Begins is { } first
+                ? $"The Drive history goes back to {Shown(first)}; it knows nothing of an earlier moment."
+                : "The Drive history has recorded nothing yet.");
+        }
+
+        var plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend));
+        if (plan.Files.Count == 0 && plan.Folders.Count == 0 && plan.LeftOut.Count == 0 && !plan.Complete)
+        {
+            throw new ServiceException($"The Drive history knows nothing of what was in this folder on {Shown(job.MomentUtc)}: it was not recording it then.");
+        }
+
+        return (view, plan);
+    }
+
     /// <summary>
     /// Makes the copy that was looked at, on the user's word; or, for one that was stopped or did not all arrive, goes on
     /// with it from what arrived (with the user's word given for it at first).
     /// </summary>
-    private void StartCopy(RestoreJob job, bool oldestIfGone)
+    public void StartCopy(int folderId, DateTime momentUtc, string copyTo, bool oldestIfGone = false)
     {
+        RestoreJob job;
         CancellationToken token;
         lock (_lock)
         {
+            if (_restore is not { CopyTo: not null } preview || preview.FolderId != folderId || preview.MomentUtc != momentUtc || preview.CopyTo != copyTo)
+            {
+                throw new ServiceException("Look at what the copy would hold first.");
+            }
+
+            job = preview;
             var resuming = job.Stage is "stopped" or "failed" && job.CanResume;
-            if (!ReferenceEquals(_restore, job) || !(resuming || job.Stage == "ready") || (job.Stage == "ready" && job.NothingToPutBack))
+            if (!(resuming || job.Stage == "ready") || (job.Stage == "ready" && job.NothingToPutBack))
             {
                 throw new ServiceException("Look at what the copy would hold first.");
             }
 
             job.OldestIfGone = resuming ? job.OldestIfGone : oldestIfGone;
-            job.Cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            job.Cancel = new CancellationTokenSource();
             token = job.Cancel.Token;
             job.CanResume = false;
             job.Stage = "running";
@@ -133,8 +147,10 @@ public sealed partial class DADriveService
         _ = Task.Run(() => RunCopyAsync(job, folder, token));
     }
 
-    private async Task RunCopyAsync(RestoreJob job, SyncFolder folder, CancellationToken token)
+    private async Task RunCopyAsync(RestoreJob job, SyncFolder folder, CancellationToken runToken)
     {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(runToken, _stopping.Token);
+        var token = lifetime.Token;
         FolderDownload? download = null;
         CopyPlan? plan = null;
         var oldest = new List<string>();
@@ -147,16 +163,23 @@ public sealed partial class DADriveService
             var name = job.CopyName!;
 
             // Read again, as putting back reads again: the history may have learned more of that moment since the look.
-            await FlushHistoryAsync(journal, token).ConfigureAwait(false);
-            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), token).WaitAsync(token).ConfigureAwait(false);
-            plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend));
-
+            var snapshot = await ReadCopyPlanAsync(job, folder, backend, journal, token).ConfigureAwait(false);
+            plan = snapshot.Plan;
+            var view = snapshot.View;
             var oldestIfGone = job.OldestIfGone;
 
             // What the folder's files are encrypted with, for those in the Drive's trash now: where they are now is not
             // asked of the Drive, as it is for the others. They were in this folder then, and a file never moves into
             // or out of an encrypted folder.
             var folderKey = folder.Encrypted ? KeptKeyOf(folder)!.Key : null;
+            void UsedOldest(string note)
+            {
+                lock (oldest)
+                {
+                    oldest.Add(note);
+                }
+            }
+
             var toFetch = new FolderDownload.Plan { Bytes = plan.Bytes };
             toFetch.Folders.AddRange(plan.Folders);
             foreach (var file in plan.Files)
@@ -168,7 +191,8 @@ public sealed partial class DADriveService
                     Math.Max(0, file.Size ?? 0),
                     looksLikeDocument,
                     file.RevisionId,
-                    (local, progress, ct, named) => FetchAsItWasAsync(browser, view, file, folderKey, oldestIfGone, oldest, local, progress, ct, named)));
+                    (local, progress, ct, named) => FetchAsItWasAsync(browser, view, file, folderKey, oldestIfGone, local, progress, ct, named),
+                    oldestIfGone ? UsedOldest : null));
             }
 
             var records = new FolderDownloadRecords(_paths.FolderDownloadsDirectory, backend.AccountId, _folderDownloadsUnderWay, _folderOptions.Trash ?? new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash());
@@ -179,12 +203,18 @@ public sealed partial class DADriveService
             // On a thread of its own, and not waited for past Stop: the folder chosen may be on a share that no longer
             // answers. Given a moment to end by itself, then let go of, as a transfer is.
             var key = $"copy:{folder.RemoteFolderId}@{job.MomentUtc.Ticks.ToString(CultureInfo.InvariantCulture)}";
+            var place = await CheckCopyPlaceAsync(job.CopyTo!, name, token).ConfigureAwait(false);
+            if (place.Identity != job.CopyPlace)
+            {
+                throw new ServiceException("The destination folder has changed since the preview. Choose the folder again.");
+            }
+
             var running = Task.Run(() => made.RunAsync(key, _ => Task.FromResult(toFetch), name, job.CopyTo!, progress, token), CancellationToken.None);
             try
             {
                 await running.WaitAsync(token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested && !running.IsCompleted)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                 await Task.WhenAny(running, Task.Delay(TransferLetGoAfter)).ConfigureAwait(false);
@@ -192,9 +222,11 @@ public sealed partial class DADriveService
                 {
                     _logger.LogWarning("A copy of a folder as it was did not stop in time and was let go of");
                     made.LetGo();
+                    throw;
                 }
 
-                throw;
+                // Stop may race the final rename. Report the actual result if the worker has finished.
+                await running.ConfigureAwait(false);
             }
 
             var path = Path.Combine(job.CopyTo!, name);
@@ -247,29 +279,27 @@ public sealed partial class DADriveService
     /// is not to be had (<see cref="FolderDownload.NotToBeHadException"/>).
     /// </summary>
     /// <param name="key">The folder's key, for a file in the trash in an encrypted folder; null for a folder that is not encrypted.</param>
-    /// <param name="oldest">Told of each file given the oldest version kept, once it has arrived.</param>
-    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named)
+    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, string local, IProgress<double> progress, CancellationToken cancellationToken, FolderDownload.VersionNamed named)
     {
         var step = "downloading its version from then";
         try
         {
-            await FetchAsItWasAsync(browser, view, file, key, oldestIfGone, oldest, local, progress, cancellationToken, named, s => step = s).ConfigureAwait(false);
+            await FetchAsItWasAsync(browser, view, file, key, oldestIfGone, local, progress, cancellationToken, named, s => step = s).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not (FolderDownload.NotToBeHadException or OperationCanceledException))
         {
-            // What the user is shown is worded from its kind (Failures); the detailed log has the rest.
-            _logger.LogInformation("A file of a copy of a folder as it was could not be fetched ({Step}): {ExceptionType}: {Message}", step, ex.GetType().Name, ex.Message);
+            _logger.LogInformation("A file of a copy of a folder as it was could not be fetched ({Step}): {ExceptionType}", step, ex.GetType().Name);
             throw;
         }
     }
 
-    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, List<string> oldest, string local, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named, Action<string> step)
+    private async Task FetchAsItWasAsync(IDriveBrowser browser, JournalView view, CopyFile file, DADrive.Encryption.FolderKey? key, bool oldestIfGone, string local, IProgress<double> progress, CancellationToken cancellationToken, FolderDownload.VersionNamed named, Action<string> step)
     {
         // The version from then, as it is: no more is asked of the Drive than for any download.
         Exception first;
         try
         {
-            await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, named, file.LastWriteTimeUtc).ConfigureAwait(false);
+            await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, (sha1, size) => named(sha1, size, file.RevisionId, null), file.LastWriteTimeUtc).ConfigureAwait(false);
 
             return;
         }
@@ -294,30 +324,28 @@ public sealed partial class DADriveService
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // It may be in the Drive's trash, by itself or in a folder there: Proton's sync client takes such a file for
-            // one that is not there, and Proton lists no versions of it (seen on a real account: it answers 422).
+            // The sync client may see a trashed file as missing. Its version list can also be refused by Proton.
             step("looking for it in the trash");
-            trashed = true;
             try
             {
                 versions = await browser.ListTrashedVersionsAsync(file.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-                if (versions is null)
-                {
-                    // Not in the trash: gone for good, or not to be reached for another reason (said as it is).
-                    if (IsGoneFromDrive(ex))
-                    {
-                        throw new FolderDownload.NotToBeHadException("it is no longer on the Drive (deleted for good), so no version of it is left");
-                    }
-
-                    throw;
-                }
+                trashed = versions is not null;
             }
-            catch (Exception listing) when (listing is not (FolderDownload.NotToBeHadException or OperationCanceledException) && !ReferenceEquals(listing, ex))
+            catch (VersionRequestException listing) when (listing.Status == System.Net.HttpStatusCode.UnprocessableEntity)
             {
-                // In the trash (only then are its versions asked for), and not listed: the one from then is asked for
-                // as it is, by the name the history has for it. Proton gives it out.
-                _logger.LogInformation("The versions of a file in the trash could not be listed for a copy of a folder as it was ({ExceptionType}): the version from then is asked for as it is", listing.GetType().Name);
+                // Membership was confirmed before the version list was requested. Try the historical revision directly.
+                trashed = true;
                 versions = null;
+            }
+
+            if (!trashed)
+            {
+                if (IsGoneFromDrive(ex))
+                {
+                    throw new FolderDownload.NotToBeHadException("it is no longer on the Drive (deleted for good), so no version of it is left");
+                }
+
+                throw;
             }
         }
 
@@ -353,25 +381,19 @@ public sealed partial class DADriveService
         // The time it had then goes with the content it had then; the oldest kept is another content, of another time.
         var time = givenOldest is null ? file.LastWriteTimeUtc : null;
         step(trashed ? "downloading its version from the trash" : "downloading the version chosen");
+        void Named(string sha1, long size) => named(sha1, size, version, givenOldest);
+
         try
         {
             await (trashed
-                ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, named, time)
-                : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, named, time)).ConfigureAwait(false);
+                ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, Named, time)
+                : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, Named, time)).ConfigureAwait(false);
         }
         catch (Exception ex) when (trashed && IsGoneFromDrive(ex))
         {
             // Asked for without a list of what is kept: the version from then is gone. Of a file in the trash, Proton
             // lists no versions, so the oldest kept cannot be told.
             throw new FolderDownload.NotToBeHadException("it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)");
-        }
-
-        if (givenOldest is not null)
-        {
-            lock (oldest)
-            {
-                oldest.Add(givenOldest);
-            }
         }
     }
 
@@ -407,12 +429,12 @@ public sealed partial class DADriveService
         }
 
         var kept = new StringInfo(own);
-        while (kept.LengthInTextElements > 1 && Encoding.UTF8.GetByteCount(kept.String + when + FolderDownload.WorkingEnding) > NameValidator.MaxNameBytes)
+        while (kept.LengthInTextElements > 0 && Encoding.UTF8.GetByteCount(kept.String + when + FolderDownload.WorkingEnding) > NameValidator.MaxNameBytes)
         {
             kept = new StringInfo(kept.SubstringByTextElements(0, kept.LengthInTextElements - 1));
         }
 
-        return kept.String + when;
+        return (kept.LengthInTextElements == 0 ? "Sync folder" : kept.String) + when;
     }
 
     /// <summary>
@@ -420,7 +442,7 @@ public sealed partial class DADriveService
     /// and without anything of the copy's name in it. True if an earlier copy into it did not all arrive (it is then taken
     /// up again). Looked at off the caller's thread and within <see cref="CopyPlaceLimit"/>: it may be on a share.
     /// </summary>
-    private async Task<bool> CheckCopyPlaceAsync(string place, string name, CancellationToken cancellationToken)
+    private async Task<(SyncRootIdentity Identity, bool Resumes)> CheckCopyPlaceAsync(string place, string name, CancellationToken cancellationToken)
     {
         var folders = _folders.Folders;
         var looking = Task.Run(() => CheckCopyPlace(place, name, folders), CancellationToken.None);
@@ -435,18 +457,18 @@ public sealed partial class DADriveService
         }
     }
 
-    private bool CheckCopyPlace(string place, string name, IReadOnlyList<SyncFolder> folders)
+    private (SyncRootIdentity Identity, bool Resumes) CheckCopyPlace(string place, string name, IReadOnlyList<SyncFolder> folders)
     {
         if (!Directory.Exists(place))
         {
             throw new ServiceException("The folder you chose for the copy is not there.");
         }
 
-        foreach (var own in (string[])[_paths.DataDirectory, _paths.ConfigDirectory, _paths.LogDirectory])
+        foreach (var own in (string[])[_paths.DataDirectory, _paths.ConfigDirectory, _paths.LogDirectory, _paths.RuntimeDirectory])
         {
             if (IsWithin(place, own))
             {
-                throw new ServiceException("The folder you chose is one of DA Drive's own folders (its settings, its records or its log), or inside one. Choose another.");
+                throw new ServiceException("The folder you chose is one of DA Drive's own folders or inside one. Choose another.");
             }
         }
 
@@ -468,7 +490,12 @@ public sealed partial class DADriveService
 
         var working = Path.Combine(place, FolderDownload.WorkingName(name));
 
-        return File.Exists(working) || Directory.Exists(working);
+        if (!LinuxRootInspector.TryIdentify(place, out var identity))
+        {
+            throw new ServiceException("The folder you chose for the copy could not be identified.");
+        }
+
+        return (identity, File.Exists(working) || Directory.Exists(working));
 
         // By the path, by what the folders are (a link above one), and on the disk (a bind mount).
         static bool IsWithin(string inner, string outer) =>
@@ -484,24 +511,24 @@ public sealed partial class DADriveService
     {
         var details = new List<string>();
         var notes = new List<string>();
-        if (plan.Files.Count == 0 && plan.Folders.Count == 0)
+        if (plan.Files.Count == 0 && plan.Folders.Count == 0 && plan.LeftOut.Count != 0)
         {
-            var nothing = $"The folder held nothing on {Shown(moment)}, as far as the Drive history knows: there is nothing to copy.";
+            var nothing = $"None of the entries recorded for {Shown(moment)} can be copied.";
             details.AddRange(plan.LeftOut.Take(10).Select(l => $"Left out: {l.Path} ({l.Why})"));
 
-            return (plan.LeftOut.Count > 0 ? $"{nothing} {Items(plan.LeftOut.Count)} it knew of cannot be copied." : nothing, details, 0, 0, true);
+            return (nothing, details, 0, 0, true);
         }
 
         // Versions from then that the Drive likely no longer keeps; and the files changed since whose version from
         // then is not foreseen gone, but may turn out to be as it is fetched (see RestorePlanner.LikelyGone).
-        var gone = plan.Files.Where(f => RestorePlanner.LikelyGone(view, f.Id, f.RevisionId, limits, nowUtc)).ToList();
-        var goneIds = gone.Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
-        var unforeseen = plan.Files.Count(f => !goneIds.Contains(f.Id) && view.Since(f.Id, f.RevisionId) is { Newer: > 0 });
+        var gone = plan.Files.Where(f => view.Since(f.Id, f.RevisionId) is { Newer: > 0 } && RestorePlanner.LikelyGone(view, f.Id, f.RevisionId, limits, nowUtc)).ToList();
+        // A file may have changed on another computer since this history last saw it.
+        var unforeseen = plan.Files.Count - gone.Count;
 
-        var what = plan.Folders.Count == 0
+        var what = plan.Files.Count == 0 && plan.Folders.Count == 0 ? "an empty folder" : plan.Folders.Count == 0
             ? Counted(plan.Files.Count, "file")
             : $"{Counted(plan.Files.Count, "file")} in {Counted(plan.Folders.Count, "folder")}";
-        var size = plan.Files.Any(f => f.Size is null) ? string.Empty : $", {FolderDownload.Size(plan.Bytes)}";
+        var size = plan.Files.Count == 0 || plan.Files.Any(f => f.Size is null) ? string.Empty : $", {FolderDownload.Size(plan.Bytes)}";
         var text = $"A copy of the folder as it was on {Shown(moment)}, {what}{size}, goes into a new folder \"{name}\" in {place}. Nothing on the Drive or in the sync folder is changed.";
         if (resumes)
         {
@@ -517,7 +544,7 @@ public sealed partial class DADriveService
 
         if (gone.Count > 0 || unforeseen > 0)
         {
-            notes.Add("A file whose version from then turns out to be gone as it is fetched is left out, or given the oldest version Proton still keeps if you choose that. So is one deleted from the Drive for good since: no version of it is left.");
+            notes.Add("A file whose version from then turns out to be gone as it is fetched is left out, or given the oldest version Proton still keeps if you choose that. A file deleted from the Drive for good is always left out.");
         }
 
         if (plan.LeftOut.Count > 0)

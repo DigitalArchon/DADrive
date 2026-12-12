@@ -554,20 +554,26 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// gives the file only once complete, telling <c>named</c> the SHA-1 of what it wrote the moment it has. It throws
     /// <see cref="NotToBeHadException"/> for a file there is no way to have (a version the Drive no longer keeps).
     /// </summary>
-    internal delegate Task Fetcher(string localPath, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named);
+    internal delegate Task Fetcher(string localPath, IProgress<double> progress, CancellationToken cancellationToken, VersionNamed named);
+
+    internal delegate void VersionNamed(string sha1, long size, string revision, string? oldestNote);
 
     /// <summary>A file of the folder there is no way to have, for the reason given (in words that fit after its name): not tried again, and not a failure.</summary>
     internal sealed class NotToBeHadException(string why) : Exception(why);
 
     /// <param name="RevisionId">The version fetched, as the Drive names it: what a resumed download tells the file it brought by.</param>
     /// <param name="Fetch">How it is fetched; none, as it is on the Drive now.</param>
-    internal sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null, Fetcher? Fetch = null)
+    internal sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null, Fetcher? Fetch = null, Action<string>? UsedOldest = null)
     {
         /// <summary>
         /// What tells this version of the file from another, for a resumed download: the Drive's name for the version.
         /// A Proton Doc or Sheet whose version the Drive does not name has only its placeholder, which is always the same.
         /// </summary>
         public string? Version => RevisionId ?? (LooksLikeDocument ? "document" : null);
+
+        // Older historical-copy records identified substitutes as exact matches. Verify those by fetching again.
+        public bool Accepts(FolderDownloadRecord.Line was) => was.L == Id && Version is { } version
+            && (Fetch is null ? was.R == version : was.Requested == version && (was.OldestNote is null || UsedOldest is not null));
     }
 
     private sealed record Failed(List<(string Relative, string Why)> Files, bool GaveUp);
@@ -712,7 +718,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         {
             foreach (var file in plan.Files)
             {
-                if (earlier.Files.TryGetValue(file.Relative, out var was) && was.L == file.Id && was.R == file.Version)
+                if (earlier.Files.TryGetValue(file.Relative, out var was) && file.Accepts(was))
                 {
                     needed -= Math.Min(needed, Math.Max(0, file.Size));
                 }
@@ -829,6 +835,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     if (earlier is not null && await KeptAsync(file, working, earlier, stalled, cancellationToken).ConfigureAwait(false))
                     {
                         // Brought by the earlier run, and as it came: not fetched again.
+                        if (earlier.Files[file.Relative].OldestNote is { } note)
+                        {
+                            file.UsedOldest?.Invoke(note);
+                        }
+
                         Interlocked.Increment(ref _kept);
                     }
                     else if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
@@ -836,7 +847,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // A Proton Doc or Sheet has no content on the Drive: what a sync folder holds for one is
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
                         await Task.Run(() => WritePlaceholder(local), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
-                        record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length);
+                        record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.Fetch is null ? null : file.Version);
                     }
                     else
                     {
@@ -846,16 +857,21 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // Counted and recorded the moment the file has its name, from the download itself: a stop that
                         // came as it ended left the file named and neither counted nor recorded, and the download said
                         // nothing had arrived (seen on the lab machine), and on resuming took the file for a stranger's.
-                        void Named(string sha1)
+                        void Named(string sha1, long size, string? revision, string? oldestNote)
                         {
-                            record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
+                            record?.Arrived(file.Relative, file.Id, revision, sha1, size, file.Fetch is null ? null : file.Version, oldestNote);
+                            if (oldestNote is not null)
+                            {
+                                file.UsedOldest?.Invoke(oldestNote);
+                            }
+
                             Interlocked.Increment(ref _arrived);
                         }
 
                         var watch = new StallWatch(part, stalled, _downloadStallLimit, FinishLimit);
                         var running = file.Fetch is { } fetch
                             ? fetch(local, watch, stalled.Token, Named)
-                            : browser.DownloadAsync(file.Id, local, watch, stalled.Token, Named);
+                            : browser.DownloadAsync(file.Id, local, watch, stalled.Token, sha1 => Named(sha1, file.Size, file.Version, null));
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         lock (_downloads)
                         {
@@ -1037,7 +1053,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     throw new ServiceException(NotBroughtText);
                 }
 
-                if (file.Version is { } version && was.L == file.Id && was.R == version && was.N == stat.Size
+                if (file.Accepts(was) && was.N == stat.Size
                     && Sha1Of(fd, stat.Size, readSome, cancellationToken) == was.S)
                 {
                     return true;

@@ -1058,13 +1058,17 @@ old state before deciding to put the folder itself back.
 - **Where it can go:** a folder that is there, outside every sync folder (a copy inside one
   would be synced up as new files, and a copy of an encrypted folder would go up in plain) and
   outside DA Drive's own folders, and one without anything of the copy's name in it already.
-  DA Drive gives the folder ten seconds to answer when it looks at it: a share that does not
-  answer in that time is taken for gone.
+  DA Drive checks the destination again when you start or resume. If another folder or disk
+  has taken its place since the preview, choose the destination again. Each check has a
+  ten-second limit.
 - **While it is made**, the copy's folder has ".part" at the end of its name; it gets its own
   name once all of it has arrived. Nothing on this computer is written over. **Stop** gives
   control back within seconds, even when the folder is on a share that has stopped answering.
   What had arrived is kept, and **Resume** (or the same copy made again into the same folder)
-  goes on from there, fetching only what had not arrived.
+  goes on from there. The result lists files given a substitute version, including ones kept
+  from an earlier run. To change that choice, dismiss the stopped copy and preview it again.
+  If you now choose to leave missing versions out, a substitute already downloaded goes to
+  your desktop Trash.
 - **Open the copy** opens it in the file manager once it is made.
 
 ## Silent corruption

@@ -293,9 +293,12 @@ public sealed record ServiceState(
 /// <param name="CanResume">For a copy that did not all arrive: starting it again goes on from what arrived.</param>
 public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false);
 
-/// <summary>Putting a folder back as was looked at, or making the copy of it that was looked at (or going on with one that did not all arrive).</summary>
-/// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is (for a copy: left out).</param>
+/// <summary>Putting a folder back in place as previewed.</summary>
+/// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
 public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false);
+
+/// <summary>Confirm the historical copy at the moment and destination displayed in the preview.</summary>
+public sealed record CopyStartRequest(int FolderId, DateTime MomentUtc, string CopyTo, bool OldestIfGone = false);
 
 /// <summary>How long, and how many, old versions of a file Proton keeps for the account, as it says; null where it does not.</summary>
 /// <param name="Days">Old versions are kept this many days; 0 keeps none.</param>
@@ -672,6 +675,10 @@ public static class Methods
     /// Nothing is changed.
     /// </summary>
     public const string LookForRestore = "lookForRestore";
+
+    // Distinct methods keep a copy request from becoming an in-place restore on an older daemon.
+    public const string LookForCopy = "lookForCopy";
+    public const string StartCopy = "startCopy";
 
     /// <summary>Does what <see cref="LookForRestore"/> found, for the folder it was for (<see cref="RestoreStartRequest"/>).</summary>
     public const string StartRestore = "startRestore";

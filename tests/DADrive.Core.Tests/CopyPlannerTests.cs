@@ -21,6 +21,16 @@ public sealed class CopyPlannerTests
     private static JournalNode File(string id, string parent, string name, string? revision, long? size = 10) => new(id, parent, name, false, revision, size, Now.AddDays(-2));
 
     [Fact]
+    public void The_working_name_fits_even_when_one_grapheme_fills_the_source_name()
+    {
+        var name = "a" + new string('\u0301', 127);
+        var folder = new Configuration.SyncFolder(1, "/home/test/" + name, 1, Root, name);
+        var working = FolderDownload.WorkingName(DADriveService.CopyName(folder, Now));
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(working), 1, 255);
+        Assert.StartsWith("Sync folder", working, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_copy_holds_every_folder_before_what_is_in_it_and_every_file_at_its_version_then()
     {
         var view = View(

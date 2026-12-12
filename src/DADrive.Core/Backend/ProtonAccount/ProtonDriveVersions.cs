@@ -9,6 +9,13 @@ using Proton.Drive.Sdk.Sync.Client.Sdk;
 
 namespace DADrive.Core.Backend.ProtonAccount;
 
+/// <summary>Proton rejected a request for version information.</summary>
+internal sealed class VersionRequestException(string what, System.Net.HttpStatusCode status)
+    : InvalidOperationException($"Proton did not give {what} (its answer: {(int)status})")
+{
+    public System.Net.HttpStatusCode Status { get; } = status;
+}
+
 /// <summary>Lists and fetches the versions the Drive keeps of a file.</summary>
 internal interface IDriveVersions
 {
@@ -90,7 +97,7 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
         if (!response.IsSuccessStatusCode)
         {
             // Proton's own words are not shown; its answer is, as a number.
-            throw new InvalidOperationException($"Proton did not give {what} (its answer: {(int)response.StatusCode})");
+            throw new VersionRequestException(what, response.StatusCode);
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);

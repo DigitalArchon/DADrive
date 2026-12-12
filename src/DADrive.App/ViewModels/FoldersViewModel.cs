@@ -423,7 +423,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     private Task LookAsync() => owner.LookForRestoreAsync(Info.Id);
 
     [RelayCommand]
-    private Task StartRestoreAsync() => owner.CallRestoreAsync(Methods.StartRestore, new RestoreStartRequest(Info.Id, OffersOldest && OldestIfGone));
+    private Task StartRestoreAsync() => Restore?.CopyTo is not null
+        ? StartCopyAsync(OffersOldest && OldestIfGone)
+        : owner.CallRestoreAsync(Methods.StartRestore, new RestoreStartRequest(Info.Id, OffersOldest && OldestIfGone));
 
     [RelayCommand]
     private Task StopRestoreAsync() => owner.CallRestoreAsync(Methods.StopRestore, null);
@@ -433,7 +435,11 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>Goes on with a copy that was stopped or did not all arrive, with the word given for it at first.</summary>
     [RelayCommand]
-    private Task ResumeCopyAsync() => owner.CallRestoreAsync(Methods.StartRestore, new RestoreStartRequest(Info.Id));
+    private Task ResumeCopyAsync() => StartCopyAsync(false);
+
+    private Task StartCopyAsync(bool oldestIfGone) => Restore is { CopyTo: { } place } preview
+        ? owner.CallRestoreAsync(Methods.StartCopy, new CopyStartRequest(Info.Id, preview.MomentUtc, place, oldestIfGone))
+        : Task.CompletedTask;
 
     [RelayCommand]
     private void OpenCopy()
@@ -793,7 +799,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        return TryAsync(() => Service.CallAsync(Methods.LookForRestore, new RestoreRequest(folderId, local.ToUniversalTime(), MakesCopy ? CopyTo : null)));
+        return TryAsync(() => Service.CallAsync(MakesCopy ? Methods.LookForCopy : Methods.LookForRestore, new RestoreRequest(folderId, local.ToUniversalTime(), MakesCopy ? CopyTo : null)));
     }
 
     internal Task CallRestoreAsync(string method, object? request) => TryAsync(() => Service.CallAsync(method, request));

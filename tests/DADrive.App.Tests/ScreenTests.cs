@@ -1421,12 +1421,13 @@ public sealed class ScreenTests
         card.RestoreTime = new TimeSpan(9, 30, 0);
         await card.LookCommand.ExecuteAsync(null);
         Assert.Equal("Choose the folder to make the copy in.", model.Message);
-        Assert.NotEqual(Methods.LookForRestore, service.Calls.LastOrDefault().Method);
+        Assert.NotEqual(Methods.LookForCopy, service.Calls.LastOrDefault().Method);
         card.CopyTo = "/media/jamie/Backup";
         Assert.Equal("Into a new folder in /media/jamie/Backup", card.CopyToText);
         Headless.Settle();
         Headless.Screenshot(window, "06e-folder-copy-moment");
         await card.LookCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.LookForCopy, service.Calls[^1].Method);
         var asked = Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters);
         Assert.Equal((1, new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Local).ToUniversalTime(), "/media/jamie/Backup"), (asked.FolderId, asked.MomentUtc, asked.CopyTo));
 
@@ -1443,14 +1444,14 @@ public sealed class ScreenTests
         Headless.Settle();
         Headless.Screenshot(window, "06f-folder-copy-look");
         await card.StartRestoreCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: false)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+        Assert.Equal((Methods.StartCopy, new CopyStartRequest(1, moment, asked.CopyTo!)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
         // Stopped part-way: it goes on from what arrived.
         service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "stopped", "Stopped. What had arrived is in \"Documents as it was on 1 Dec 2026 at 09.30.part\", in the folder you chose.", [], null, CopyTo: "/media/jamie/Backup", CanResume: true) });
         card = model.Folders.Folders[0];
         Assert.Equal((true, true, false), (card.IsRestoreFinished, card.CanResumeCopy, card.HasCopy));
         await card.ResumeCopyCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+        Assert.Equal((Methods.StartCopy, new CopyStartRequest(1, moment, asked.CopyTo!)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
         // Made: it can be opened.
         service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 211 files in 14 folders. 1 file could not be had and is not in it, as listed.", ["budget.ods: the version it had then is no longer kept by the Drive"], null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30") });

@@ -47,6 +47,8 @@ public sealed partial class DADriveService
         /// <summary>For a copy: the name of its own folder there.</summary>
         public string? CopyName { get; set; }
 
+        public DADrive.Sync.Safety.SyncRootIdentity? CopyPlace { get; set; }
+
         /// <summary>For a copy: its own folder, once it is there under its name.</summary>
         public string? CopyPath { get; set; }
 
@@ -227,35 +229,12 @@ public sealed partial class DADriveService
         RestoreJob job;
         lock (_lock)
         {
-            if (_restore is { CopyTo: not null } copy && copy.FolderId == folderId)
-            {
-                job = copy;
-            }
-            else if (_restore is not { Stage: "ready", Plan: not null } ready || ready.FolderId != folderId)
-            {
-                throw new ServiceException("Look at what putting the folder back would do first.");
-            }
-            else
-            {
-                job = ready;
-            }
-        }
-
-        if (job.CopyTo is not null)
-        {
-            StartCopy(job, oldestIfGone);
-
-            return;
-        }
-
-        lock (_lock)
-        {
-            // Still the one looked at, and not started from elsewhere in the meantime.
-            if (!ReferenceEquals(_restore, job) || job.Stage != "ready")
+            if (_restore is not { Stage: "ready", Plan: not null, CopyTo: null } ready || ready.FolderId != folderId)
             {
                 throw new ServiceException("Look at what putting the folder back would do first.");
             }
 
+            job = ready;
             job.OldestIfGone = oldestIfGone;
             job.Stage = "running";
             job.Progress = 0;

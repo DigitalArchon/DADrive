@@ -41,7 +41,7 @@ internal sealed class FolderDownloadRecord : IDisposable
     /// <param name="S">The SHA-1 of what was written (lowercase hex).</param>
     /// <param name="N">How many bytes were written.</param>
     /// <param name="D">A folder this download made, by its path in the download's folder.</param>
-    internal sealed record Line(string? P = null, string? L = null, string? R = null, string? S = null, long N = 0, string? D = null);
+    internal sealed record Line(string? P = null, string? L = null, string? R = null, string? S = null, long N = 0, string? D = null, string? Requested = null, string? OldestNote = null);
 
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault };
 
@@ -164,12 +164,12 @@ internal sealed class FolderDownloadRecord : IDisposable
     public void Made(string relative) => Write(JsonSerializer.Serialize(new Line(D: relative), Json));
 
     /// <summary>A file that arrived whole, as the Drive file and version it is, with the SHA-1 of what was written.</summary>
-    public void Arrived(string relative, string fileId, string? revisionId, string sha1, long size)
+    public void Arrived(string relative, string fileId, string? revisionId, string sha1, long size, string? requested = null, string? oldestNote = null)
     {
         if (revisionId is { Length: > 0 })
         {
             // A file whose version the Drive did not name is fetched again by a resumed download: there is nothing to know it by.
-            Write(JsonSerializer.Serialize(new Line(P: relative, L: fileId, R: revisionId, S: sha1, N: size), Json));
+            Write(JsonSerializer.Serialize(new Line(P: relative, L: fileId, R: revisionId, S: sha1, N: size, Requested: requested, OldestNote: oldestNote), Json));
         }
     }
 

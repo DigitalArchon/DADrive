@@ -177,10 +177,23 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.AcceptHeldChangesAsync([.. Params<HeldChangesRequest>().Changes.Select(c => (c.Id, c.Token))], ct);
                 return null;
 
+            case Methods.LookForCopy:
             case Methods.LookForRestore:
             {
                 var request = Params<RestoreRequest>();
+                if ((method == Methods.LookForCopy) != (request.CopyTo is not null))
+                {
+                    throw new ServiceException("Choose the folder to make the copy in and preview it again.");
+                }
+
                 service.LookForRestore(request.FolderId, request.MomentUtc, request.CopyTo);
+                return null;
+            }
+
+            case Methods.StartCopy:
+            {
+                var request = Params<CopyStartRequest>();
+                service.StartCopy(request.FolderId, request.MomentUtc, request.CopyTo, request.OldestIfGone);
                 return null;
             }
 

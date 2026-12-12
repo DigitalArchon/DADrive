@@ -61,8 +61,11 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Equal(copies, looked.CopyTo);
         Assert.Empty(Directory.EnumerateFileSystemEntries(copies));
 
-        // Made on the user's word.
-        service.StartRestore(folderId);
+        // Only a confirmation of this copy may start it.
+        Assert.Throws<ServiceException>(() => service.StartRestore(folderId));
+        Assert.Throws<ServiceException>(() => service.StartCopy(folderId, moment.AddMinutes(1), copies));
+        Assert.Throws<ServiceException>(() => service.StartCopy(folderId, moment, local));
+        service.StartCopy(folderId, moment, copies);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
         var said = done.Text + " | " + string.Join("; ", done.Details);
         Assert.True(done.Stage == "done", said);
@@ -116,7 +119,7 @@ public sealed class RestoreCopyTests : IDisposable
 
         var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
         await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
-        service.StartRestore(folderId, oldestIfGone: true);
+        service.StartCopy(folderId, moment, copies, oldestIfGone: true);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
         Assert.Contains("note.txt: it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)", done.Details);
@@ -143,10 +146,105 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Contains("is not there", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
 
         service.DismissRestore();
+        service.LookForRestore(folderId, moment, _drive.Paths.RuntimeDirectory);
+        Assert.Contains("DA Drive's own folders", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
+        service.DismissRestore();
         Assert.Throws<ServiceException>(() => service.LookForRestore(folderId, moment, "relative/place"));
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Equal(["Sub", "a.txt"], Directory.EnumerateFileSystemEntries(local).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(local, "Sub")));
+    }
+
+    [Fact]
+    public async Task A_known_empty_folder_can_be_copied()
+    {
+        var (service, _, _, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new());
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var ready = await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => !r.NothingToPutBack);
+        Assert.Contains("empty folder", ready.Text, StringComparison.Ordinal);
+        service.StartCopy(folderId, moment, copies);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        Assert.Equal("done", done.Stage);
+        Assert.Empty(Directory.GetFileSystemEntries(done.CopyPath!));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_destination_replaced_after_preview_is_left_alone(bool insideSync)
+    {
+        var (service, local, _, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["a.txt"] = "a" });
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("1 file", StringComparison.Ordinal));
+        Directory.Move(copies, copies + "-original");
+        if (insideSync)
+        {
+            Directory.CreateSymbolicLink(copies, local);
+        }
+        else
+        {
+            Directory.CreateDirectory(copies);
+        }
+
+        service.StartCopy(folderId, moment, copies);
+        var result = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done");
+        Assert.Contains(insideSync ? "inside a sync folder" : "destination folder has changed", result.Text, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateDirectories(copies));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resuming_a_copy_accounts_for_substituted_versions(bool keepOldest)
+    {
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["saved.txt"] = "first", ["wait.txt"] = "wait" });
+        await using var lifetime = service;
+        var files = await service.ListDriveAsync(remote, Ct);
+        var saved = _drive.Proton.Drive.Find(files.Single(f => f.Name == "saved.txt").Id)!;
+        var wait = _drive.Proton.Drive.Find(files.Single(f => f.Name == "wait.txt").Id)!;
+        var waitBlob = "/storage/blobs/" + wait.Active!.Blocks.Values.Single().BlobId;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var preview = await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        Assert.True(preview.VersionsUnforeseen > 0);
+
+        await using var web = await _drive.SignInAsync();
+        var later = _drive.Folder.Combine("later.txt");
+        await File.WriteAllTextAsync(later, "different length", Ct);
+        await web.Browser.UploadNewVersionAsync(saved.Id, later, null, Ct);
+        saved.Revisions.Remove(saved.Revisions.First(r => r.Id != saved.ActiveRevisionId));
+        var substituteBlob = "/storage/blobs/" + saved.Active!.Blocks.Values.Single().BlobId;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = r => r.RequestUri!.AbsolutePath == waitBlob ? release.Task : null;
+        try
+        {
+            service.StartCopy(folderId, moment, copies, oldestIfGone: true);
+            await _drive.WaitUntilAsync(() => Directory.EnumerateFiles(copies, "saved.txt", SearchOption.AllDirectories).Any(), "the substitute was written");
+            service.StopRestore();
+            var stopped = await RestoreSteps.RestoreReachesAsync(_drive, service, "stopped", "failed");
+            Assert.True(stopped.CanResume, stopped.Text);
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+        }
+
+        var requests = _drive.Proton.Requests.Count(r => r.Uri.AbsolutePath == substituteBlob);
+        if (!keepOldest)
+        {
+            service.DismissRestore();
+            await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        }
+
+        service.StartCopy(folderId, moment, copies);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        Assert.Equal("done", done.Stage);
+        var copy = Path.Combine(done.CopyPath!, "saved.txt");
+        Assert.Equal(keepOldest, File.Exists(copy));
+        Assert.Contains(done.Details, d => d.StartsWith("saved.txt:", StringComparison.Ordinal) && d.Contains("given the oldest", StringComparison.Ordinal) == keepOldest);
+        Assert.Equal(requests, _drive.Proton.Requests.Count(r => r.Uri.AbsolutePath == substituteBlob));
     }
 
     [Fact]
@@ -171,7 +269,7 @@ public sealed class RestoreCopyTests : IDisposable
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = 0;
         _drive.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && filmBlobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
-        service.StartRestore(folderId);
+        service.StartCopy(folderId, moment, copies);
         string? part = null;
         await _drive.WaitUntilAsync(
             () => (part = Directory.EnumerateDirectories(copies).SingleOrDefault()) is not null && Directory.GetFiles(part, "film *").Length == 2 && Volatile.Read(ref sent) > 2,
@@ -190,13 +288,13 @@ public sealed class RestoreCopyTests : IDisposable
 
         // Started again: only the other four are fetched, and the copy gets its name.
         var blobsBefore = _drive.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath));
-        service.StartRestore(folderId);
+        service.StartCopy(folderId, moment, copies);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
         Assert.Equal(4, _drive.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath)) - blobsBefore);
         Assert.Equal(tree, RestoreCopySteps.Snapshot(done.CopyPath!));
         Assert.False(Directory.Exists(part));
-        Assert.Throws<ServiceException>(() => service.StartRestore(folderId));
+        Assert.Throws<ServiceException>(() => service.StartCopy(folderId, moment, copies));
     }
 }
 
@@ -226,7 +324,7 @@ public sealed class EncryptedRestoreCopyTests : EncryptedFolderSyncBase
 
         var copies = Directory.CreateDirectory(A.Folder.Combine("Copies")).FullName;
         await RestoreCopySteps.LookUntilAsync(A, a, folder.Id, moment, copies, r => r.Text.Contains("4 files in 2 folders", StringComparison.Ordinal));
-        a.StartRestore(folder.Id);
+        a.StartCopy(folder.Id, moment, copies);
         var done = await RestoreSteps.RestoreReachesAsync(A, a, "done", "failed", "stopped");
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
         Assert.Equal(before, RestoreCopySteps.Snapshot(done.CopyPath!));

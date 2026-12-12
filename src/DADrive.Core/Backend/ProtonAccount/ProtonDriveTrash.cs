@@ -34,7 +34,7 @@ internal interface IDriveTrash
 
     /// <summary>
     /// Whether a file is in the trash now: by itself, or in a folder that is (only the folder is listed in the trash then).
-    /// False for one that is not, that is gone for good, or that cannot be read or does not check out.
+    /// False for one outside the trash or gone for good. A failed lookup propagates.
     /// </summary>
     Task<bool> HoldsFileAsync(string id, CancellationToken cancellationToken);
 }
@@ -287,9 +287,9 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
 
             return false;
         }
-        catch (Exception ex) when (IsOfOneItem(ex) || ex is ProtonApiException)
+        catch (ProtonApiException ex) when (ex.Code == 2501)
         {
-            // Not there (Proton's answer for an item deleted for good), or not readable: not one to fetch.
+            // Proton confirms the node is absent. A failed lookup must remain retryable.
             return false;
         }
     }

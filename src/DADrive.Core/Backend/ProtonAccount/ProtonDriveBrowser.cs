@@ -268,7 +268,7 @@ internal sealed class ProtonDriveBrowser(
         return await versions.ListAsync(fileId, current.RevisionId, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null)
+    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null)
     {
         if (versions is null)
         {
@@ -303,7 +303,7 @@ internal sealed class ProtonDriveBrowser(
         return await versions.ListAsync(fileId, currentVersionId: null, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null)
+    public async Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null)
     {
         if (versions is null)
         {
@@ -335,12 +335,13 @@ internal sealed class ProtonDriveBrowser(
     /// One version of a file, by the Drive's name for it, to a local path that does not exist yet: checked as it comes,
     /// decrypted with <paramref name="key"/> where the file is in an encrypted folder, and given its name only once whole.
     /// </summary>
-    private static async Task DownloadRevisionAsync(IDriveVersions versions, string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named, DateTime? lastWriteTimeUtc)
+    private static async Task DownloadRevisionAsync(IDriveVersions versions, string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named, DateTime? lastWriteTimeUtc)
     {
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
         var hasName = false;
         string digest;
+        long length;
         try
         {
             await using (var destination = new FileStream(temporary, new FileStreamOptions
@@ -377,6 +378,7 @@ internal sealed class ProtonDriveBrowser(
 
                 // What was written, in plain: what a folder download knows the file by when it is resumed.
                 digest = Convert.ToHexStringLower(guarded.Digest());
+                length = guarded.Written;
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
                 destination.Flush(flushToDisk: true);
             }
@@ -391,7 +393,7 @@ internal sealed class ProtonDriveBrowser(
             // Never over an existing file: the name must still be free when the download is complete.
             DownloadTemporary.GiveName(temporary, localFilePath);
             hasName = true;
-            named?.Invoke(digest);
+            named?.Invoke(digest, length);
         }
         finally
         {
