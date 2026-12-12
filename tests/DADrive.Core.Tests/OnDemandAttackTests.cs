@@ -100,12 +100,17 @@ public abstract class OnDemandAttackTestsBase : HostileServerTestsBase
     /// Whether a program is waiting in its open of a file through the mount: in the openat system call (257 on x86-64),
     /// asleep in FUSE's wait for the mount's answer.
     /// </summary>
+    /// <summary>
+    /// Whether the program is asleep in an open (openat), waiting on the mount. Not by the kernel function it waits in
+    /// (<c>wchan</c>): it was <c>request_wait_answer</c> on Fedora's kernel, and not on CachyOS's, built with another
+    /// compiler, where the test then waited for something that had long happened.
+    /// </summary>
     private protected static bool IsOpening(Process program)
     {
         try
         {
             return File.ReadAllText($"/proc/{program.Id}/syscall").StartsWith("257 ", StringComparison.Ordinal)
-                && File.ReadAllText($"/proc/{program.Id}/wchan") == "request_wait_answer";
+                && File.ReadLines($"/proc/{program.Id}/status").Any(line => line.StartsWith("State:", StringComparison.Ordinal) && (line.Contains("(sleeping)", StringComparison.Ordinal) || line.Contains("(disk sleep)", StringComparison.Ordinal)));
         }
         catch (IOException)
         {
