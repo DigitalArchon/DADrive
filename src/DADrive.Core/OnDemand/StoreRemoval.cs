@@ -100,7 +100,11 @@ internal static class StoreRemoval
     /// For tests: called before the folder a file was kept in is written to its disk, and gives the error the disk is
     /// to have answered with (0: none, the disk is asked), or throws.
     /// </param>
-    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null)
+    /// <param name="renameAnswered">
+    /// For tests: the error the disk is to have answered with when a copied file is given its name by a rename that
+    /// writes over nothing (0: none, the disk is asked).
+    /// </param>
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null, Func<int>? renameAnswered = null)
     {
         using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
@@ -166,7 +170,7 @@ internal static class StoreRemoval
                         continue;
                     }
 
-                    Move(folder, name, file, target, ref copyBuffer, ref parentsSynced, cancellationToken, beforeDirectorySync);
+                    Move(folder, name, file, target, ref copyBuffer, ref parentsSynced, cancellationToken, beforeDirectorySync, renameAnswered);
                     count++;
                     afterEach?.Invoke(name);
                 }
@@ -290,7 +294,7 @@ internal static class StoreRemoval
         return state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc) ? Content.Synced : Content.Unsynced;
     }
 
-    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Func<int>? beforeDirectorySync)
+    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Func<int>? beforeDirectorySync, Func<int>? renameAnswered)
     {
         if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
         {
@@ -303,7 +307,7 @@ internal static class StoreRemoval
         var errno = Marshal.GetLastPInvokeError();
         if (errno == Libc.EXDEV)
         {
-            errno = Copy(file, target, name, copyBuffer ??= new byte[1 << 20], cancellationToken);
+            errno = Copy(file, target, name, copyBuffer ??= new byte[1 << 20], cancellationToken, renameAnswered);
         }
 
         if (errno == Libc.EEXIST && !IsSame(file, target, name, cancellationToken))
@@ -397,7 +401,7 @@ internal static class StoreRemoval
     }
 
     /// <summary>Copies under a fresh name and publishes the completed file without replacing anything.</summary>
-    private static unsafe int Copy(SafeFd file, SafeFd target, string name, byte[] buffer, CancellationToken cancellationToken)
+    private static unsafe int Copy(SafeFd file, SafeFd target, string name, byte[] buffer, CancellationToken cancellationToken, Func<int>? renameAnswered)
     {
         var stat = LinuxFs.Describe(file);
         // A file found after a restart might be the user's only copy, even if its name looks
@@ -455,9 +459,23 @@ internal static class StoreRemoval
                 throw new KeptPlaceTakenException(temporary);
             }
 
-            published = Libc.RenameAt2(target.Value, temporary, target.Value, name, Libc.RENAME_NOREPLACE) == 0;
+            var errno = renameAnswered?.Invoke() ?? 0;
+            if (errno == 0)
+            {
+                published = Libc.RenameAt2(target.Value, temporary, target.Value, name, Libc.RENAME_NOREPLACE) == 0;
+                errno = published ? 0 : Marshal.GetLastPInvokeError();
+            }
 
-            return published ? 0 : Marshal.GetLastPInvokeError();
+            if (errno is Libc.EINVAL or Libc.ENOSYS or Libc.EOPNOTSUPP)
+            {
+                // The disk has no rename that writes over nothing (NFS has none, nor NTFS, sshfs and others that
+                // are FUSE programs). A second name for the file is as sure: no disk makes one over a name that is
+                // taken. The first name then goes, below. (It was a failure, and at every go: the files were copied
+                // again each time and never let go of, so a folder kept on such a disk could not be removed.)
+                errno = Libc.LinkAt(target.Value, temporary, target.Value, name, 0) == 0 ? 0 : Marshal.GetLastPInvokeError();
+            }
+
+            return errno;
         }
         finally
         {

@@ -690,7 +690,9 @@ The trial was folded into the building, each question answered by a test or on t
     one fixed name was deleted wherever it was found, and a file of the user's with that name,
     kept in an earlier go, went at the next. The file, its name and the folders above are written
     to the disk before the store's copy goes. A disk with no way to write a folder's names, and
-    a folder above that cannot be read, end that step and not the removal.
+    a folder above that cannot be read, end that step and not the removal; a disk whose rename
+    cannot refuse to write over a file (NFS, NTFS through ntfs-3g, sshfs) gets the file its name
+    as a second link, which is never made over a name that is taken.
   - *A mount belongs to a session.* A keeper is made only under the lock sign-out holds, for the
     session that asked, the account the folders are for and a folder not being removed: a
     "Mount again" that arrived after signing out mounted the store again. And it is made when the

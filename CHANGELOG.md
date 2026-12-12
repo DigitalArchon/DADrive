@@ -53,8 +53,9 @@ content and interrupted work; what they changed in the new features is said with
     deleted; DA Drive finishes it at its next start, or when you choose **Stop syncing** again. Nothing mounted
     inside DA Drive's own copy is touched. Kept on another disk, a file is copied there under a name of its own, and
     DA Drive lets go of its own copy only once the file, its name and its folders are written to that disk; a file
-    of yours that happens to have such a name is never taken for a leftover of an earlier go. A disk that has no way
-    to write a folder's names, or a folder above that you may not list, does not stop the files being kept.
+    of yours that happens to have such a name is never taken for a leftover of an earlier go. Files are kept on any
+    disk: one that has no way to write a folder's names, or whose rename cannot refuse to write over a file (NFS,
+    NTFS, sshfs), or a folder above that you may not list, does not stop it.
   - *Freeing a file's space never empties an edit.* The file is looked at again once no program can have it open, a
     file opened to be replaced is emptied only once its lock is held (an open that fails leaves it as it was), and
     **Keep** or **Free up space** chosen while a file is arriving stays chosen.

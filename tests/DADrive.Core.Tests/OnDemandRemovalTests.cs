@@ -320,6 +320,44 @@ public sealed class OnDemandRemovalTests : IDisposable
     }
 
     /// <summary>
+    /// A disk whose rename cannot be told to write over nothing (NFS, NTFS through ntfs-3g, sshfs) gets the copied
+    /// file its name as a second name for it, which is never made over a name that is taken: the file is kept, the
+    /// name it was copied under is gone, and a file of that name already there is still not written over. (The
+    /// rename's refusal was a failure, at every go: such a folder could never be removed.)
+    /// </summary>
+    [Theory]
+    [InlineData(22)] // EINVAL
+    [InlineData(38)] // ENOSYS
+    [InlineData(95)] // EOPNOTSUPP
+    public void A_disk_whose_rename_cannot_refuse_to_write_over_still_has_files_kept_on_it_and_nothing_written_over(int answered)
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system");
+        var shown = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            PutEdited(Path.Combine(Store, "sub", "edit.txt"), "edited");
+            PutSynced(Path.Combine(Store, "taken.txt"), "the store's");
+            File.WriteAllText(Path.Combine(shown, "taken.txt"), "the user's, put there since");
+
+            var taken = Assert.Throws<KeptPlaceTakenException>(() => StoreRemoval.Keep(Store, shown, true, null, Ct, renameAnswered: () => answered));
+            Assert.Equal("taken.txt", taken.Name);
+            Assert.Equal("the user's, put there since", File.ReadAllText(Path.Combine(shown, "taken.txt")));
+            Assert.Equal("the store's", File.ReadAllText(Path.Combine(Store, "taken.txt")));
+
+            File.Delete(Path.Combine(shown, "taken.txt"));
+            StoreRemoval.Keep(Store, shown, true, null, Ct, renameAnswered: () => answered);
+            Assert.Empty(FilesBelow(Store));
+            Assert.Equal(["sub/edit.txt", "taken.txt"], FilesBelow(shown));
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(shown, "sub", "edit.txt")));
+            Assert.Equal("the store's", File.ReadAllText(Path.Combine(shown, "taken.txt")));
+        }
+        finally
+        {
+            Directory.Delete(shown, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The folders above where the files are kept are written to the disk too, as far up as they can be opened. One
     /// the user may pass through and not read (a /home that others cannot list) cannot be, and ends the walk; it does
     /// not stop the files being kept. (It did: every go copied them again and failed there.)
