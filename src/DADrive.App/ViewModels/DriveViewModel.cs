@@ -716,7 +716,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -747,7 +747,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion)])
         {
             OnPropertyChanged(name);
         }
@@ -843,7 +843,7 @@ public sealed partial class DriveViewModel : PageViewModel
         if (kind is null)
         {
             item.TakeAsNotADocument();
-            foreach (var name in (string[])[nameof(CanDownload), nameof(SelectedIsDocument), nameof(SelectedIsOwnFile), nameof(SelectedIsFile)])
+            foreach (var name in (string[])[nameof(CanDownload), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedIsOwnFile), nameof(SelectedIsFile)])
             {
                 OnPropertyChanged(name);
             }
@@ -1103,6 +1103,47 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>How an address is opened in the browser; a test sees what would be opened instead.</summary>
     internal Action<string> OpenAddress { get; set; } = Desktop.OpenDocument;
+
+    /// <summary>The one item selected is a Proton Doc of the user's own Drive: it can be written as Markdown here.</summary>
+    public bool SelectedCanExport => SelectedIsDocument && InOwnFolder && Selected is { Info.Document: "doc" };
+
+    /// <summary>The name offered for a document written as Markdown: its own, with ".md" in place of ".protondoc".</summary>
+    public static string MarkdownName(string name)
+    {
+        var stem = name.EndsWith(".protondoc", StringComparison.OrdinalIgnoreCase) ? name[..^".protondoc".Length] : name;
+        return (stem.Length > 0 ? stem : "Document") + ".md";
+    }
+
+    /// <summary>
+    /// Writes the selected Proton Doc as Markdown into a new file, read and checked by the service; says what it could
+    /// not check of it.
+    /// </summary>
+    public async Task ExportDocumentAsync(DriveItemViewModel item, string path)
+    {
+        DocumentExportInfo? result = null;
+        if (!await TryAsync(async () => result = await Service.CallAsync<DocumentExportInfo>(Methods.ExportDocument, new DocumentExportRequest(item.Info.Id, path), TimeSpan.FromSeconds(110))) || result is null)
+        {
+            return;
+        }
+
+        var said = new List<string> { $"\"{DisplayText.Safe(item.Name)}\" is written as Markdown to {DisplayText.Safe(System.IO.Path.GetFileName(path))}." };
+        if (result.Unchecked.Count > 0)
+        {
+            said.Add($"It holds changes by {string.Join(", ", result.Unchecked.Select(DisplayText.Safe))} that DA Drive could not check: it has no key of theirs it trusts (only people proven editors of what you share are).");
+        }
+
+        if (result.Anonymous > 0)
+        {
+            said.Add($"{(result.Anonymous == 1 ? "One change was" : $"{result.Anonymous:N0} changes were")} made by someone without a Proton account, through a public link: unsigned.");
+        }
+
+        if (result.Incomplete)
+        {
+            said.Add("Some changes build on others Proton's Docs service did not hand out, so what they wrote is missing. Open the document in the browser for a moment and export it again.");
+        }
+
+        Report(string.Join(" ", said));
+    }
 
     /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
     public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };

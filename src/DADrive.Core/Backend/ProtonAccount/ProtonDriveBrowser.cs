@@ -22,8 +22,20 @@ internal sealed class ProtonDriveBrowser(
     IDriveVersions? versions = null,
     IDriveTrash? trash = null,
     Func<string, CancellationToken, Task<string?>>? documentKindAsync = null,
-    ProtonDriveSharing? sharing = null) : IDriveBrowser
+    ProtonDriveSharing? sharing = null,
+    ProtonDocsReader? docs = null) : IDriveBrowser
 {
+    public async Task<DocumentContent> ReadDocumentAsync(string id, CancellationToken cancellationToken)
+    {
+        if (docs is null || IsSharedWithMe(id))
+        {
+            throw new NotSupportedException("Only Proton Docs of your own Drive are read here");
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        return await docs.ReadAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<DriveLink?> GetLinkAsync(string id, CancellationToken cancellationToken)
     {
         await clientAsync(cancellationToken).ConfigureAwait(false);

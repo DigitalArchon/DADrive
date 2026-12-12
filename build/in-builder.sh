@@ -136,8 +136,9 @@ if [ -z "$image" ]; then
 fi
 
 # What the run may write. A step that downloads: the caches. A step that compiles: Proton's checkouts and the outputs
-# of DA Drive's projects (and the lock files of Proton's projects when they are made again: build-upstream.sh).
-outputs=(upstream)
+# of DA Drive's projects, the reader of Proton Docs (src/dadrive-docs) among them (and the lock files of Proton's
+# projects when they are made again: build-upstream.sh).
+outputs=(upstream src/dadrive-docs/target)
 for project in "$root"/src/*/*.csproj "$root"/tests/*/*.csproj "$root"/third-party/*.csproj; do
     [ -f "$project" ] || continue
     dir=$(dirname "${project#"$root/"}")

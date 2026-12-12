@@ -59,6 +59,7 @@
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
+        <Button Margin="0,0,8,6" Content="Export as Markdown…" Click="ExportDocument" IsVisible="{Binding SelectedCanExport}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
         <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding CanShareHere}" />
         <Button Margin="0,0,8,6" Content="Upload a new version…" Click="UploadSharedVersion" IsVisible="{Binding CanUploadSharedVersion}" />

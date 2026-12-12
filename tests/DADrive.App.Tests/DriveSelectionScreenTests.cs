@@ -721,6 +721,45 @@ public sealed class DriveSelectionScreenTests
     });
 
     [Fact]
+    public Task A_proton_doc_of_ones_own_drive_is_offered_for_export_as_markdown_and_what_was_not_checked_is_said() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive["root"].Add(new DriveItemInfo("d1", "root", "Meeting notes.protondoc", false, 0, null, Document: "doc"));
+        service.Drive["root"].Add(new DriveItemInfo("s1", "root", "Budget.protonsheet", false, 0, null, Document: "sheet"));
+        service.DocumentAddresses["d1"] = "https://docs.proton.me/doc?type=doc&mode=open&volumeId=v1&linkId=d1";
+        service.DocumentAddresses["s1"] = "https://docs.proton.me/doc?type=sheet&mode=open&volumeId=v1&linkId=s1";
+        service.DocumentExports["d1"] = new DocumentExportInfo(12, ["someone@proton.me"], 2, false);
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        DriveItemViewModel Item(string name) => drive.Items.Single(i => i.Name == name);
+        Button? Named(string text) => window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b => b.IsEffectivelyVisible
+            && (Equals(b.Content, text) || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text)));
+
+        // A Sheet is not written as Markdown; a Doc is, under its own name with ".md".
+        drive.Selected = Item("Budget.protonsheet");
+        Headless.Settle();
+        Assert.Null(Named("Export as Markdown…"));
+        drive.Selected = Item("Meeting notes.protondoc");
+        Headless.Settle();
+        Assert.NotNull(Named("Export as Markdown…"));
+        Assert.Equal("Meeting notes.md", DriveViewModel.MarkdownName("Meeting notes.protondoc"));
+        Headless.Screenshot(window, "10l2-drive-proton-doc-export");
+
+        await drive.ExportDocumentAsync(Item("Meeting notes.protondoc"), "/home/jamie/Documents/Meeting notes.md");
+        Assert.Equal((Methods.ExportDocument, (object?)new DocumentExportRequest("d1", "/home/jamie/Documents/Meeting notes.md")), service.Calls[^1]);
+        Assert.StartsWith("\"Meeting notes.protondoc\" is written as Markdown to Meeting notes.md.", model.Message, StringComparison.Ordinal);
+        Assert.Contains("someone@proton.me", model.Message, StringComparison.Ordinal);
+        Assert.Contains("2 changes were made by someone without a Proton account", model.Message, StringComparison.Ordinal);
+
+        // Not offered while among several, nor in the trash.
+        drive.SetSelection([Item("Meeting notes.protondoc"), Item("Photos")]);
+        Headless.Settle();
+        Assert.Null(Named("Export as Markdown…"));
+    });
+
+    [Fact]
     public Task A_folder_is_downloaded_with_everything_in_it_and_one_that_cannot_be_read_here_is_not_offered() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

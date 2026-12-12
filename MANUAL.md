@@ -644,6 +644,33 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   even an empty one (`__init__.py`, `.gitkeep`): it keeps its name and its content here, and
   the folder's card says so. Its later edits are then not uploaded, which a server can bring about in other
   ways too; nothing of yours is replaced.
+- **Writing a Doc as Markdown.** Select a Proton Doc of your own Drive on the Drive page and
+  choose **Export as Markdown…**, then where to save it. DA Drive fetches the document from
+  Proton's Docs service, opens it here with the document's key, and writes it into a new file
+  the way Proton's own "Download as Markdown" does: headings, lists and check lists, quotes,
+  code, tables (a divider after a header row, `<br/>` for a line break in a cell), links,
+  bold, italic, strikethrough, highlight and code marks, and `***` for a horizontal rule. An
+  image whose address a Markdown reader can show is kept as `![…](…)`, where Proton's export
+  leaves images out. Nothing is sent back to Proton, and nothing is written over: a file of
+  that name already there is refused. A Sheet is not written as Markdown (download it from the
+  browser), nor is a document shared with you (open it in the browser).
+  - *What is checked.* A document is kept as the list of changes made to it, each encrypted
+    with a key made from the document's own key and the change's author and time, and signed
+    by its author. The document's key is taken only if it is signed by the item's key (or, as
+    older Proton apps signed it, by one of your address keys), so a key the server made for
+    it is refused; a change that does not open with its author and time, or is not signed by
+    them with a key DA Drive knows to be theirs, stops the export. A change by someone DA Drive
+    has no key for that it trusts (you, and people proven editors of what you share) is
+    written, and named when the export ends; a change made through a public link by someone
+    without a Proton account is unsigned, and counted.
+  - *What it cannot see.* Proton's Docs service gathers the newest changes into the document
+    from time to time; until then they are only with its live service, which DA Drive does not
+    connect to. A change made in the last minutes may be missing: open the document in the
+    browser, give it a moment, and export again.
+  - *How it reads.* The changes are Yjs updates, as Proton's editor writes them. A small
+    library of DA Drive's own (`src/dadrive-docs`, in Rust) opens them and merges them with
+    yrs, the Rust implementation of Yjs, so changes two people made at once come out in the
+    order Proton's editor shows them; DA Drive writes the Markdown from that.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs

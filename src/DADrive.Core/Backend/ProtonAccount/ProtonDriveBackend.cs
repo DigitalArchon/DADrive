@@ -70,7 +70,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
         var sharing = new ProtonDriveSharing(api, account.VolumeId);
-        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, sharing);
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, sharing, new ProtonDocsReader(api, account.VolumeId));
 
         // An item signed by someone not proven an editor of one of the user's shares has the shares looked through first.
         if (api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() is TrustedAddressKeys keys)

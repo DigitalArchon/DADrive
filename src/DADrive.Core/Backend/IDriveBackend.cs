@@ -257,6 +257,14 @@ public interface IDriveBrowser
     /// </summary>
     Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 
+    /// <summary>
+    /// A Proton Doc of the user's Drive, read here and written as Markdown (see <c>ProtonAccount.ProtonDocsReader</c>):
+    /// its changes fetched from Proton's Docs service, opened with the document's key and checked against their
+    /// authors' signatures. Refused for anything the Drive does not call a document.
+    /// </summary>
+    Task<ProtonAccount.DocumentContent> ReadDocumentAsync(string id, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive has no Proton Docs");
+
     Task RenameAsync(string id, string newName, CancellationToken cancellationToken);
 
     Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken);

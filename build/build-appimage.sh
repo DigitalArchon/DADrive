@@ -247,7 +247,7 @@ mkdir -p "$lib/dolphin"
 cp -a "${DADRIVE_DOLPHIN_BUILT:?the Dolphin plugin is built before the builder runs this}/." "$lib/dolphin/"
 
 # Every other component's licence and notices, from what was published and what went into the crypto library.
-"$dotnet" run "$root/build/notices.cs" -- "$work/THIRD-PARTY-NOTICES.txt" "$root/upstream/proton-crypto-ffi.metadata.json" \
+"$dotnet" run "$root/build/notices.cs" -- "$work/THIRD-PARTY-NOTICES.txt" "$root/upstream/proton-crypto-ffi.metadata.json,$root/src/dadrive-docs/target/dadrive-docs.metadata.json" \
     "${NUGET_PACKAGES:-$HOME/.nuget/packages}" "$lib/app/dadrive.deps.json" "$lib/daemon/dadrive-daemon.deps.json"
 
 install -D -m 755 "$root/build/appimage/AppRun" "$appdir/AppRun"

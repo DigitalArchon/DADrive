@@ -141,6 +141,20 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void ExportDocument(object? sender, RoutedEventArgs e)
+    {
+        // What was selected when the dialog opened: the page may have moved on by the time it closes.
+        if (Model is not { SelectedCanExport: true, Selected: { } document } model)
+        {
+            return;
+        }
+
+        if (await SaveAsAsync("Export as Markdown", DriveViewModel.MarkdownName(document.Name)) is { } path)
+        {
+            await model.ExportDocumentAsync(document, path);
+        }
+    }
+
     private async void Download(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model || !model.CanDownload)

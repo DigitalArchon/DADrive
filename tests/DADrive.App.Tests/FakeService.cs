@@ -138,6 +138,7 @@ internal sealed class FakeService : IServiceClient
             Methods.DocumentKind => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) is { } address
                 ? (address.Contains("type=sheet", StringComparison.Ordinal) ? "sheet" : "doc")
                 : null,
+            Methods.ExportDocument => DocumentExports.GetValueOrDefault(((DocumentExportRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
@@ -246,6 +247,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>Where each Proton Doc or Sheet opens, by item; an item not here is refused as not being one.</summary>
     public Dictionary<string, string> DocumentAddresses { get; } = [];
+
+    /// <summary>What writing each Proton Doc as Markdown answers.</summary>
+    public Dictionary<string, DocumentExportInfo> DocumentExports { get; } = [];
 
     private readonly List<string> _listings = [];
 

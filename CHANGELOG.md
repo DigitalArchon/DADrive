@@ -22,6 +22,13 @@ then is listed under it.
   not all arrive now knows every file that did not, not only the first. The list saved is the one that was on show
   when you pressed the button: if another put-back or copy has ended by the time you chose a place, nothing is saved
   and DA Drive says so.
+- **A Proton Doc can be written as Markdown**: **Export as Markdown…** on the Drive page, for a Doc of your own Drive.
+  The document is read here, from Proton's Docs service, and written the way Proton's own "Download as Markdown"
+  writes it (images whose address can be shown are kept, where Proton's leaves them out). Its key is taken only if
+  it is signed by the item's key or yours, and every change in it is checked against its author's signature before
+  anything is written; changes by people DA Drive has no trusted key for are written and named. A small Rust library
+  of DA Drive's own does the reading, with yrs, the Rust implementation of Yjs, built in the pinned builder with
+  its crates locked by checksum.
 
 ### Changed
 

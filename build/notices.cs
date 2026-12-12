@@ -6,7 +6,10 @@
 // home, and the licence and notice files it carries. A text that several carry (the Apache licence, say) is written out
 // once and referred to by number. The same inputs always give the same file. Run by build/build-appimage.sh:
 //
-//   dotnet run build/notices.cs -- <output> <cargo metadata JSON> <NuGet packages folder> <deps.json>...
+//   dotnet run build/notices.cs -- <output> <cargo metadata JSON>[,<cargo metadata JSON>...] <NuGet packages folder> <deps.json>...
+//
+// Several Rust libraries' metadata are given separated by commas (Proton's crypto library, DA Drive's reader of Proton
+// Docs). A library of DA Drive's own (GPL-3.0-or-later, as DA Drive) is not a third party's: its crates are listed, not it.
 
 // Run as it is, not compiled ahead of time (a program run this way is by default, and would download the compiler's
 // packages, which no lock file pins); it uses no packages at all, so it restores nothing.
@@ -19,7 +22,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 
 var output = args[0];
-var cargoMetadata = args[1];
+var cargoMetadata = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries);
 var packagesRoot = args[2];
 var depsFiles = args[3..];
 
@@ -64,8 +67,10 @@ foreach (var deps in depsFiles)
     }
 }
 
-// --- Rust crates, from the crate's dependency graph.
-using (var metadata = JsonDocument.Parse(File.ReadAllText(cargoMetadata)))
+// --- Rust crates, from each library's dependency graph.
+foreach (var cargoFile in cargoMetadata)
+{
+using (var metadata = JsonDocument.Parse(File.ReadAllText(cargoFile)))
 {
     var root = metadata.RootElement;
     var packages = root.GetProperty("packages").EnumerateArray().ToDictionary(p => p.GetProperty("id").GetString()!);
@@ -99,8 +104,15 @@ using (var metadata = JsonDocument.Parse(File.ReadAllText(cargoMetadata)))
         var folder = Path.GetDirectoryName(Text("manifest_path")!)!;
         var authors = package.GetProperty("authors").EnumerateArray().Select(a => a.GetString()).ToList();
         var licence = Text("license") ?? (Text("license_file") is { } file ? $"see {file}" : "not stated");
+        if (name.StartsWith("dadrive-", StringComparison.Ordinal))
+        {
+            // DA Drive's own.
+            continue;
+        }
+
         entries.TryAdd($"Rust {name} {version}", Entry($"{name} {version} (Rust crate)", licence, authors.Count > 0 ? string.Join(", ", authors) : null, Text("repository"), LicenceFiles(folder), licence));
     }
+}
 }
 
 // --- Fonts built into the packages' DLLs (once the crates have given the Apache text some of them refer to).

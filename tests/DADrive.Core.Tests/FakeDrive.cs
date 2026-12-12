@@ -211,7 +211,7 @@ internal sealed partial class FakeDrive
 
         var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
 
-        if ((FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json)) is { } sharing)
+        if ((FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json) ?? DocsAnswer(method, parts)) is { } sharing)
         {
             return sharing;
         }

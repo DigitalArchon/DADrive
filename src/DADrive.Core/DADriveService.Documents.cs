@@ -37,6 +37,103 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
+    /// How long reading a document and writing its Markdown may take in all: under the two minutes a request to the
+    /// service has, so that the answer says what happened.
+    /// </summary>
+    internal TimeSpan ExportLimit { get; set; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// Writes a Proton Doc of the Drive as Markdown into a new file: read and checked here (<see cref="IDriveBrowser.ReadDocumentAsync"/>),
+    /// written beside its name first and given it when whole, never over something there.
+    /// </summary>
+    public async Task<DocumentExportInfo> ExportDocumentAsync(string itemId, string localPath, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(itemId);
+        if (string.IsNullOrWhiteSpace(localPath) || !Path.IsPathRooted(localPath))
+        {
+            throw new ServiceException("Give the full path of the file to write.");
+        }
+
+        var target = Path.GetFullPath(localPath);
+        ThrowIfBadName(Path.GetFileName(target));
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limited.CancelAfter(ExportLimit);
+        try
+        {
+            var kind = await Browse(browser => browser.DocumentKindAsync(itemId, limited.Token), limited.Token).ConfigureAwait(false);
+            if (kind == ProtonDocuments.Sheet)
+            {
+                throw new ServiceException("A Proton Sheet is not written as Markdown: open it in the browser, and download it from there.");
+            }
+
+            if (kind != ProtonDocuments.Doc)
+            {
+                throw new ServiceException(NotADocumentText);
+            }
+
+            var content = await Browse(browser => browser.ReadDocumentAsync(itemId, limited.Token), limited.Token).ConfigureAwait(false);
+            var bytes = System.Text.Encoding.UTF8.GetBytes(content.Markdown.Length > 0 ? content.Markdown + "\n" : "");
+
+            // On a thread of its own, and let go of past the limit: the folder may be on a share that no longer answers.
+            var writing = Task.Run(() => WriteNewFile(target, bytes, limited.Token), CancellationToken.None);
+            _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            await writing.WaitAsync(limited.Token).ConfigureAwait(false);
+
+            return new DocumentExportInfo(content.Updates, content.Unchecked, content.Anonymous, content.Incomplete);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ServiceException("Reading the document, or writing its file, took too long, so it was given up. Try again, or write it to another folder.");
+        }
+    }
+
+    /// <summary>A new file of the given content, whole or not at all, and never over something there.</summary>
+    private static void WriteNewFile(string target, byte[] content, CancellationToken cancellationToken)
+    {
+        var folder = Path.GetDirectoryName(target);
+        if (folder is null || !Directory.Exists(folder))
+        {
+            throw new ServiceException("The folder to write into is not there.");
+        }
+
+        if (File.Exists(target) || Directory.Exists(target))
+        {
+            throw new ServiceException($"There is already something called \"{Path.GetFileName(target)}\" in that folder, and DA Drive does not write over it. Choose another name.");
+        }
+
+        var temporary = Backend.DownloadTemporary.For(target);
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(content);
+                file.Flush(flushToDisk: true);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                Backend.DownloadTemporary.GiveName(temporary, target);
+            }
+            catch (IOException) when (File.Exists(target))
+            {
+                throw new ServiceException($"Something called \"{Path.GetFileName(target)}\" appeared in that folder meanwhile, and DA Drive does not write over it. Choose another name.");
+            }
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Left as the hidden partial file it is.
+            }
+        }
+    }
+
+    /// <summary>
     /// The same for a file in a sync folder: the engine is asked which Drive item the file is synced with, and the
     /// Drive whether that is a document. The file's content is not read, and its name decides nothing.
     /// </summary>

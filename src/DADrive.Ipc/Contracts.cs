@@ -609,6 +609,13 @@ public static class Methods
     /// </summary>
     public const string DocumentAddressOfPath = "documentAddressOfPath";
 
+    /// <summary>
+    /// Writes a Proton Doc of the Drive as Markdown into a new local file (<see cref="DocumentExportRequest"/>), read
+    /// and checked here; answers with a <see cref="DocumentExportInfo"/>. Refused for a Sheet, or anything else, and
+    /// where something is at the path already.
+    /// </summary>
+    public const string ExportDocument = "exportDocument";
+
     /// <summary>The sync folders, for a file manager's extension: an array of <see cref="SyncRootInfo"/>.</summary>
     public const string SyncRoots = "syncRoots";
 
@@ -962,6 +969,16 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+/// <summary>A Proton Doc of the Drive to write as Markdown, and the new file to write it to (its full path).</summary>
+public sealed record DocumentExportRequest(string Id, string LocalPath);
+
+/// <summary>A Proton Doc written as Markdown, and what could not be checked of it.</summary>
+/// <param name="Changes">How many changes the document was made from.</param>
+/// <param name="Unchecked">Addresses whose changes are in it unchecked: DA Drive has no key of theirs it trusts.</param>
+/// <param name="Anonymous">How many changes were made by someone without an account (through a public link): unsigned.</param>
+/// <param name="Incomplete">Some changes build on others the document did not hold: what they wrote is not in it.</param>
+public sealed record DocumentExportInfo(int Changes, IReadOnlyList<string> Unchecked, int Anonymous, bool Incomplete);
 
 /// <summary>A file or folder on this computer, by its full path.</summary>
 public sealed record LocalPathRequest(string Path);
