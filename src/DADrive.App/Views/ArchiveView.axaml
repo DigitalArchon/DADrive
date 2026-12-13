@@ -1,0 +1,195 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DADrive.App.Controls"
+             xmlns:services="using:DADrive.App.Services"
+             xmlns:vm="using:DADrive.App.ViewModels"
+             x:Class="DADrive.App.Views.ArchiveView"
+             x:DataType="vm:ArchiveViewModel">
+  <DockPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
+      <StackPanel Spacing="2">
+        <TextBlock Classes="h1" Text="Archive" />
+        <TextBlock Classes="muted wrap" Text="Folders of this computer copied to your Drive, to keep there. Each is uploaded once, then left as it is until you bring it up to date." />
+      </StackPanel>
+      <Button Grid.Column="1" Classes="accent" VerticalAlignment="Center" Command="{Binding StartMakingCommand}" IsVisible="{Binding !IsMaking}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <PathIcon Data="{StaticResource PlusIcon}" Width="14" Height="14" />
+          <TextBlock Text="Archive a folder" />
+        </StackPanel>
+      </Button>
+    </Grid>
+
+    <!-- A new archive: the folder, its name, how it is encrypted, and (for a code of its own) the code. -->
+    <ScrollViewer DockPanel.Dock="Top" MaxHeight="520" IsVisible="{Binding IsMaking}" Margin="0,0,0,16" HorizontalScrollBarVisibility="Disabled">
+      <Border Classes="card" Padding="20">
+        <StackPanel Spacing="12">
+          <TextBlock Classes="h2" Text="Archive a folder" />
+          <TextBlock Classes="desc" Text="The folder on this computer" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Text="{Binding LocalPath}" Watermark="/home/you/Old projects" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose…" Click="ChooseLocalFolder" />
+          </Grid>
+
+          <TextBlock FontWeight="SemiBold" Text="On your Drive" Margin="0,6,0,0" />
+          <RadioButton GroupName="ArchiveKind" IsChecked="{Binding IsPlain}" Content="Not encrypted" />
+          <RadioButton GroupName="ArchiveKind" IsChecked="{Binding IsDriveCode}" Content="Encrypted with your DA Drive code" />
+          <RadioButton GroupName="ArchiveKind" IsChecked="{Binding IsOwnCode}" Content="Encrypted with a code of its own" />
+          <TextBlock Classes="small muted wrap" IsVisible="{Binding IsDriveCode}" Text="{Binding DriveCodeHint}" />
+
+          <TextBlock Classes="desc" Text="{Binding NameHint}" Margin="0,6,0,0" />
+          <TextBox Text="{Binding Name}" Watermark="Name of the archive" />
+
+          <!-- A code of its own: made, or chosen; its key kept or forgotten; and kept by the user, whatever else. -->
+          <Border Classes="notice" IsVisible="{Binding IsOwnCode}">
+            <StackPanel Spacing="10">
+              <TextBlock Classes="wrap" Text="Only this code opens the archive: not your DA Drive code, not your Proton password. If it is lost, nothing can open the archive ever again, DA Drive and Proton included." FontWeight="SemiBold" />
+              <RadioButton GroupName="ArchiveCode" IsChecked="{Binding MakesCode}" Content="Make a code for it" />
+              <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding MakesCode}">
+                <SelectableTextBlock Text="{Binding GeneratedCode}" FontFamily="monospace" FontSize="16" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Copy" Command="{Binding CopyCodeCommand}" />
+              </Grid>
+              <RadioButton GroupName="ArchiveCode" IsChecked="{Binding ChoosesPassphrase}" Content="Choose a passphrase" />
+              <StackPanel Spacing="8" IsVisible="{Binding ChoosesPassphrase}">
+                <TextBox Text="{Binding Passphrase}" PasswordChar="{Binding MaskChar}" Watermark="At least 16 characters and 70 estimated bits" />
+                <TextBox Text="{Binding PassphraseAgain}" PasswordChar="{Binding MaskChar}" Watermark="The same passphrase again" />
+                <TextBlock Classes="small muted" Text="{Binding StrengthText}" />
+                <CheckBox IsChecked="{Binding ShowTyped}" Content="Show what I type" />
+              </StackPanel>
+
+              <TextBlock FontWeight="SemiBold" Text="On this computer" Margin="0,6,0,0" />
+              <RadioButton GroupName="ArchiveKey" IsChecked="{Binding KeepsKey}">
+                <TextBlock Classes="wrap" Text="Keep its key here: it opens on this computer without the code, as an encrypted folder does" />
+              </RadioButton>
+              <RadioButton GroupName="ArchiveKey" IsChecked="{Binding ForgetsKey}">
+                <TextBlock Classes="wrap" Text="Forget its key once each upload is done: afterwards not even the names in it can be read here until you type its code" />
+              </RadioButton>
+              <CheckBox IsChecked="{Binding KeptOwnCode}">
+                <TextBlock Classes="wrap" Text="I have written this code down somewhere other than this computer (a password manager, or on paper)" />
+              </CheckBox>
+            </StackPanel>
+          </Border>
+
+          <CheckBox IsChecked="{Binding KeptDriveCode}" IsVisible="{Binding AsksKeptDriveCode}">
+            <TextBlock Classes="wrap" Text="My DA Drive code, or its recovery sheet, is kept somewhere other than this computer" />
+          </CheckBox>
+
+          <!-- What the service says it would do. -->
+          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsPreviewing}">
+            <controls:BusyDots IsActive="{Binding IsPreviewing}" />
+            <TextBlock Classes="small muted" Text="Looking at the folder and the Drive…" />
+          </StackPanel>
+          <TextBlock Classes="wrap" Text="{Binding PreviewText, Converter={x:Static services:DisplayText.Converter}}" />
+          <TextBlock Classes="wrap" Foreground="{DynamicResource WarnBrush}" Text="{Binding PreviewProblem, Converter={x:Static services:DisplayText.Converter}}"
+                     IsVisible="{Binding PreviewProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <Border Classes="attention" IsVisible="{Binding AsksAboutArchives}">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="wrap" Text="There is already a folder called &quot;Archives&quot; at the top of your Drive, made elsewhere. Is it a plain folder, or one of your encrypted folders?" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Margin="0,0,8,0" Content="It is a plain folder" Command="{Binding AnswerArchivesCommand}" CommandParameter="plain" />
+                <Button Content="It is one of my encrypted folders" Command="{Binding AnswerArchivesCommand}" CommandParameter="encrypted" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelMakingCommand}" />
+            <Button Classes="accent" Content="Start archiving" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+
+    <TextBlock DockPanel.Dock="Top" Classes="muted wrap" IsVisible="{Binding ShowsNoArchives}"
+               Text="Nothing is archived yet. An archive is a copy of a folder on your Drive: uploaded once, then left as it is, even if the folder here changes or is deleted, until you bring it up to date. It can be encrypted with your DA Drive code, or with a code of its own." />
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl ItemsSource="{Binding Archives}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="12" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:ArchiveItemViewModel">
+            <Border Classes="card" Padding="16">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <PathIcon Data="{StaticResource ArchiveIcon}" Margin="0,0,12,0" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Spacing="2">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="small muted" Text="{Binding WhereText}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="small muted" Text="{Binding EncryptionText}" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <controls:BusyDots IsActive="{Binding IsBusy}" IsVisible="{Binding IsBusy}" />
+                    <TextBlock Classes="small" Text="{Binding StatusText}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="small muted" Text="{Binding ProgressText}" IsVisible="{Binding IsRunning}" />
+                <TextBlock Classes="small wrap" Foreground="{DynamicResource WarnBrush}" Text="{Binding ProblemText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
+
+                <WrapPanel Orientation="Horizontal">
+                  <Button Margin="0,0,8,6" Classes="accent" Content="Update" Command="{Binding UpdateCommand}" IsVisible="{Binding CanUpdate}"
+                          ToolTip.Tip="Upload what changed in the folder since, and move what was removed from it to the Drive's trash" />
+                  <Button Margin="0,0,8,6" Content="Stop" Command="{Binding StopCommand}" IsVisible="{Binding CanStop}"
+                          ToolTip.Tip="What is up stays; Update goes on from there" />
+                  <Button Margin="0,0,8,6" Content="Unlock…" Command="{Binding StartUnlockCommand}" IsVisible="{Binding CanUnlock}" />
+                  <Button Margin="0,0,8,6" Content="Lock" Command="{Binding LockCommand}" IsVisible="{Binding CanLock}" />
+                  <Button Margin="0,0,8,6" Content="Keep its key here" Command="{Binding KeepKeyCommand}" IsVisible="{Binding CanKeepKey}" />
+                  <Button Margin="0,0,8,6" Content="Forget its key…" Command="{Binding AskToForgetKeyCommand}" IsVisible="{Binding CanForgetKey}" />
+                  <Button Margin="0,0,8,6" Content="Recovery sheet…" Command="{Binding ShowSheetCommand}" IsVisible="{Binding IsOwnCode}" />
+                  <Button Margin="0,0,8,6" Content="Show on the Drive page" Command="{Binding ShowOnDriveCommand}" />
+                  <Button Margin="0,0,8,6" Content="Remove from list…" Command="{Binding AskToRemoveCommand}" />
+                </WrapPanel>
+
+                <Border Classes="notice" IsVisible="{Binding IsAskingCode}">
+                  <StackPanel Spacing="8">
+                    <TextBlock Classes="wrap" Text="{Binding CodeQuestion}" />
+                    <TextBox Text="{Binding TypedCode}" PasswordChar="•" Watermark="Its code, or its passphrase" />
+                    <CheckBox IsChecked="{Binding CodeIsPassphrase}" Content="It is a passphrase I chose" />
+                    <CheckBox IsChecked="{Binding KeepAfterUnlock}" Content="Keep its key on this computer from now on" IsVisible="{Binding IsUnlocking}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                      <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+                      <Button Classes="accent" Content="{Binding CodeButtonLabel}" Command="{Binding ConfirmCodeCommand}" />
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="attention" IsVisible="{Binding IsConfirmingForget}">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding ForgetQuestion}" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                      <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+                      <Button Classes="accent" Content="Forget its key" Command="{Binding ForgetKeyCommand}" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <Border Classes="attention" IsVisible="{Binding IsConfirmingRemove}">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding RemoveQuestion}" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                      <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+                      <Button Classes="accent" Content="Remove from list" Command="{Binding RemoveCommand}" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <Border Classes="notice" IsVisible="{Binding IsShowingSheet}">
+                  <StackPanel Spacing="8">
+                    <SelectableTextBlock Text="{Binding SheetText}" FontFamily="monospace" TextWrapping="Wrap" />
+                    <TextBlock Classes="small muted wrap" Text="{Binding CopyNote}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                      <Button Content="Copy" Command="{Binding CopySheetCommand}" />
+                      <Button Content="Close" Command="{Binding CancelModeCommand}" />
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

@@ -53,7 +53,7 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
         OnPropertyChanged(nameof(CanBeDownloaded));
     }
 
-    public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty)
+    public string SizeText => Info.IsFolder ? (Info.Locked ? "Encrypted, locked" : Info.Encrypted ? "Encrypted" : string.Empty)
         : !IsDocument ? Desktop.Bytes(Info.Size)
         : Info.Document == "sheet" ? "Proton Sheet" : "Proton Doc";
 
@@ -335,7 +335,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion)])
+            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder)])
             {
                 OnPropertyChanged(name);
             }
@@ -966,7 +966,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -997,7 +997,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked)])
         {
             OnPropertyChanged(name);
         }
@@ -1018,8 +1018,66 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete", "empty" or "visit" (a public link someone gave).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(IsChoosingAlbum), nameof(IsConfirmingDeleteAlbum))]
+    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(IsChoosingAlbum), nameof(IsConfirmingDeleteAlbum), nameof(IsUnlockingFolder), nameof(UnlockQuestion))]
     public partial string Mode { get; set; } = string.Empty;
+
+    // --- An encrypted folder that does not open with the DA Drive code here (an archive with a code of its own).
+
+    /// <summary>The one folder selected is an encrypted folder whose key this computer does not have: it can be opened with its own code.</summary>
+    public bool SelectedIsLocked => !HasSeveralSelected && InOwnFolder && Selected is { IsFolder: true, Info.Locked: true };
+
+    /// <summary>The folder at the top of the path was locked when it was opened: what is in it shows held until it is opened with its code.</summary>
+    public bool InLockedFolder => InOwnFolder && Path.Count >= 2 && _lockedFolders.ContainsKey(Path[1].Id);
+
+    /// <summary>Encrypted folders listed as locked, by ID, with how they were listed: what "Open with its code" is offered for once inside.</summary>
+    private readonly Dictionary<string, DriveItemViewModel> _lockedFolders = new(StringComparer.Ordinal);
+
+    public bool IsUnlockingFolder => Mode == "unlock-folder";
+
+    public string UnlockQuestion => Target is { } folder
+        ? $"\"{DisplayText.Safe(folder.Name)}\" is encrypted with a code of its own (an archive's), not with your DA Drive code. Type that code to open it here until DA Drive stops."
+        : string.Empty;
+
+    /// <summary>The folder's own code as typed. Not kept once used.</summary>
+    [ObservableProperty]
+    public partial string UnlockCode { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool UnlockIsPassphrase { get; set; }
+
+    [RelayCommand]
+    private void StartUnlockFolder()
+    {
+        var folder = SelectedIsLocked ? Selected : InLockedFolder ? _lockedFolders[Path[1].Id] : null;
+        if (folder is null)
+        {
+            return;
+        }
+
+        CancelMode();
+        Target = folder;
+        UnlockCode = string.Empty;
+        UnlockIsPassphrase = false;
+        Mode = "unlock-folder";
+    }
+
+    [RelayCommand]
+    private async Task ConfirmUnlockFolderAsync()
+    {
+        if (!IsUnlockingFolder || Target is not { } folder || UnlockCode.Length == 0)
+        {
+            return;
+        }
+
+        var code = UnlockCode;
+        if (await TryAsync(() => Service.CallAsync(Methods.UnlockDriveFolder, new UnlockDriveFolderRequest(folder.Info.Id, code, UnlockIsPassphrase), TimeSpan.FromMinutes(2))))
+        {
+            _lockedFolders.Remove(folder.Info.Id);
+            CancelMode();
+            OnPropertyChanged(nameof(InLockedFolder));
+            await LoadAsync();
+        }
+    }
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
     [ObservableProperty]
@@ -2605,6 +2663,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         _oneOut?.Cancel();
         Mode = string.Empty;
+        UnlockCode = string.Empty;
         Target = null;
         _toEmpty = null;
         _targets = [];
@@ -2856,7 +2915,17 @@ public sealed partial class DriveViewModel : PageViewModel
 
                 foreach (var item in items)
                 {
-                    Items.Add(new DriveItemViewModel(item, inTrash) { IsShared = !inTrash && _sharedIds.Contains(item.Id) });
+                    var row = new DriveItemViewModel(item, inTrash) { IsShared = !inTrash && _sharedIds.Contains(item.Id) };
+                    if (item.Locked)
+                    {
+                        _lockedFolders[item.Id] = row;
+                    }
+                    else
+                    {
+                        _lockedFolders.Remove(item.Id);
+                    }
+
+                    Items.Add(row);
                 }
 
                 LoadingText = $"{reading} {Items.Count} items so far";

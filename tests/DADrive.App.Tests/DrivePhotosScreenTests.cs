@@ -26,7 +26,7 @@ public sealed class DrivePhotosScreenTests
             && (Equals(b.Content, text) || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text)));
 
         // In the sidebar, after the Drive; the Drive page itself no longer leads to Photos.
-        Assert.Equal(["Overview", "Folders", "Drive", "Photos", "Settings", "Account", "About"], model.Pages.Select(p => p.Title));
+        Assert.Equal(["Overview", "Folders", "Drive", "Photos", "Archive", "Settings", "Account", "About"], model.Pages.Select(p => p.Title));
         model.SelectedPage = model.Drive;
         await model.Drive.ShownAsync();
         Headless.Settle();

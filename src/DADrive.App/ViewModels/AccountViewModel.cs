@@ -49,7 +49,19 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
     public partial bool KeptCodeBeforeSignOut { get; set; }
 
-    private bool CanSignOut() => !AsksKeptCodeOnSignOut || KeptCodeBeforeSignOut;
+    /// <summary>
+    /// Archives with a code of their own whose key is kept here: signing out forgets their keys, and from then on they open
+    /// only with their codes, so the question asks whether those are kept elsewhere too.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
+    public partial bool AsksKeptArchiveCodesOnSignOut { get; set; }
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
+    public partial bool KeptArchiveCodesBeforeSignOut { get; set; }
+
+    private bool CanSignOut() => (!AsksKeptCodeOnSignOut || KeptCodeBeforeSignOut) && (!AsksKeptArchiveCodesOnSignOut || KeptArchiveCodesBeforeSignOut);
 
     /// <summary>
     /// Whether the Drive history is on, and so deleted by signing out: the sign-out question says so. (Found by the
@@ -85,7 +97,9 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         Name = state.Account.Name ?? string.Empty;
         IsTestDrive = state.Account.BackendKind == "test";
         // The code opens the encrypted folders, and it is the key of change records: either way it is about to be forgotten here.
-        AsksKeptCodeOnSignOut = state.Code?.Held == true && (state.Folders.Any(folder => folder.Encrypted) || state.Records?.On == true);
+        AsksKeptCodeOnSignOut = state.Code?.Held == true && (state.Folders.Any(folder => folder.Encrypted) || state.Records?.On == true
+            || (state.Archives ?? []).Any(archive => archive.Archive?.Encryption == ArchiveEncryption.DriveCode));
+        AsksKeptArchiveCodesOnSignOut = (state.Archives ?? []).Any(archive => archive.Archive is { Encryption: ArchiveEncryption.OwnCode, KeyKept: true });
         HistoryGoesOnSignOut = state.Settings.JournalEnabled;
         if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)
         {
@@ -220,6 +234,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     {
         ForgetFoldersOnSignOut = false;
         KeptCodeBeforeSignOut = false;
+        KeptArchiveCodesBeforeSignOut = false;
         IsConfirmingSignOut = true;
     }
 
@@ -351,6 +366,7 @@ public sealed partial class AboutViewModel(IServiceClient service, Action<string
             lines.Add($"Sync folders: {state.Folders.Count}" + (state.Folders.Count == 0 ? string.Empty
                 : " (" + string.Join(", ", state.Folders.GroupBy(f => f.Status).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key}"))
                     + (state.Folders.Count(f => f.Encrypted) is var encrypted and > 0 ? $"; {encrypted} encrypted" : string.Empty) + ")"));
+            lines.Add($"Archives: {state.Archives?.Count ?? 0}");
             lines.Add($"Change records: {(state.Records?.On == true ? "on" : "off")}; Drive history: {(state.Settings.JournalEnabled ? "on" : "off")}; detailed log: {(state.Settings.DetailedLog ? "on" : "off")}");
             lines.Add($"Held: {state.HeldDriveItemCount} items, {state.DamagedFileCount} damaged files, {state.HeldFolderRemovalCount} folder removals");
         }

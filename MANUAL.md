@@ -836,6 +836,78 @@ and back finds it where you left it.
   photo that does not check out is listed as an unreadable item, and nothing of it is downloaded.
   (Accepting it, as held items of your Drive can be, is not offered for photos yet.)
 
+### Archive
+
+The **Archive** page copies a folder of this computer to your Drive, to keep there. It is
+uploaded once, then left as it is: the folder here can change, move or be deleted, and the
+archive stays as it was until you bring it up to date. It is how you would sync a folder and
+then stop syncing it, done for you.
+
+**Archive a folder** asks for the folder, how it is to be kept, and a name:
+
+- **Not encrypted:** a plain folder in **Archives** at the top of your Drive, made when the
+  first one is. If an Archives folder is there already, made elsewhere, you are asked first
+  whether it is plain or one of your encrypted folders (as the Drive page asks before putting
+  anything into a folder at the top it does not know).
+- **Encrypted with your DA Drive code:** an encrypted folder at the top of your Drive, as any
+  other, opened with your DA Drive code on any computer that has it, and on your recovery
+  sheet. The first encrypted folder or archive on a computer asks whether the code is kept
+  somewhere other than this computer, as adding an encrypted folder does.
+- **Encrypted with a code of its own:** an encrypted folder at the top of your Drive that only
+  this code opens: not your DA Drive code, not your Proton password. DA Drive makes a code for
+  it (eight groups of four, as the DA Drive code is), or you choose a passphrase (at least 16
+  characters and 70 estimated bits, as for the DA Drive code). It does not start until you tick
+  that you have written the code down somewhere other than this computer. **If it is lost,
+  nothing can open the archive again, DA Drive and Proton included.** You also choose what this
+  computer does with its key:
+  - **Keep its key here:** it opens on this computer without the code, as an encrypted folder
+    does (the key is in the keyring, with the others).
+  - **Forget its key once each upload is done:** while it is going up the key is kept (so that
+    the upload goes on after a restart), and once all of it is on the Drive the key is
+    forgotten. From then on not even the names in it can be read here until you type its code.
+
+An encrypted archive's name is not encrypted, as an encrypted folder's is not. What is in it
+is encrypted as in any encrypted folder, so a download of it opens with `dadrive decrypt`
+and the archive's code (its recovery sheet, on its card, holds its header).
+
+Each archive has a card:
+
+- **Archiving…** or **Bringing up to date…** with how much is left, and **Stop**: what is up
+  stays, and Update goes on from there.
+- **All on the Drive as of** a date: the last time all of it was up. **Update** uploads what
+  changed in the folder since, and moves what was removed from it to the Drive's trash (where
+  it can be put back); removing many items at once is held for your answer, as in a sync folder.
+  For an archive whose key is not kept, Update asks for its code first.
+- **Unlock…** opens an archive with its own code until DA Drive stops, or from then on if you
+  tick so; **Lock** puts away a key unlocked for this session; **Keep its key here** and
+  **Forget its key…** change your choice.
+- **Recovery sheet…** (an archive with its own code): its header, and the code itself if the
+  archive was made since DA Drive started; copy it to where you keep the code.
+- **Show on the Drive page** opens it there; **Remove from list…** takes it off the list. Its
+  copy on the Drive stays, and so does the folder here, but it can no longer be brought up to
+  date from here (archiving the folder again makes a new archive). For one with its own code
+  the key is forgotten here.
+
+How it works, and what it never does:
+
+- **An archive never changes anything on this computer.** It is synced as a sync folder is,
+  by Proton's sync engine, with one difference: everything the engine would change in the
+  folder here (a file brought down, written over, moved or removed) is refused. A change made
+  to the archive's copy on the Drive (in Proton's web app, or on another device) is therefore
+  not brought here: Update then does not end, and the card says why. Stop, undo the change on
+  the Drive (the Drive page shows it), and update again, or leave the archive as it is.
+- Between runs an archive is a stopped sync folder whose sync records are kept, so an update
+  knows which file is which without comparing anything, and nothing is uploaded twice. An
+  encrypted archive is never compared with files already there, as an encrypted folder is not.
+- A folder that is a sync folder, or inside one or holding one, is not archived: it is on your
+  Drive already. A folder archived already is brought up to date, not archived twice.
+- An archive's folder is not a sync folder for your file manager: nothing in it is marked, and
+  it is not on the Folders page.
+- **On another computer**, an archive with a code of its own shows on the Drive page as
+  **Encrypted, locked**. Select it and choose **Open with its code…**: until DA Drive stops,
+  it is browsed and downloaded there as any encrypted folder. (Bringing it up to date is done
+  from the computer that made it.)
+
 ### Checking your Drive
 
 The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
@@ -2119,7 +2191,8 @@ Only the requests the work needs, to Proton, over HTTPS:
   seen signed, the record of your sync folders' content, the uploads being finished (for a
   kill or power cut at that moment, kept a week), the Drive history's key, your DA
   Drive code, the change records (what each of your computers recorded, and the changes held),
-  and each encrypted folder's key with its header, each in
+  and each encrypted folder's key with its header (an encrypted archive's too, unless you
+  chose to forget its key: then only while it is going up), each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
   anything readable, and none to memory: without the keyring, DA Drive does not sign in, and says so.
 - **A restore under way** (`~/.local/share/dadrive/restore`): the Drive's copy of a file being

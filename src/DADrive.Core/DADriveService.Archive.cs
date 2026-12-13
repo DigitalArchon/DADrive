@@ -401,7 +401,40 @@ public sealed partial class DADriveService
             await KeepArchiveKeyAsync(folderId, cancellationToken).ConfigureAwait(false);
         }
 
+        if (!folder.Paused)
+        {
+            // In a run that could not go on without its key (its key was not here when DA Drive started): the key is
+            // kept for the run, as for an update, and the run goes on.
+            await GoOnWithRunAsync(folderId, cancellationToken).ConfigureAwait(false);
+        }
+
         OnChanged();
+    }
+
+    /// <summary>An archive in a run whose engine did not start for want of its key, now here: started.</summary>
+    private async Task GoOnWithRunAsync(int folderId, CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SyncFolder? folder;
+            bool running;
+            lock (_lock)
+            {
+                folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+                running = _engines.ContainsKey(folderId);
+            }
+
+            if (folder is { Paused: false, Archive: not null } && !running)
+            {
+                KeepUnlockedKey(folder);
+                await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
     }
 
     /// <summary>Puts away the key of an archive unlocked for this session only.</summary>

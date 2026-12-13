@@ -172,7 +172,8 @@ says otherwise.
 
 New in 1.1, and tried less than the rest: folders with files on demand (listed in full,
 downloaded when opened), Proton Photos, Proton Docs written as Markdown, and downloads from a
-public link someone gave you. Not there yet: long runs on real accounts. The
+public link someone gave you. Newer still, not in a release yet: archives (a folder copied to
+the Drive, plain or encrypted with a code of its own, and brought up to date when you say). Not there yet: long runs on real accounts. The
 [manual](MANUAL.md#what-is-not-done-yet) says what is planned and what is not, and
 [docs/roadmap.md](docs/roadmap.md) how it is to be built.
 

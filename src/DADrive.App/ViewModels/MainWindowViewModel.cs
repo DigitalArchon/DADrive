@@ -132,6 +132,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
         Drive = new DriveViewModel(service, ShowMessage);
         Photos = new DriveViewModel(service, ShowMessage, photos: true);
+        Archive = new ArchiveViewModel(service, ShowMessage, remoteId =>
+        {
+            SelectedPage = Drive;
+
+            return Drive.ShowAsync(remoteId, null);
+        });
 
         // An invitation shown in the app's list is not said on the desktop as well.
         Drive.InvitationsShown = notices.Seen;
@@ -147,7 +153,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _ = Settings.LoadDesktopSettingsAsync();
         Account = new AccountViewModel(service, ShowMessage);
         About = new AboutViewModel(service, ShowMessage);
-        Pages = [Overview, Folders, Drive, Photos, Settings, Account, About];
+        Pages = [Overview, Folders, Drive, Photos, Archive, Settings, Account, About];
         Overview.Pages = Pages;
         SelectedPage = Overview;
 
@@ -227,6 +233,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>The user's Proton Photos: the Drive page's own kind of page, kept to them.</summary>
     public DriveViewModel Photos { get; }
+
+    /// <summary>Folders of this computer copied to the Drive and brought up to date when the user says.</summary>
+    public ArchiveViewModel Archive { get; }
 
     public SettingsViewModel Settings { get; }
 

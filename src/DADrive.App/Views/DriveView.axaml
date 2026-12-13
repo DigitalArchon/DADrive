@@ -106,6 +106,8 @@
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
+        <Button Margin="0,0,8,6" Content="Open with its code…" Command="{Binding StartUnlockFolderCommand}" IsVisible="{Binding SelectedIsLocked}"
+                ToolTip.Tip="An encrypted folder with a code of its own (an archive's): open it here with that code" />
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Export as Markdown…" Click="ExportDocument" IsVisible="{Binding SelectedCanExport}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
@@ -275,6 +277,28 @@
             <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
             <Button Content="Open" Command="{Binding OpenVisitCommand}" />
             <Button Classes="accent" Content="Download it…" Click="DownloadVisit" IsEnabled="{Binding CanDownloadVisit}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- Inside an encrypted folder this computer cannot open: what is in it shows held. -->
+      <Border Classes="notice" IsVisible="{Binding InLockedFolder}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center"
+                     Text="This encrypted folder does not open with your DA Drive code here, so what is in it cannot be read. If it is an archive with a code of its own, open it with that code." />
+          <Button Grid.Column="1" Margin="12,0,0,0" Content="Open with its code…" Command="{Binding StartUnlockFolderCommand}" IsVisible="{Binding !IsUnlockingFolder}" />
+        </Grid>
+      </Border>
+
+      <!-- Opening such a folder with its own code. -->
+      <Border Classes="notice" IsVisible="{Binding IsUnlockingFolder}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="wrap" Text="{Binding UnlockQuestion, Converter={x:Static services:DisplayText.Converter}}" />
+          <TextBox Text="{Binding UnlockCode}" PasswordChar="•" Watermark="Its code, or its passphrase" />
+          <CheckBox IsChecked="{Binding UnlockIsPassphrase}" Content="It is a passphrase I chose" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Open" Command="{Binding ConfirmUnlockFolderCommand}" />
           </StackPanel>
         </StackPanel>
       </Border>

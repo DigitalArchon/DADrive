@@ -164,6 +164,9 @@ internal sealed class FakeService : IServiceClient
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
+            Methods.PreviewArchive => ArchivePreviewOf((ArchivePreviewRequest)parameters!),
+            Methods.ArchiveFolder => ArchiveMade((ArchiveRequest)parameters!),
+            Methods.ArchiveSheet => new ArchiveSheet("Tax papers", "At the top of your Drive, as the encrypted folder \"Tax papers\"", new string('h', 122), "QF4T", OwnCode: true),
             Methods.CreateDriveFolder => "new-folder",
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
             Methods.ShowRecoverySheet => new RecoverySheet(Code, [new RecoverySheetFolder("Private", new string('h', 110))]),
@@ -176,6 +179,20 @@ internal sealed class FakeService : IServiceClient
     }
 
     /// <summary>What looking at an encrypted folder before adding it says, by the folder's ID; check letters K7QP if not given.</summary>
+    /// <summary>The ID of "Archives" at the top of the Drive while it is to be asked about; null once answered, or if it is not there.</summary>
+    public string? ArchivesToAsk { get; set; }
+
+    private ArchivePreview ArchivePreviewOf(ArchivePreviewRequest request) => new(
+        null,
+        42,
+        false,
+        request.Encryption == ArchiveEncryption.None ? $"In \"Archives\" at the top of your Drive, as \"{request.Name}\"" : $"At the top of your Drive, as the encrypted folder \"{request.Name}\"",
+        request.Encryption == ArchiveEncryption.None ? ArchivesToAsk : null);
+
+    private FolderInfo ArchiveMade(ArchiveRequest request) =>
+        new(40, request.LocalPath, "archive-40", request.Name, false, FolderStatus.Starting, null, Encrypted: request.Encryption != ArchiveEncryption.None,
+            Archive: new ArchiveInfo(Now, null, request.Encryption, KeyKept: request.KeepKey, ForgetKey: !request.KeepKey));
+
     public Dictionary<string, EncryptedFolderPreview> EncryptedPreviews { get; } = [];
 
     /// <summary>What a folder DA Drive did not make holds, by the folder's ID.</summary>
@@ -375,8 +392,16 @@ internal sealed class FakeService : IServiceClient
             InvitationAnswer answer => answer.Id,
             MoveRequest move => move.Id,
             DownloadRequest download => download.Id,
+            ArchiveCodeRequest archive => archive.FolderId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            FolderIdRequest folder => folder.FolderId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            UnlockDriveFolderRequest unlock => unlock.Id,
             _ => null,
         };
+
+        if (method == Methods.AnswerTopFolder)
+        {
+            ArchivesToAsk = null;
+        }
 
         if (method is Methods.RemoveDriveLink or Methods.StopSharing && id is not null)
         {
