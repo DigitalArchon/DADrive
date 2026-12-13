@@ -8,7 +8,7 @@ then is listed under it.
 
 ## [Unreleased]
 
-## [1.1.0-beta.1] - 2026-12-12
+## [1.1.0-beta.1] - 2026-12-13
 
 The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads
 from a public link someone gave you, besides a copy of a folder as it was. Everything four reviews of the work since
