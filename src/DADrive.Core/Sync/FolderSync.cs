@@ -425,7 +425,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
         var watching = new WatchingState { ReadOnly = _folder.Archive is not null };
-        _skipped = new SkippedEntries(_folder.LocalPath);
+        _skipped = new SkippedEntries(_folder.LocalPath) { ReadOnly = watching.ReadOnly };
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(

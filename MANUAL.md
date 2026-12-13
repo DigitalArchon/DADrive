@@ -944,6 +944,12 @@ How it works, and what it never does:
 - DA Drive keeps archives separate so an older release will not start syncing them. If you
   made archives with an earlier development build, open this version first and check your
   archive cards before going back to 1.1.0-beta.1.
+- The list of archives is a file of its own. If it does not fit the list of sync folders when
+  DA Drive starts (it names another account, or was cut off while it was written), the
+  archives are set aside, and the page above says so: your sync folders go on as usual, the
+  file is left as it is, and no archive is made until DA Drive reads it again at a start.
+- An archive locked with your DA Drive code opens wherever the code is: if its own key is
+  missing from the keyring, it is had again from the archive's header with the code.
 
 ### Checking your Drive
 

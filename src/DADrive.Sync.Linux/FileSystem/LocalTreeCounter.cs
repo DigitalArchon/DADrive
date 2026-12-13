@@ -65,7 +65,7 @@ public static class LocalTreeCounter
                         var elsewhere = false;
                         NodeStat stat;
                         var counted = asSyncRoot
-                            ? SyncExclusions.TryDescribeSyncable(directory.Value, name, device, inSyncRoot: isTop, out stat, out unreadable, out elsewhere) && !SkippedEntries.IsUsersTemporary(name, stat.Kind == NodeKind.Directory)
+                            ? SyncExclusions.TryDescribeSyncable(directory.Value, name, device, inSyncRoot: isTop, out stat, out unreadable, out elsewhere, restoreTime: omitted is null) && !SkippedEntries.IsUsersTemporary(name, stat.Kind == NodeKind.Directory)
                             : LinuxFs.TryDescribeAt(directory.Value, name, out stat, idOnlyOnDevice: device) && SyncExclusions.IsSyncable(name, stat, device, inSyncRoot: false);
                         if (!counted)
                         {

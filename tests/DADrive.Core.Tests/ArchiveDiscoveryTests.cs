@@ -104,6 +104,45 @@ public sealed class ArchiveDiscoveryTests : EncryptedFolderSyncBase
         }
     }
 
+    /// <summary>
+    /// An archive list that does not fit the sync list (here it names another account, as one cut off between the two
+    /// writes can) sets the archives aside, and only them: the sync folders sync, nothing writes over the archive list,
+    /// and no archive is made until a start reads it.
+    /// </summary>
+    [Fact]
+    public async Task A_doubtful_archive_list_sets_aside_the_archives_only()
+    {
+        var syncLocal = Directory.CreateDirectory(A.Folder.Combine("Synced")).FullName;
+        string remote;
+        await using (var first = await A.StartServiceAsync())
+        {
+            await MakeAsync(first);
+            remote = await first.CreateDriveFolderAsync(first.DriveRoot(), "Synced", Ct);
+            await first.AddFolderAsync(syncLocal, remote, "Synced", Ct);
+            await A.WaitUntilAsync(() => first.GetState().Folders is [{ Status: FolderStatus.UpToDate }], "the sync folder up to date");
+        }
+
+        var list = JsonFile.Read<SyncFolderList>(A.Paths.ArchivesFile)!;
+        JsonFile.Write(A.Paths.ArchivesFile, list with { AccountId = "another-account" });
+        var doubtful = await File.ReadAllBytesAsync(A.Paths.ArchivesFile, Ct);
+
+        await using var again = await A.StartServiceAsync(signIn: false);
+        await A.WaitUntilAsync(() => again.GetState().Folders is [{ Status: FolderStatus.UpToDate }], "the sync folder syncing after the start");
+        Assert.Empty(again.GetState().Archives ?? []);
+        Assert.Contains("The list of archives does not fit", again.GetState().Problem, StringComparison.Ordinal);
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(syncLocal, "new.txt"), "written after the start");
+        await A.WaitUntilAsync(async () => (await again.ListDriveAsync(remote, Ct)).Any(i => i.Name == "new.txt"), "a new file synced");
+        var folder = again.GetState().Folders.Single();
+        await again.SetFolderPausedAsync(folder.Id, true, Ct);
+        await again.SetFolderPausedAsync(folder.Id, false, Ct);
+        Assert.Equal(doubtful, await File.ReadAllBytesAsync(A.Paths.ArchivesFile, Ct));
+
+        var other = Directory.CreateDirectory(A.Folder.Combine("other")).FullName;
+        Assert.Contains("write over it", (await Assert.ThrowsAsync<ServiceException>(() => again.ArchiveFolderAsync(new ArchiveRequest(other, "Other", ArchiveEncryption.None), Ct))).Message, StringComparison.Ordinal);
+        Assert.Equal(doubtful, await File.ReadAllBytesAsync(A.Paths.ArchivesFile, Ct));
+    }
+
     [Fact]
     public async Task Removing_only_sync_folders_on_signout_preserves_archives()
     {

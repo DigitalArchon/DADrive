@@ -39,7 +39,9 @@ then is listed under it.
 - Archives stay separate from sync folders when signing out or returning to the previous release. Signing out
   clears copies of archive codes. Change records for archives with their own codes use encrypted names and
   checksums of encrypted files. Entering your DA Drive code after signing in again restores the archives it
-  opens to your recovery sheet.
+  opens to your recovery sheet. An archive locked with your DA Drive code whose own key is missing from the keyring
+  still opens, downloads and updates with the code. A list of archives that does not fit the sync folders' sets the
+  archives aside, and only them: the sync folders go on.
 
 ## [1.1.0-beta.1] - 2026-12-13
 

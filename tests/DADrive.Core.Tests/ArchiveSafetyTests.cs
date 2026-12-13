@@ -136,6 +136,41 @@ public sealed class ArchiveSafetyTests : EncryptedFolderSyncBase
         Assert.Equal(card.Archive!.DoneUtc, Card(a).Archive!.DoneUtc);
     }
 
+    /// <summary>
+    /// Its own key gone from the keyring (an item that cannot be read gives the same) while the DA Drive code is here: the
+    /// archive is not shown as needing the code, which pasting again would not change; it opens, downloads and updates
+    /// with the code, and the update keeps its key again.
+    /// </summary>
+    [Fact]
+    public async Task Drive_code_archive_without_its_key_item_opens_with_the_code_here()
+    {
+        var a = await A.StartServiceAsync();
+        await a.CreateCodeAsync(Ct);
+        var local = await MakeAsync();
+        var card = await RunAsync(a, local, ArchiveEncryption.DriveCode);
+        await a.DisposeAsync();
+        foreach (var item in Directory.EnumerateFiles(A.Paths.VaultDirectory, "archive-key-*"))
+        {
+            File.Delete(item);
+        }
+
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        await A.WaitUntilAsync(() => a.GetState().Archives is [_] && a.GetState().Code?.Held == true, "started again with the code");
+        Assert.True(Card(a).Archive!.KeyHere);
+        Assert.Contains(await a.ListDriveAsync(card.RemoteFolderId, Ct), f => f.Name == "private-document.txt");
+
+        var into = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+        var transfer = a.StartDownloadFolder(card.RemoteFolderId, "Box", into);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == transfer).Status == ActivityStatus.Done, "downloaded with the code");
+        Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(into, "Box", "private-document.txt"), Ct));
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "later.txt"), "later");
+        await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: { } done } && done > card.Archive!.DoneUtc, "updated with the code");
+        Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "archive-key-*"));
+    }
+
     [Fact]
     public async Task Plain_preview_disallows_whole_drive_sync()
     {

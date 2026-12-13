@@ -28,6 +28,9 @@ internal sealed class SkippedEntries
         _root = root;
     }
 
+    /// <summary>An archive's folder: looked at, never written to (a placeholder's time is not put back).</summary>
+    public bool ReadOnly { get; init; }
+
     public event EventHandler? Changed;
 
     /// <summary>How long names that came together are waited for before a folder is counted.</summary>
@@ -112,7 +115,7 @@ internal sealed class SkippedEntries
                 var inSyncRoot = Path.TrimEndingDirectorySeparator(folderPath) == Path.TrimEndingDirectorySeparator(_root);
                 foreach (var name in LinuxFs.ReadNames(directory, () => badNames++))
                 {
-                    if (!SyncExclusions.TryDescribeSyncable(directory.Value, name, stat.Device, inSyncRoot, out var entry, out var cannotList, out var onAnotherFileSystem))
+                    if (!SyncExclusions.TryDescribeSyncable(directory.Value, name, stat.Device, inSyncRoot, out var entry, out var cannotList, out var onAnotherFileSystem, restoreTime: !ReadOnly))
                     {
                         if (cannotList)
                         {

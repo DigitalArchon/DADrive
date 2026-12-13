@@ -29,8 +29,9 @@ public sealed partial class DADriveService
 
     private async Task ReadArchivesAsync(CancellationToken cancellationToken)
     {
-        // Pre-release profiles may still hold archives in the ordinary list. Writing the separate list first makes
-        // migration restartable, even if the second write or a directory move was interrupted.
+        // Pre-release profiles may still hold archives in the ordinary list. Each engine folder is moved by one rename,
+        // and both lists are written after (the archive list first): stopped at any point, the next start finds each
+        // archive in one of the two lists, and its engine folder in one of the two places, and goes on from there.
         var legacy = _folders.Folders.Where(f => f.Archive is not null)
             .Select(f => f with { Archive = f.Archive! with { LegacyRecords = true } }).ToList();
         var (saved, aside, unreadable) = await ReadOwnFileAsync<SyncFolderList>(_paths.ArchivesFile, list =>
@@ -90,11 +91,25 @@ public sealed partial class DADriveService
 
         void RefuseArchiveList()
         {
+            // No archive's key is deleted meanwhile, and the archive list is not written over (SaveFolders) until a start
+            // reads it with the sync list.
             _archiveListUnavailable = true;
-            _foldersUnreadable = true;
             _foldersReadWhole = false;
-            _folders = SyncFolderList.Empty;
-            _foldersNotice = "The archive and sync folder lists could not be read together safely. No folders will run. Check the lists and restart DA Drive.";
+            if (legacy.Count > 0)
+            {
+                // Archives of an early development build are still in the sync list itself: saving that list now would
+                // drop them, so nothing of either is written and nothing runs.
+                _foldersUnreadable = true;
+                _folders = SyncFolderList.Empty;
+                _foldersNotice = "The archive and sync folder lists could not be read together safely. No folders will run. Check the lists and restart DA Drive.";
+
+                return;
+            }
+
+            // Only the archives are set aside: a doubtful archive list (another account's, or one cut off between the two
+            // writes of SaveFolders) is no reason for the sync folders not to sync (check of the review fixes, point 3).
+            _folders = _folders with { Folders = normal };
+            _foldersNotice = $"The list of archives does not fit the list of sync folders (it may be another account's, or was cut off while it was written), so no archive is shown or updated here. Your sync folders go on as usual. The list is kept as it is ({Path.GetFileName(_paths.ArchivesFile)} in DA Drive's settings folder): restart DA Drive to read it again, or remove that file to start the list of archives afresh.";
         }
     }
 
@@ -203,6 +218,11 @@ public sealed partial class DADriveService
         if (NameProblemOf(request.Name) is { } bad)
         {
             throw new ServiceException(bad);
+        }
+
+        if (_archiveListUnavailable)
+        {
+            throw new ServiceException("The list of archives could not be read this time, and making an archive would write over it. Restart DA Drive to read it again.");
         }
 
         var now = DateTime.UtcNow;
@@ -1026,7 +1046,7 @@ public sealed partial class DADriveService
             _records?.ProtectArchive(folder.RemoteFolderId, unlocked.Folder.Names);
         }
 
-        Keep(folder.RemoteFolderId, unlocked.Folder.Key, unlocked.Header, archive: true, privateRecords: true);
+        Keep(folder.RemoteFolderId, unlocked.Folder.Key, unlocked.Header, archive: true, privateRecords: folder.Archive?.OwnCode == true);
         lock (_lock)
         {
             _unlocked.Remove(folder.RemoteFolderId);
@@ -1228,7 +1248,12 @@ public sealed partial class DADriveService
 
         var encryption = !folder.Encrypted ? ArchiveEncryption.None : archive.OwnCode ? ArchiveEncryption.OwnCode : ArchiveEncryption.DriveCode;
         var inKeyring = _encrypted.ContainsKey(folder.RemoteFolderId);
-        var here = !folder.Encrypted || inKeyring || _unlocked.ContainsKey(folder.RemoteFolderId);
+
+        // One locked with the DA Drive code opens wherever the code is: an update has its key again from its header (as
+        // any encrypted folder's), and the Drive page opens it with the code. Its own key missing from the keyring (an
+        // item that could not be read) is then no reason to ask for the code, which is here: pasting it again changes
+        // nothing, and the archive could be neither updated nor downloaded (check of the review fixes, point 1).
+        var here = !folder.Encrypted || inKeyring || _unlocked.ContainsKey(folder.RemoteFolderId) || (!archive.OwnCode && _code is not null);
 
         return new ArchiveInfo(archive.CreatedUtc, archive.DoneUtc, encryption, here, !archive.OwnCode || (inKeyring && !archive.ForgetKey), archive.ForgetKey);
     }

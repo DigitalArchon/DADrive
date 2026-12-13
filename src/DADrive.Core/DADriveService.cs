@@ -6481,7 +6481,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         var archives = folders.Folders.Where(f => f.Archive is not null).ToList();
-        if (archives.Count > 0 || File.Exists(_paths.ArchivesFile))
+        if (_archiveListUnavailable)
+        {
+            // Not written over: it could not be read with the sync list this time, and what it holds is not known here.
+            _logger.LogWarning("The list of archives is not saved: it could not be read with the list of sync folders");
+        }
+        else if (archives.Count > 0 || File.Exists(_paths.ArchivesFile))
         {
             JsonFile.Write(_paths.ArchivesFile, archives.Count == 0 ? SyncFolderList.Empty : folders with { Folders = archives });
         }

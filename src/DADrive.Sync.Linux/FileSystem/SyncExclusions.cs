@@ -38,7 +38,7 @@ internal static class SyncExclusions
     /// </summary>
     /// <param name="unreadable">Set when the entry is a folder left out because it cannot be listed.</param>
     /// <returns>False if there is no such entry, or it does not take part in sync.</returns>
-    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, bool onDemand = false, bool restoreTime = false) =>
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, bool onDemand = false, bool restoreTime = true) =>
         TryDescribeSyncable(dirFd, name, containingDevice, inSyncRoot, out stat, out unreadable, out _, onDemand, restoreTime);
 
     /// <param name="elsewhere">
@@ -50,7 +50,12 @@ internal static class SyncExclusions
     /// Whether the folder is the store of a folder with files on demand: the entry is then described as the engine sees
     /// it there (<see cref="OnDemand.OnDemandView"/>).
     /// </param>
-    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, out bool elsewhere, bool onDemand = false, bool restoreTime = false)
+    /// <param name="restoreTime">
+    /// Whether a document's placeholder whose time alone changed is given back its time (on the disk): what sync does, for
+    /// every look at a sync folder. False only where nothing may be written: an archive's folder, and the look before one
+    /// is made.
+    /// </param>
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, out bool elsewhere, bool onDemand = false, bool restoreTime = true)
     {
         unreadable = false;
         elsewhere = false;
@@ -73,7 +78,8 @@ internal static class SyncExclusions
             return false;
         }
 
-        // Only ordinary sync may repair a placeholder's time. Preview and archive scans leave it alone.
+        // A document's placeholder whose time alone changed is seen with the time it was given, everywhere sync looks;
+        // an archive's folder (and the look before one is made) is left as it is.
         if (restoreTime && stat.Kind == NodeKind.File && stat.Size == DocumentPlaceholders.NoteBytes.Length)
         {
             _ = DocumentPlaceholders.PutBackTime(dirFd, name, ref stat);
