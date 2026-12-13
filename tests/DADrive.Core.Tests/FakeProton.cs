@@ -32,7 +32,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
     {
         (_userKey, UserPublicKey) = LockedKeyAndPublicKey("user");
         (_addressKey, AddressPublicKey) = LockedKeyAndPublicKey("address");
-        Drive = new FakeDrive(() => Email, () => FeedHead, place => FeedHead = place);
+        Drive = new FakeDrive(() => Email, () => FeedHead, place => FeedHead = place, _lock);
     }
 
     /// <summary>The Drive: what the client stored, which a test acting as the server can change.</summary>

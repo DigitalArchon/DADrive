@@ -35,8 +35,10 @@ internal sealed partial class FakeDrive
     private readonly Dictionary<string, Node> _sdkView = [];
     private int _next = 1;
 
-    public FakeDrive(Func<string> ownerEmail, Func<int> feedHead, Action<int> setFeedHead)
+    /// <param name="serverLock">The lock the stand-in answers requests under: what a test acting as the server changes is changed under it too.</param>
+    public FakeDrive(Func<string> ownerEmail, Func<int> feedHead, Action<int> setFeedHead, Lock? serverLock = null)
     {
+        _serverLock = serverLock ?? new Lock();
         _ownerEmail = ownerEmail;
         FeedHead = feedHead;
         SetFeedHead = setFeedHead;
@@ -52,8 +54,15 @@ internal sealed partial class FakeDrive
     /// <summary>Shares besides the volume's own, by ID: ones a test made, acting as the server.</summary>
     public Dictionary<string, ShareRecord> OtherShares { get; } = [];
 
-    /// <summary>Every change, in order: the place in the feed, the kind (Proton's numbers), and the item.</summary>
-    public List<(int Place, int Type, string LinkId)> Events { get; } = [];
+    /// <summary>Every change, in order: the place in the feed, the kind (Proton's numbers), and the item. Under <see cref="_feed"/>.</summary>
+    private readonly List<(int Place, int Type, string LinkId)> _events = [];
+
+    /// <summary>
+    /// Guards the change feed. A test acting as the server (<see cref="Plant"/>) changes the Drive from its own thread,
+    /// outside the stand-in's lock for requests, while the service reads the feed under it: the feed was read while it
+    /// was being added to ("Collection was modified"), and the read was lost (seen on a lab VM, 2026-12-13).
+    /// </summary>
+    private readonly Lock _feed = new();
 
     /// <summary>Everything stored, for tests to look at and (acting as the server) to change.</summary>
     public IReadOnlyCollection<Node> Nodes => _order;
@@ -158,16 +167,25 @@ internal sealed partial class FakeDrive
     /// <summary>As a server can: puts an item of its own making into the Drive, and announces it.</summary>
     public Node Plant(Node node)
     {
-        Add(node);
-        Changed(node, EventType.Create);
+        // From the test's own thread, while the service's requests are answered: not in the middle of one.
+        lock (_serverLock)
+        {
+            Add(node);
+            Changed(node, EventType.Create);
+        }
 
         return node;
     }
 
+    private readonly Lock _serverLock;
+
     /// <summary>As a server can: puts an item into the Drive without a word of it in the change feed.</summary>
     public Node PlantQuietly(Node node)
     {
-        Add(node);
+        lock (_serverLock)
+        {
+            Add(node);
+        }
 
         return node;
     }
@@ -176,9 +194,12 @@ internal sealed partial class FakeDrive
     public void Changed(Node node, int type)
     {
         if (_friendNodes.Contains(node.Id)) return;
-        var place = FeedHead() + 1;
-        SetFeedHead(place);
-        Events.Add((place, type, node.Id));
+        lock (_feed)
+        {
+            var place = FeedHead() + 1;
+            SetFeedHead(place);
+            _events.Add((place, type, node.Id));
+        }
     }
 
     /// <summary>Answers a Drive or storage request, or null if it is not one of the Drive's.</summary>
@@ -276,8 +297,15 @@ internal sealed partial class FakeDrive
     };
 
     /// <summary>The changes after a place in the feed, as the Windows client reads them.</summary>
-    public JsonArray EventsAfter(int place) =>
-        [.. Events.Where(e => e.Place > place).Select(e => (JsonNode)new JsonObject
+    public JsonArray EventsAfter(int place)
+    {
+        List<(int Place, int Type, string LinkId)> after;
+        lock (_feed)
+        {
+            after = [.. _events.Where(e => e.Place > place)];
+        }
+
+        return [.. after.Select(e => (JsonNode)new JsonObject
         {
             ["EventID"] = $"event-{e.Place}",
             ["EventType"] = e.Type,
@@ -285,6 +313,7 @@ internal sealed partial class FakeDrive
             ["Link"] = LegacyLink(_nodes.GetValueOrDefault(e.LinkId) ?? _goneForGood[e.LinkId]),
             ["ContextShareID"] = ShareId,
         })];
+    }
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -755,7 +784,10 @@ internal sealed partial class FakeDrive
 
         // The change feed speaks of what is on the Drive: of an item that is gone for good it says that, and nothing
         // it said of it before.
-        Events.RemoveAll(e => e.Type != EventType.Delete && _goneForGood.ContainsKey(e.LinkId));
+        lock (_feed)
+        {
+            _events.RemoveAll(e => e.Type != EventType.Delete && _goneForGood.ContainsKey(e.LinkId));
+        }
         foreach (var each in gone)
         {
             Changed(each, EventType.Delete);
