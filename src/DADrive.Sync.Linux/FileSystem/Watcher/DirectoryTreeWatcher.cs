@@ -79,6 +79,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
     /// <summary>Whether the tree is the store of a folder with files on demand: items are then seen as the engine sees them there.</summary>
     private readonly bool _onDemand;
+    private readonly bool _readOnly;
     private readonly Action<string>? _onUnnamable;
     private readonly DateTime? _staleTemporariesBefore;
     private readonly long _expectedRootId;
@@ -174,9 +175,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         Action<string>? onUnnamable = null,
         DateTime? staleTemporariesBefore = null,
         ulong expectedFileSystemId = 0,
-        bool onDemand = false)
+        bool onDemand = false,
+        bool readOnly = false)
     {
         _onDemand = onDemand;
+        _readOnly = readOnly;
         _expectedFileSystemId = expectedFileSystemId;
         _onUnnamable = onUnnamable;
         _staleTemporariesBefore = staleTemporariesBefore;
@@ -1435,7 +1438,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
             foreach (var name in names)
             {
-                if (_staleTemporariesBefore is { } before && StaleTemporaries.TryRemove(directory.Fd, name, before))
+                if (!_readOnly && _staleTemporariesBefore is { } before && StaleTemporaries.TryRemove(directory.Fd, name, before))
                 {
                     _logger.LogInformation("An unfinished download left by an earlier run was removed");
 
@@ -1618,7 +1621,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     {
         try
         {
-            return SyncExclusions.TryDescribeSyncable(directory.Fd.Value, name, _device, inSyncRoot: directory == _root, out stat, out _, onDemand: _onDemand);
+            return SyncExclusions.TryDescribeSyncable(directory.Fd.Value, name, _device, inSyncRoot: directory == _root, out stat, out _, onDemand: _onDemand, restoreTime: !_readOnly);
         }
         catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
         {

@@ -667,6 +667,24 @@ public sealed class ChangeRecordsTests
         Assert.Throws<InvalidDataException>(() => New().Restore([9, 9, 9]));
     }
 
+    [Fact]
+    public void Earlier_archive_records_stop_publishing_plain_names_and_still_check_revisions_after_unlock()
+    {
+        var records = new ChangeRecords(DADriveCode.New(), Guid.NewGuid(), "archive");
+        records.RecordPresent("ordinary", "root", "public", false, "v1", null);
+        records.RecordPresent("sub", "box", "private", true, null, null);
+        records.RecordPresent("file", "sub", "secret.txt", false, "v2", ContentA);
+        records.Written(records.NextFiles(), records.ChangeCount);
+        records.ProtectArchive("box", null);
+        Assert.True(records.HasUnsentChanges);
+        var published = Assert.Single(records.NextFiles().SelectMany(f => f.Entries));
+        Assert.Equal("public", published.Name);
+        using var names = new NameCipher(FolderKey.New());
+        records.ProtectArchive("box", names);
+        Assert.True(records.Vouches(Seen("file", "sub", names.Encrypt("secret.txt"), "v2")));
+        Assert.False(records.Vouches(Seen("file", "sub", names.Encrypt("secret.txt"), "v3")));
+    }
+
     private static ObservedItem Seen(string id, string parent, string name, string revision) =>
         new(IdKey.Of(id), IdKey.Of(parent), name, false, IdKey.Of(revision), false);
 

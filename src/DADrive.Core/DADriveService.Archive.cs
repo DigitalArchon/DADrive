@@ -25,7 +25,79 @@ namespace DADrive.Core;
 /// </summary>
 public sealed partial class DADriveService
 {
-    /// <summary>The folder at the top of the Drive that plain archives go into; made when the first one is.</summary>
+    private bool _archiveListUnavailable;
+
+    private async Task ReadArchivesAsync(CancellationToken cancellationToken)
+    {
+        // Pre-release profiles may still hold archives in the ordinary list. Writing the separate list first makes
+        // migration restartable, even if the second write or a directory move was interrupted.
+        var legacy = _folders.Folders.Where(f => f.Archive is not null)
+            .Select(f => f with { Archive = f.Archive! with { LegacyRecords = true } }).ToList();
+        var (saved, aside, unreadable) = await ReadOwnFileAsync<SyncFolderList>(_paths.ArchivesFile, list =>
+            list.Folders is not null && list.Folders.All(f => f is { Archive: not null, OnDemand: false, Id: > 0 and < int.MaxValue })
+            && list.Folders.DistinctBy(f => f.Id).Count() == list.Folders.Count, cancellationToken).ConfigureAwait(false);
+        if (aside is not null)
+        {
+            _foldersReadWhole = false;
+            _foldersNotice = $"The archive list was damaged. The original is kept as {Path.GetFileName(aside)}.";
+        }
+
+        var incoming = saved?.Folders ?? [];
+        var normal = _folders.Folders.Where(f => f.Archive is null).ToList();
+        if (unreadable || (incoming.Count > 0 && (saved?.AccountId is null
+            || (_folders.AccountId is { } owner && saved.AccountId != owner)
+            || incoming.Any(f => normal.Any(n => n.Id == f.Id || n.RemoteFolderId == f.RemoteFolderId)
+                || legacy.Any(old => old.Id == f.Id && old.RemoteFolderId != f.RemoteFolderId)))))
+        {
+            RefuseArchiveList();
+            return;
+        }
+
+        var archives = incoming.Concat(legacy).DistinctBy(f => f.Id).ToList();
+        if (archives.Count == 0)
+        {
+            return;
+        }
+
+        _folders = _folders with
+        {
+            AccountId = _folders.AccountId ?? saved?.AccountId,
+            AccountName = _folders.AccountName ?? saved?.AccountName,
+            NextId = Math.Max(_folders.NextId, archives.Max(f => f.Id) + 1),
+            Folders = [.. normal, .. archives],
+        };
+
+        if (legacy.Count > 0)
+        {
+            try
+            {
+                foreach (var folder in legacy)
+                {
+                    var before = Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (Directory.Exists(before))
+                    {
+                        Directory.Move(before, _paths.ArchiveEngineOf(folder.Id));
+                    }
+                }
+
+                SaveFolders(_folders);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                RefuseArchiveList();
+            }
+        }
+
+        void RefuseArchiveList()
+        {
+            _archiveListUnavailable = true;
+            _foldersUnreadable = true;
+            _foldersReadWhole = false;
+            _folders = SyncFolderList.Empty;
+            _foldersNotice = "The archive and sync folder lists could not be read together safely. No folders will run. Check the lists and restart DA Drive.";
+        }
+    }
+
     public const string ArchivesFolderName = "Archives";
 
     internal const string ArchiveNeedsCodeText =
@@ -73,10 +145,7 @@ public sealed partial class DADriveService
         try
         {
             backend = encryption == ArchiveEncryption.None ? _backend ?? throw new ServiceException("Sign in first") : ReadyForEncryption(needsCode: encryption == ArchiveEncryption.DriveCode).Backend;
-            if (encryption != ArchiveEncryption.None)
-            {
-                ThrowIfWholeDriveSynced(backend);
-            }
+            CheckArchiveDestination(backend);
         }
         catch (ServiceException ex)
         {
@@ -84,9 +153,10 @@ public sealed partial class DADriveService
         }
 
         int items;
+        string? omitted;
         try
         {
-            items = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, asSyncRoot: true, cancellationToken), CancellationToken.None)
+            (items, omitted) = await Task.Run(() => LocalTreeCounter.PreviewArchive(localPath, PreviewCountLimit, cancellationToken), CancellationToken.None)
                 .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -105,12 +175,13 @@ public sealed partial class DADriveService
                 return new ArchivePreview(problem, items, items >= PreviewCountLimit, where);
             }
 
+            CheckArchiveDestination(backend, archives.Id);
             var ask = archives.Id is { } id && await TopFolderQuestionAsync(id, limit.Token).ConfigureAwait(false) is not null ? id : null;
             var taken = encryption != ArchiveEncryption.None
                 ? await NameTakenProblemAsync(backend.RootFolderId, name, "at the top of your Drive", limit.Token).ConfigureAwait(false)
                 : archives.Id is { } existing ? await NameTakenProblemAsync(existing, name, $"in \"{ArchivesFolderName}\"", limit.Token).ConfigureAwait(false) : null;
 
-            return new ArchivePreview(taken, items, items >= PreviewCountLimit, where, ask);
+            return new ArchivePreview(taken, items, items >= PreviewCountLimit, where, ask, omitted);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -157,6 +228,14 @@ public sealed partial class DADriveService
         await ListEncryptedArchiveAsync(made.Id, cancellationToken).ConfigureAwait(false);
 
         return made;
+    }
+
+    private void CheckArchiveDestination(IDriveBackend backend, string? parent = null)
+    {
+        if (_folders.Folders.Any(f => f.RemoteFolderId == backend.RootFolderId || f.RemoteFolderId == parent))
+        {
+            throw new ServiceException("The destination is already part of a sync folder. Choose a location outside that sync folder before archiving.");
+        }
     }
 
     private async Task<FolderInfo> ArchivePlainAsync(string localPath, string name, DateTime now, CancellationToken cancellationToken)
@@ -217,7 +296,9 @@ public sealed partial class DADriveService
         budget.CancelAfter(DriveChecksLimit);
         try
         {
+            CheckArchiveDestination(backend);
             var archives = await FindArchivesFolderAsync(backend, budget.Token).ConfigureAwait(false);
+            CheckArchiveDestination(backend, archives.Id);
             if (archives.Problem is { } problem)
             {
                 throw new ServiceException(problem);
@@ -241,11 +322,12 @@ public sealed partial class DADriveService
             {
                 // Made meanwhile (another archive started at the same moment, or another computer): that one is used.
                 var meanwhile = (await FindArchivesFolderAsync(backend, budget.Token).ConfigureAwait(false)).Id;
-                if (meanwhile is null)
+                if (meanwhile is null || await TopFolderQuestionAsync(meanwhile, budget.Token).ConfigureAwait(false) is not null)
                 {
                     throw;
                 }
 
+                CheckArchiveDestination(backend, meanwhile);
                 return meanwhile;
             }
         }
@@ -259,7 +341,50 @@ public sealed partial class DADriveService
     /// Writes an encrypted archive's pointer into "Archives", if it is not there yet: what another computer finds it by.
     /// Not having one is no reason for the archive not to go up: it is written again when the archive's run ends.
     /// </summary>
-    private async Task ListEncryptedArchiveAsync(int folderId, CancellationToken cancellationToken)
+    private async Task ListEncryptedArchiveAsync(int folderId, CancellationToken cancellationToken, bool verify = false)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(DriveChecksLimit);
+        try
+        {
+            await _pointerWrites.WaitAsync(limit.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsurePointerAsync(folderId, verify, limit.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _pointerWrites.Release();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("The archive discovery file could not be verified ({ExceptionType})", ex.GetType().Name);
+            await SetListedAsync(folderId, false, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private readonly SemaphoreSlim _pointerWrites = new(1, 1);
+
+    private async Task SetListedAsync(int folderId, bool listed, CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_folders.Folders.Any(f => f.Id == folderId && f.Archive is { } archive && archive.Listed != listed))
+            {
+                SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId && f.Archive is { } a ? f with { Archive = a with { Listed = listed } } : f)] });
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    private async Task EnsurePointerAsync(int folderId, bool verify, CancellationToken cancellationToken)
     {
         SyncFolder? folder;
         lock (_lock)
@@ -267,43 +392,61 @@ public sealed partial class DADriveService
             folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
         }
 
-        if (folder is not { Encrypted: true, Archive: { Listed: false } } || _backend is not { Kind: "proton" } backend)
+        if (folder is not { Encrypted: true, Archive: not null } || (!verify && folder.Archive.Listed) || _backend is not { Kind: "proton" } backend)
         {
             return;
         }
 
-        try
+        var archivesId = await ArchivesFolderAsync(backend, cancellationToken).ConfigureAwait(false);
+        var drive = RawClient(backend);
+        var expected = new ArchivePointer(1, folder.RemoteFolderId, folder.EncryptedFolderId, folder.Archive.OwnCode);
+        var name = PointerName(folder.RemoteFolderName);
+        var alternate = PointerName($"{folder.RemoteFolderName} {folder.EncryptedFolderId?[..8]}");
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(archivesId), cancellationToken).ConfigureAwait(false))
         {
-            var archivesId = await ArchivesFolderAsync(backend, cancellationToken).ConfigureAwait(false);
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(DriveChecksLimit);
-            var drive = RawClient(backend);
-            var content = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ArchivePointer(1, folder.RemoteFolderId, folder.EncryptedFolderId, folder.Archive.OwnCode));
-            var name = PointerName(folder.RemoteFolderName);
-            await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(archivesId), budget.Token).ConfigureAwait(false))
+            if (child.Name != name && child.Name != alternate)
             {
-                if (string.Equals(child.Name, name, StringComparison.Ordinal))
-                {
-                    // Taken by another (an archive of the same name taken away since): this one is told apart by its folder.
-                    name = PointerName($"{folder.RemoteFolderName} {folder.EncryptedFolderId?[..8]}");
-                    break;
-                }
+                continue;
             }
 
-            await UploadAsync(drive, archivesId, existing: null, name, content, budget.Token).ConfigureAwait(false);
-            await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            taken.Add(child.Name);
+            if (!child.IsHeld && child.Id is { } id && !child.Attributes.HasFlag(FileAttributes.Directory)
+                && await ReadPointerAsync(drive, id, cancellationToken).ConfigureAwait(false) == expected)
             {
-                SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId && f.Archive is { } a ? f with { Archive = a with { Listed = true } } : f)] });
-            }
-            finally
-            {
-                _changes.Release();
+                await SetListedAsync(folderId, true, cancellationToken).ConfigureAwait(false);
+                return;
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+
+        if (taken.Contains(name))
         {
-            _logger.LogInformation("An encrypted archive's pointer could not be written into Archives yet: {ExceptionType}", ex.GetType().Name);
+            name = alternate;
+            if (taken.Contains(name))
+            {
+                throw new ServiceException("Both archive discovery filenames are already in use.");
+            }
+        }
+
+        await UploadAsync(drive, archivesId, existing: null, name, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(expected), cancellationToken).ConfigureAwait(false);
+        await SetListedAsync(folderId, true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<ArchivePointer?> ReadPointerAsync(IFileSystemClient<string> drive, string pointerId, CancellationToken cancellationToken)
+    {
+        var file = await drive.GetInfoAsync(NodeInfo<string>.File().WithId(pointerId), cancellationToken).ConfigureAwait(false);
+        if (file.IsHeld || file.Size is not (>= 0 and <= 4096))
+        {
+            return null;
+        }
+
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<ArchivePointer>(await DownloadAsync(drive, file, cancellationToken).ConfigureAwait(false));
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
         }
     }
 
@@ -354,8 +497,13 @@ public sealed partial class DADriveService
                 {
                     found.Add(new DriveArchiveInfo(item.Id, item.Name, ArchiveEncryption.None, FolderId: ListedHere(item.Id)));
                 }
-                else if (backend.Kind == "proton" && item.Name.EndsWith(PointerSuffix, StringComparison.Ordinal) && item.Size is >= 0 and <= 4096 && pointers.Count < PointersReadAtMost)
+                else if (backend.Kind == "proton" && item.Name.EndsWith(PointerSuffix, StringComparison.Ordinal) && item.Size is >= 0 and <= 4096)
                 {
+                    if (pointers.Count == PointersReadAtMost)
+                    {
+                        throw new ServiceException($"There are more than {PointersReadAtMost} archive discovery files. The archive list could not be read in full.");
+                    }
+
                     pointers.Add(item.Id);
                 }
             }
@@ -390,13 +538,7 @@ public sealed partial class DADriveService
         try
         {
             var drive = RawClient(backend);
-            var file = await drive.GetInfoAsync(NodeInfo<string>.File().WithId(pointerId), cancellationToken).ConfigureAwait(false);
-            if (file.IsHeld || file.Size is not (>= 0 and <= 4096))
-            {
-                return null;
-            }
-
-            var said = System.Text.Json.JsonSerializer.Deserialize<ArchivePointer>(await DownloadAsync(drive, file, cancellationToken).ConfigureAwait(false));
+            var said = await ReadPointerAsync(drive, pointerId, cancellationToken).ConfigureAwait(false);
             if (said is not { DADriveArchive: 1, Id.Length: > 0 and <= 256 })
             {
                 return null;
@@ -519,12 +661,12 @@ public sealed partial class DADriveService
 
             if (!item.IsFolder)
             {
-                return (null, $"There is a file called \"{ArchivesFolderName}\" at the top of your Drive, where plain archives go. Rename it, or make the archive an encrypted one.");
+                return (null, $"There is a file called \"{ArchivesFolderName}\" at the top of your Drive, where plain archives go. Rename it first. Encrypted archives also need a plain Archives folder.");
             }
 
             if (IsEncryptedFolderOnDrive(item.Id) || TopFolderKnown(item.Id) == true)
             {
-                return (null, $"\"{ArchivesFolderName}\" at the top of your Drive is one of your encrypted folders, and plain archives go into a plain folder of that name. Rename it, or make the archive an encrypted one.");
+                return (null, $"\"{ArchivesFolderName}\" at the top of your Drive is one of your encrypted folders, and plain archives go into a plain folder of that name. Rename it first. Encrypted archives also need a plain Archives folder.");
             }
 
             return (item.Id, null);
@@ -550,20 +692,25 @@ public sealed partial class DADriveService
             throw new ServiceException(gone);
         }
 
-        if (folder.Archive is { OwnCode: true })
+        if (folder.Archive is { OwnCode: true } && !ArchiveKeyHere(folder))
         {
-            if (!ArchiveKeyHere(folder))
+            if (code is not { Length: > 0 })
             {
-                if (code is not { Length: > 0 })
-                {
-                    throw new ServiceException(ArchiveNeedsCodeText);
-                }
-
-                await UnlockForSessionAsync(folder, code, passphrase, cancellationToken).ConfigureAwait(false);
+                throw new ServiceException(ArchiveNeedsCodeText);
             }
 
-            // For the run, the key is kept in the keyring, so that the run goes on after a restart; it is forgotten again
-            // when the run ends, if the user chose so.
+            await UnlockForSessionAsync(folder, code, passphrase, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (folder.Encrypted)
+        {
+            await ListEncryptedArchiveAsync(folderId, cancellationToken, verify: true).ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (folder.Archive is { OwnCode: true })
+        {
+            // Keep the key for the duration of the run so it can continue after a restart.
             KeepUnlockedKey(folder);
         }
 
@@ -774,6 +921,17 @@ public sealed partial class DADriveService
             return;
         }
 
+        if (listed is { Encrypted: true, Archive.OwnCode: false })
+        {
+            if (!ArchiveKeyHere(listed))
+            {
+                await UnlockForSessionAsync(listed, code, passphrase, cancellationToken).ConfigureAwait(false);
+                OnChanged();
+            }
+
+            return;
+        }
+
         if (listed is not null || IsEncryptedFolderKeptHere(remoteId))
         {
             throw new ServiceException("This computer has that folder's key already.");
@@ -797,7 +955,12 @@ public sealed partial class DADriveService
         var (key, header) = await OpenWithOwnCodeAsync(backend, remoteId, keptHeader: null, expectedFolderId: null, code, passphrase, cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
-            _unlocked[remoteId] = new KeptEncryptedFolder(new EncryptedFolder(remoteId, key), header);
+            if (!ReferenceEquals(_backend, backend))
+            {
+                throw new ServiceException("The account changed before the folder could be opened.");
+            }
+
+            _unlocked[remoteId] = new KeptEncryptedFolder(new EncryptedFolder(remoteId, key) { PrivateRecords = true }, header);
         }
 
         _logger.LogInformation("An encrypted folder was opened with a code of its own for this session");
@@ -832,7 +995,12 @@ public sealed partial class DADriveService
         var (key, header) = await OpenWithOwnCodeAsync(backend, folder.RemoteFolderId, folder.Archive?.Header, folder.EncryptedFolderId, code, passphrase, cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
-            _unlocked[folder.RemoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(folder.RemoteFolderId, key), header);
+            if (!ReferenceEquals(_backend, backend) || !_folders.Folders.Any(f => f.Id == folder.Id && f.RemoteFolderId == folder.RemoteFolderId))
+            {
+                throw new ServiceException(NotAnArchive);
+            }
+
+            _unlocked[folder.RemoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(folder.RemoteFolderId, key) { PrivateRecords = folder.Archive?.OwnCode == true }, header);
         }
 
         _logger.LogInformation("Archive {FolderId} was unlocked with its code", folder.Id);
@@ -853,7 +1021,12 @@ public sealed partial class DADriveService
             return;
         }
 
-        Keep(folder.RemoteFolderId, unlocked.Folder.Key, unlocked.Header);
+        if (folder.Archive is { LegacyRecords: true })
+        {
+            _records?.ProtectArchive(folder.RemoteFolderId, unlocked.Folder.Names);
+        }
+
+        Keep(folder.RemoteFolderId, unlocked.Folder.Key, unlocked.Header, archive: true, privateRecords: true);
         lock (_lock)
         {
             _unlocked.Remove(folder.RemoteFolderId);
@@ -995,9 +1168,11 @@ public sealed partial class DADriveService
             {
                 SyncFolder? folder;
                 bool upToDate;
+                string? omitted;
                 lock (_lock)
                 {
                     folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+                    omitted = _engines.GetValueOrDefault(folderId)?.Skipped;
                     upToDate = folder is { Archive: not null, Paused: false } && FolderStatusOf(folder) == FolderStatus.UpToDate;
                 }
 
@@ -1007,7 +1182,7 @@ public sealed partial class DADriveService
                 }
 
                 var now = DateTime.UtcNow;
-                var done = folder with { Paused = true, PausedSinceUtc = now, Archive = archive with { DoneUtc = now } };
+                var done = folder with { Paused = true, PausedSinceUtc = now, Archive = archive with { DoneUtc = now, Omitted = omitted } };
                 SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId ? done : f)] });
                 await StopEarlierCopyWorkAsync(folderId).ConfigureAwait(false);
                 await StopEngineAsync(folderId).ConfigureAwait(false);

@@ -260,7 +260,13 @@ public sealed class DirectoryTreeWatcherTests
         var oldId = TestFolder.IdOf(h.InRoot("notes.md"));
 
         // What most editors do: write a new file beside the old one, then rename it into place.
-        File.WriteAllText(h.InRoot(".notes.md.swp"), "version 2");
+        // An unrelated process started by another test can inherit the open file and delay its close
+        // until after the rename, which gives the watcher a real third event on notes.md.
+        lock (Programs.Gate)
+        {
+            File.WriteAllText(h.InRoot(".notes.md.swp"), "version 2");
+        }
+
         var newId = TestFolder.IdOf(h.InRoot(".notes.md.swp"));
         File.Move(h.InRoot(".notes.md.swp"), h.InRoot("notes.md"), overwrite: true);
         var events = await h.SettleAsync();

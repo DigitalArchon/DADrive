@@ -14,6 +14,9 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// </remarks>
 internal sealed class WatchingState
 {
+    /// <summary>Archive scans must leave even marked placeholders and unfinished downloads untouched.</summary>
+    public bool ReadOnly { get; init; }
+
     /// <summary>The words for a removal refused while watching does not run; DA Drive shows them as they are.</summary>
     public const string NotWatchingRefusal =
         "This folder was removed on the Drive while changes here were not being noticed; it stays until they are, so that nothing new in it goes along unseen";

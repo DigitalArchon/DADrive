@@ -16,7 +16,7 @@ public sealed class ArchiveScreenTests
     private static readonly DateTime Now = DateTime.UtcNow;
 
     /// <summary>Waits for what the page works out a moment after a change (the preview, the passphrase's strength).</summary>
-    private static async Task UntilAsync(Func<bool> condition, string what)
+    internal static async Task UntilAsync(Func<bool> condition, string what)
     {
         for (var waited = 0; waited < 10_000; waited += 20)
         {
@@ -98,6 +98,9 @@ public sealed class ArchiveScreenTests
         await UntilAsync(() => page.StrengthText.Contains("Meets the minimum", StringComparison.Ordinal), "the strength of a strong passphrase");
         Assert.False(page.CanStart);
         page.PassphraseAgain = "pVgXwn94Jq8ZrLaF6shECuT2W";
+        Assert.False(page.KeptOwnCode);
+        Assert.False(page.CanStart);
+        page.KeptOwnCode = true;
         Assert.True(page.CanStart);
         await page.StartCommand.ExecuteAsync(null);
         Assert.True(LastOf(service, Methods.ArchiveFolder).Parameters is ArchiveRequest { Encryption: ArchiveEncryption.OwnCode, Passphrase: true, KeepKey: true, Code: "pVgXwn94Jq8ZrLaF6shECuT2W" });
@@ -318,7 +321,7 @@ public sealed class ArchiveScreenTests
         Assert.True(drive.InLockedFolder);
         drive.StartUnlockFolderCommand.Execute(null);
         Assert.True(drive.IsUnlockingFolder);
-        Assert.Contains("encrypted with a code of its own", drive.UnlockQuestion, StringComparison.Ordinal);
+        Assert.Contains("Enter its code", drive.UnlockQuestion, StringComparison.Ordinal);
         Headless.Screenshot(window, "11c-drive-open-with-its-code");
         drive.UnlockCode = "0000-1111-2222-3333-4444-5555-6666-7777";
         await drive.ConfirmUnlockFolderCommand.ExecuteAsync(null);

@@ -23,6 +23,7 @@ namespace DADrive.Core;
 public sealed partial class DADriveService
 {
     private const string EncryptedItemPrefix = "encrypted-";
+    private const string ArchiveKeyPrefix = "archive-key-";
 
     private const string EncryptedNeedsCode = "An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code).";
     private const string MovedAwayPrefix = "This encrypted folder was moved away from the top of your Drive";
@@ -174,7 +175,7 @@ public sealed partial class DADriveService
 
                 // The key is kept before anything can be encrypted with it, and the header is on the Drive, read back
                 // and found to be the one written, before anything is.
-                Keep(remoteId, key, header);
+                Keep(remoteId, key, header, archive is not null, archive?.OwnCode == true);
                 await UploadAsync(drive, remoteId, existing: null, FolderHeader.FileName, header, budget.Token).ConfigureAwait(false);
                 if (await ReadHeaderAsync(drive, remoteId, budget.Token).ConfigureAwait(false) is not { } onDrive || !onDrive.Content.AsSpan().SequenceEqual(header))
                 {
@@ -231,9 +232,9 @@ public sealed partial class DADriveService
 
             try
             {
-                // An archive with a code of its own keeps its header beside it (not secret): with the code, it opens the
-                // archive again once its key is forgotten here, even if the Drive's copy of the header is gone.
-                var kept = archive is { OwnCode: true } ? archive with { Header = FolderHeader.ToText(header) } : archive;
+                // Keep the wrapped header with the archive. Its code can recover the key after sign-out
+                // even if the Drive's copy of the header is gone.
+                var kept = archive is null ? null : archive with { Header = FolderHeader.ToText(header) };
 
                 return await RegisterEncryptedAsync(localPath, root, remoteId, name, key, cancellationToken, kept).ConfigureAwait(false);
             }
@@ -414,6 +415,11 @@ public sealed partial class DADriveService
         try
         {
             var leftOver = !_foldersReadWhole ? 0 : _vault.DeleteAllBut(EncryptedItemPrefix, [TopAnswersItemName, .. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
+            if (_foldersReadWhole)
+            {
+                leftOver += _vault.DeleteAllBut(ArchiveKeyPrefix, [.. _folders.Folders.Where(f => f.Encrypted && f.Archive is not null).Select(f => EncryptedItemName(f.RemoteFolderId, true))]);
+            }
+
             if (leftOver > 0)
             {
                 _logger.LogInformation("{Count} keys of encrypted folders that are no longer on the list were deleted", leftOver);
@@ -436,14 +442,23 @@ public sealed partial class DADriveService
 
             try
             {
-                if (_vault.Read(EncryptedItemName(folder.RemoteFolderId)) is { } kept &&
+                var item = EncryptedItemName(folder.RemoteFolderId, folder.Archive is not null);
+                var kept = _vault.Read(item);
+                if (folder.Archive is not null && kept is null && _vault.Read(EncryptedItemName(folder.RemoteFolderId)) is { } legacy)
+                {
+                    _vault.Write(item, legacy);
+                    _vault.Delete(EncryptedItemName(folder.RemoteFolderId));
+                    kept = legacy;
+                }
+
+                if (kept is not null &&
                     (kept.Length == FolderHeader.Size + FolderKey.SecretSize || kept.Length == FolderHeader.MaxSize + FolderKey.SecretSize))
                 {
                     var header = kept[..^FolderKey.SecretSize];
                     var key = FolderKey.From(kept.AsSpan(header.Length), header.AsSpan(6, FolderKey.IdSize));
                     lock (_lock)
                     {
-                        _encrypted[folder.RemoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(folder.RemoteFolderId, key), header);
+                        _encrypted[folder.RemoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(folder.RemoteFolderId, key) { PrivateRecords = folder.Archive?.OwnCode == true }, header);
                     }
                 }
             }
@@ -491,6 +506,7 @@ public sealed partial class DADriveService
             try
             {
                 _vault?.DeleteAll(EncryptedItemPrefix);
+                _vault?.DeleteAll(ArchiveKeyPrefix);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -524,6 +540,17 @@ public sealed partial class DADriveService
             }
 
             return (kept, null);
+        }
+
+        if (folder.Archive is { OwnCode: false })
+        {
+            lock (_lock)
+            {
+                if (_unlocked.TryGetValue(folder.RemoteFolderId, out var temporary))
+                {
+                    return (temporary.Folder, null);
+                }
+            }
         }
 
         if (_vault is null)
@@ -581,7 +608,7 @@ public sealed partial class DADriveService
                 RememberEncryptedFolderId(folder, key);
             }
 
-            Keep(folder.RemoteFolderId, key, found.Content);
+            Keep(folder.RemoteFolderId, key, found.Content, folder.Archive is not null);
             _logger.LogWarning("The key of encrypted sync folder {FolderId} was not kept here any more; it was had again from the folder's header with the code", folder.Id);
 
             return (KeptKeyOf(folder), null);
@@ -861,7 +888,7 @@ public sealed partial class DADriveService
 
         try
         {
-            _vault?.Delete(EncryptedItemName(removed.RemoteFolderId));
+            _vault?.Delete(EncryptedItemName(removed.RemoteFolderId, removed.Archive is not null));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -913,11 +940,11 @@ public sealed partial class DADriveService
         }
     }
 
-    private void Keep(string remoteFolderId, FolderKey key, byte[] header)
+    private void Keep(string remoteFolderId, FolderKey key, byte[] header, bool archive = false, bool privateRecords = false)
     {
         try
         {
-            _vault!.Write(EncryptedItemName(remoteFolderId), [.. header, .. key.Secret]);
+            _vault!.Write(EncryptedItemName(remoteFolderId, archive), [.. header, .. key.Secret]);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -927,7 +954,7 @@ public sealed partial class DADriveService
 
         lock (_lock)
         {
-            _encrypted[remoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(remoteFolderId, key), header);
+            _encrypted[remoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(remoteFolderId, key) { PrivateRecords = privateRecords }, header);
         }
     }
 
@@ -942,6 +969,7 @@ public sealed partial class DADriveService
         try
         {
             _vault?.Delete(EncryptedItemName(remoteFolderId));
+            _vault?.Delete(EncryptedItemName(remoteFolderId, archive: true));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1750,7 +1778,7 @@ public sealed partial class DADriveService
     {
         if (backend.Kind != "proton")
         {
-            return client;
+            return new Records.RecordingFileSystemClient(client, () => _records);
         }
 
         var browsing = new BrowsingEncryptedFolders(
@@ -1775,7 +1803,11 @@ public sealed partial class DADriveService
 
         // The view is told what its own listings find inside an encrypted folder, and holds to it. An item there that
         // DA Drive did not make is shown as the Drive has it: the user is to see what it is.
-        return new EncryptedFileSystemClient(client, browsing, browsing, showsForeign: true);
+        // The Drive page spans both kinds of folder. For a separate code, record below encryption just as
+        // the archive engine does. Both paths go through the same checks for encrypted and foreign items.
+        var normal = new EncryptedFileSystemClient(client, browsing, browsing, showsForeign: true);
+        var ciphertext = new EncryptedFileSystemClient(new Records.RecordingFileSystemClient(client, () => _records), browsing, browsing, showsForeign: true);
+        return new Records.RecordingFileSystemClient(normal, () => _records, ciphertext);
     }
 
     /// <summary>What this computer knows for good of the folders at the top of the Drive it cannot place by itself (see <see cref="TopFolderAnswers"/>).</summary>
@@ -2224,6 +2256,6 @@ public sealed partial class DADriveService
     }
 
     /// <summary>The vault's name for a folder's key: the Drive's ID for the folder, as a name a file can have.</summary>
-    private static string EncryptedItemName(string remoteFolderId) =>
-        EncryptedItemPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(remoteFolderId)))[..32];
+    private static string EncryptedItemName(string remoteFolderId, bool archive = false) =>
+        (archive ? ArchiveKeyPrefix : EncryptedItemPrefix) + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(remoteFolderId)))[..32];
 }

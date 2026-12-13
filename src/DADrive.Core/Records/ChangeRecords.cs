@@ -331,6 +331,48 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>
+    /// Early archive builds recorded plain names in this computer's account records. Remove those entries from
+    /// the next published base. Keep their IDs and revisions locally as a starting point, so opening the archive
+    /// later still checks against what we knew, even if its key is currently away.
+    /// </summary>
+    public void ProtectArchive(string rootId, NameCipher? names)
+    {
+        var changed = false;
+        lock (_lock)
+        {
+            var root = IdKey.Of(rootId);
+            var entries = _own.Values.Concat(_starting.Values)
+                .Where(e => !e.Removed && e.Name != FolderHeader.FileName && !NameCipher.HasEncryptedForm(e.Name)
+                    && IsInside(e.Parent, root)).ToList();
+            foreach (var entry in entries)
+            {
+                if (_own.Remove(entry.Item))
+                {
+                    _ownSinceBase.Remove(entry.Item);
+                    _baseSequence = -1;
+                    _changeCount++;
+                    changed = true;
+                }
+
+                // The old digest was of plaintext and cannot be used to verify ciphertext.
+                var name = names is not null && NameCipher.CanEncrypt(entry.Name) ? names.Encrypt(entry.Name) : entry.Name;
+                _starting[entry.Item] = entry with { Name = name, Sha256 = null, Version = 0 };
+                changed |= name != entry.Name;
+            }
+
+            if (changed)
+            {
+                _childrenIndex = null;
+            }
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     // --- What this computer's DA Drive did on the Drive.
 
     /// <summary>An item made, or a file given a new version, by this computer: its content is the one uploaded.</summary>

@@ -113,6 +113,7 @@ public sealed partial class DADriveService
             // The encrypted folders set up here are locked with a code: one that does not open their headers is not
             // theirs, and the recovery sheet would pair it with headers it does not open.
             ThrowIfNotTheCodeOfFoldersHere(code);
+            await RecoverArchiveKeysAsync(backend, code, cancellationToken).ConfigureAwait(false);
             KeepCode(code, backend);
             TakeUpRecordsKeptWithoutCode(backend);
 
@@ -128,6 +129,49 @@ public sealed partial class DADriveService
         // now: started by itself, not while whoever pasted the code waits. So is a folder that waited for change records
         // kept from before (a sign-out), taken up again with the code.
         _ = Task.Run(StartEncryptedFoldersWaitingAsync);
+    }
+
+    // A completed archive never starts an engine simply to recover its key. Verify the header against the
+    // recorded folder ID first, before accepting the account code or pairing it with the recovery sheet.
+    private async Task RecoverArchiveKeysAsync(IDriveBackend backend, DADriveCode code, CancellationToken cancellationToken)
+    {
+        var recovered = new List<(string Id, FolderKey Key, byte[] Header)>();
+        foreach (var folder in _folders.Folders.Where(f => f.Encrypted && f.Archive is { OwnCode: false } && KeptKeyOf(f) is null))
+        {
+            var header = FolderHeader.FromText(folder.Archive!.Header);
+            if (header is null)
+            {
+                // Older archive lists did not include the wrapped header.
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                limit.CancelAfter(EncryptedAskLimit);
+                header = (await ReadHeaderAsync(RawClient(backend), folder.RemoteFolderId, limit.Token).ConfigureAwait(false))?.Content;
+            }
+
+            if (header is null)
+            {
+                throw new ServiceException("An archive header is missing. Restore the header from a recovery sheet and try again.");
+            }
+
+            try
+            {
+                var key = await Task.Run(() => FolderHeader.Open(code, header, cancellationToken), cancellationToken).ConfigureAwait(false);
+                if (key.IdText != folder.EncryptedFolderId)
+                {
+                    throw new ServiceException("The encrypted archive header belongs to another folder.");
+                }
+
+                recovered.Add((folder.RemoteFolderId, key, header));
+            }
+            catch (FolderHeaderException)
+            {
+                throw new ServiceException("That code does not open the encrypted archives set up here. Check your DA Drive code.");
+            }
+        }
+
+        foreach (var entry in recovered)
+        {
+            Keep(entry.Id, entry.Key, entry.Header, archive: true);
+        }
     }
 
     private async Task StartEncryptedFoldersWaitingAsync()

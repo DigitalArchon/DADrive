@@ -853,12 +853,15 @@ the Archive page only, and is updated or taken off the list, never paused or res
 - **Encrypted with your DA Drive code:** an encrypted folder at the top of your Drive, as any
   other, opened with your DA Drive code on any computer that has it, and on your recovery
   sheet. The first encrypted folder or archive on a computer asks whether the code is kept
-  somewhere other than this computer, as adding an encrypted folder does.
+  somewhere other than this computer. An archive with its own code does not count towards
+  this check. After signing back in, enter your DA Drive code on **Account** to recover access
+  and put the archive back on your recovery sheet. This does not start an update.
 - **Encrypted with a code of its own:** an encrypted folder at the top of your Drive that only
   this code opens: not your DA Drive code, not your Proton password. DA Drive makes a code for
   it (eight groups of four, as the DA Drive code is), or you choose a passphrase (at least 16
   characters and 70 estimated bits, as for the DA Drive code). It does not start until you tick
-  that you have written the code down somewhere other than this computer. **If it is lost,
+  that you have written the code down somewhere other than this computer. If you change the
+  code or passphrase, you need to confirm again. **If it is lost,
   nothing can open the archive again, DA Drive and Proton included.** You also choose what this
   computer does with its key:
   - **Keep its key here:** it opens on this computer without the code, as an encrypted folder
@@ -873,7 +876,14 @@ is encrypted as in any encrypted folder, so a download of it from Proton's web a
 An encrypted archive also leaves a small file in Archives, named after it and ending in
 `.dadrive-archive`: it names the encrypted folder at the top of your Drive that is the
 archive, which is how your other computers tell it from your other encrypted folders. It says
-nothing that the archive's own name at the top does not.
+nothing that the archive's own name at the top does not. **Update…** checks this file and
+replaces a missing one. If other computers may still have trouble finding the archive, the
+card says so even when the upload succeeded.
+
+Before you start, check the preview for exclusions. It counts up to 10,000 items. The
+finished card reports what DA Drive left out, including links, special files, temporary files,
+mounts, subvolumes and unreadable folders or names. A completion date applies to the items
+DA Drive could archive. Check the exclusions before you dispose of an original.
 
 Each archive made on this computer has a card:
 
@@ -884,15 +894,19 @@ Each archive made on this computer has a card:
   since the last update is removed from the archive too** (to your Drive's trash, where it can
   be put back for a while), so the archive becomes a mirror of the folder, a file you deleted
   here on purpose included. Removing many items at once is held for your answer, as in a sync
-  folder. For an archive whose key is not kept, it asks for its code as well.
+  folder. If you decline a removal, the update stays open and other files can still go up.
+  Choose **Ask again** on the card to review the removal. For an archive whose own key is
+  not kept, **Update…** asks for its code as well.
 - **Download…** puts a copy of the archive as it is on the Drive into a folder you choose
   (for one with its own code whose key is not here, unlock it first). The download is listed
   at the bottom of the page as it goes, with Cancel, and Resume if it did not all come.
 - **Unlock…** opens an archive with its own code until DA Drive stops, or from then on if you
   tick so; **Lock** puts away a key unlocked for this session; **Keep its key here** and
   **Forget its key…** change your choice.
-- **Recovery sheet…** (an archive with its own code): its header, and the code itself if the
-  archive was made since DA Drive started; copy it to where you keep the code.
+- **Recovery sheet…** shows the header for an archive with its own code. During the session
+  in which you made it, you can also copy the code or passphrase from the sheet, even if the
+  key was forgotten automatically after upload. Choosing **Lock** or **Forget its key…**,
+  removing the archive, signing out or quitting clears this copy of the code.
 - **Show on the Drive page** opens it there; **Remove from list…** takes it off the list (an
   upload under way ends there; what is up stays). Its copy on the Drive stays, and so does the
   folder here, but it can no longer be updated from here: archiving the folder again makes a
@@ -909,7 +923,7 @@ encrypted folder it shows as "Encrypted, locked".)
 
 How it works, and what it never does:
 
-- **An archive never changes anything on this computer.** It goes up through Proton's sync
+- **Archiving leaves the source folder alone.** It goes up through Proton's sync
   engine, with one difference from a sync folder: everything the engine would change in the
   folder here (a file brought down, written over, moved or removed) is refused. A change made
   to the archive's copy on the Drive (in Proton's web app, or on another device) is therefore
@@ -922,6 +936,14 @@ How it works, and what it never does:
 - A folder that is a sync folder, or inside one or holding one, is not archived: it is on your
   Drive already. A folder archived already is updated, not archived twice.
 - An archive's folder is not a sync folder for your file manager: nothing in it is marked.
+- For an archive with its own code, change records use the encrypted names and checksums of
+  the encrypted files. The archive's top-level name stays visible.
+- Signing out clears the keys. Your archive cards and their links to the source folders stay
+  for the same account, even if you take your sync folders off the list. Switching to another
+  account removes both lists from this computer.
+- DA Drive keeps archives separate so an older release will not start syncing them. If you
+  made archives with an earlier development build, open this version first and check your
+  archive cards before going back to 1.1.0-beta.1.
 
 ### Checking your Drive
 

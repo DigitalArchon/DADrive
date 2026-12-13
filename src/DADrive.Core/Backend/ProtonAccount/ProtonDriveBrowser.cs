@@ -212,7 +212,7 @@ internal sealed class ProtonDriveBrowser(
             {
                 try
                 {
-                    noting.Restored(await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false));
+                    await noting.RestoredAsync(await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
                 {
@@ -900,7 +900,7 @@ internal sealed class ProtonDriveBrowser(
 /// </summary>
 internal interface IRestoredItems
 {
-    void Restored(NodeInfo<string> now);
+    ValueTask RestoredAsync(NodeInfo<string> now, CancellationToken cancellationToken);
 }
 
 internal sealed class HeldItemException : Exception

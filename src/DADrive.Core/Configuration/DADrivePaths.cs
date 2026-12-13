@@ -26,6 +26,13 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// </summary>
     public string OnDemandDirectory => Path.Combine(DataDirectory, "ondemand");
 
+    // A previous release treats every entry in folders.json as bidirectional and sweeps unknown engine data.
+    public string ArchivesFile => Path.Combine(ConfigDirectory, "archives.json");
+
+    public string ArchivesDirectory => Path.Combine(DataDirectory, "archives");
+
+    public string ArchiveEngineOf(int id) => Path.Combine(ArchivesDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     public string OnDemandStoreOf(int folderId) => Path.Combine(OnDemandDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "store");
 
     public string OnDemandEngineOf(int folderId) => Path.Combine(OnDemandDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "engine");
@@ -103,7 +110,7 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>Creates the directories, readable by the user only.</summary>
     public void EnsureExist()
     {
-        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory, OnDemandDirectory])
+        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory, OnDemandDirectory, ArchivesDirectory])
         {
             Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);

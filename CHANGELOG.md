@@ -31,6 +31,16 @@ then is listed under it.
 - **Photos has a page of its own**, in the list on the left below the Drive, instead of a button on the Drive page. It
   works as before, and keeps its place while you use the Drive page.
 
+### Fixed
+
+- Archive preview and upload leave source files and their timestamps alone. The preview and the finished card
+  report exclusions. **Ask again** lets you review a removal you declined. Updating an encrypted archive checks
+  the file other computers use to find it and replaces it if missing.
+- Archives stay separate from sync folders when signing out or returning to the previous release. Signing out
+  clears copies of archive codes. Change records for archives with their own codes use encrypted names and
+  checksums of encrypted files. Entering your DA Drive code after signing in again restores the archives it
+  opens to your recovery sheet.
+
 ## [1.1.0-beta.1] - 2026-12-13
 
 The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads

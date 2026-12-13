@@ -511,8 +511,9 @@ public sealed partial class DADriveService
             {
                 // An encrypted folder is read as its engine reads it: in plain, without its header, and with what
                 // DA Drive did not make there left out (it comes up held, and is no part of the starting point).
-                // One whose key is not here is not synced at all, and is left for later.
-                if (folder.Encrypted && KeptKeyOf(folder) is null)
+                // An archive with its own code records ciphertext, so its starting point needs no key.
+                // Other encrypted folders without their keys wait until the keys are available.
+                if (folder.Encrypted && folder.Archive is not { OwnCode: true } && KeptKeyOf(folder) is null)
                 {
                     _logger.LogWarning("Encrypted sync folder {FolderId} has no key here; it is left out of the change records' starting point for now", folder.Id);
                     failed.Add(folder);
@@ -640,7 +641,7 @@ public sealed partial class DADriveService
     private async Task<int> ReadStartingPointOfAsync(ChangeRecords records, IFileSystemClient<string> drive, SyncFolder folder, int countBefore)
     {
         var count = 0;
-        var client = folder.Encrypted
+        var client = folder.Encrypted && folder.Archive is not { OwnCode: true }
             ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeptKeyOf(folder)!), null)
             : drive;
         var pending = new Stack<string>([folder.RemoteFolderId]);
@@ -797,7 +798,7 @@ public sealed partial class DADriveService
     /// <summary>At start, with an account signed in: change records kept from before are taken up again.</summary>
     private void TakeUpRecords(IDriveBackend backend)
     {
-        backend.UseBrowserLayer(client => new RecordingFileSystemClient(BrowsingLayer(backend, client), () => _records));
+        backend.UseBrowserLayer(client => BrowsingLayer(backend, client));
         if (_vault is null || backend.Kind != "proton" || _records is not null)
         {
             return;
@@ -856,6 +857,10 @@ public sealed partial class DADriveService
             if (_vault.Read(RecordsStateItem) is { } state)
             {
                 records.Restore(state);
+                foreach (var archive in _folders.Folders.Where(f => f.Archive is { OwnCode: true, LegacyRecords: true }))
+                {
+                    records.ProtectArchive(archive.RemoteFolderId, KeptKeyOf(archive)?.Names);
+                }
             }
 
             // A sync folder whose starting point was never read through (DA Drive stopped first) is read now.

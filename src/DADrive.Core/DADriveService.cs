@@ -577,6 +577,17 @@ public sealed partial class DADriveService : IAsyncDisposable
             await ReadOnDemandFoldersAsync(mainListKnown: foldersAside is null, cancellationToken).ConfigureAwait(false);
         }
 
+        if (!_foldersUnreadable)
+        {
+            await ReadArchivesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            // Sign-out can reset an unreadable sync list. Never let it write an empty archive list over one
+            // that we could not load alongside that list.
+            _archiveListUnavailable = File.Exists(_paths.ArchivesFile);
+        }
+
         _initialFoldersRead.TrySetResult(true);
 
         if (settingsAside is not null)
@@ -734,6 +745,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         var id = Math.Max(from, 1);
         while (Directory.Exists(Path.Combine(_paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             || Directory.Exists(Path.Combine(_paths.OnDemandDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            || Directory.Exists(_paths.ArchiveEngineOf(id))
             || HasContentRecord(id))
         {
             id++;
@@ -846,10 +858,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                             ? $"The files here could not all be compared with those already on your Drive: Proton could not be reached, or a folder could not be read. DA Drive goes on with it shortly, by itself. Nothing in this folder is synced until it is done, so that nothing is sent again or kept twice ({comparing.Compared:N0} compared so far)."
                             : $"Comparing the files here with those already on your Drive, so that what is the same is not sent again or kept twice: {comparing.Compared:N0} compared so far, {comparing.Same:N0} of them the same. Syncing starts when this is done."
                         : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message
+                        : f is { Paused: true, Encrypted: true, Archive.Listed: false } ? "Other computers may not find this archive. Update it to retry writing its discovery file."
                         : !f.Paused && !_engines.ContainsKey(f.Id) && _backend is not null && RecordsWaitOf(f) is { } wait ? wait.Text
                         : null,
                     declined.GetValueOrDefault(f.Id),
-                    NotSyncedIn(f.Id),
+                    f.Paused && f.Archive is { } archive ? archive.Omitted : NotSyncedIn(f.Id),
                     f.Encrypted,
                     EncryptionNoteOf(f),
                     f.Encrypted ? NotEncryptedShownIn(f.Id) : null,
@@ -875,6 +888,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Archives are listed apart from the sync folders (the Archive page): stopped between runs by design, they
             // are no reason to remind anyone of anything; a run counts as syncing does.
             var archives = folders.Where(f => f.Archive is not null).ToList();
+            var hiddenActivity = archives.Where(f => f.Archive is { Encryption: ArchiveEncryption.OwnCode, KeyHere: false }).Select(f => f.Id).ToHashSet();
             folders = [.. folders.Where(f => f.Archive is null)];
             var reminder = Reminders.Describe(
                 DateTime.UtcNow,
@@ -923,7 +937,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _otherAccount,
                     _vaultKeyMissing && _vault is null),
                 folders,
-                [.. _activity],
+                [.. _activity.Where(item => !hiddenActivity.Contains(item.FolderId))],
                 heldFolders,
                 heldMass,
                 [.. _transfers.Values.OrderByDescending(t => t.Id)],
@@ -1132,13 +1146,22 @@ public sealed partial class DADriveService : IAsyncDisposable
             // They stayed mounted, with what had been downloaded readable through them.
             await UnmountAllAsync().ConfigureAwait(false);
 
-            var kept = forgetSetUp ? 0 : _folders.Folders.Count;
+            var kept = forgetSetUp ? 0 : _folders.Folders.Count(f => f.Archive is null);
+            var archives = _folders.Folders.Where(f => f.Archive is not null).ToList();
+            var forgetAll = forgetSetUp && archives.Count == 0;
             var storeKept = false;
             var storeMovedLater = false;
             if (forgetSetUp)
             {
-                foreach (var folder in _folders.Folders)
+                foreach (var folder in _folders.Folders.Where(f => f.Archive is null))
                 {
+                    if (!forgetAll)
+                    {
+                        Gate.ForgetFolder(folder.Id);
+                        _records?.ForgetFolder(folder.Id);
+                        _records?.ForgetStarted(folder.RemoteFolderId);
+                    }
+
                     var forgotten = await ForgetFolderAsync(folder).ConfigureAwait(false);
                     storeKept |= forgotten == Forgotten.StoreKept;
                     storeMovedLater |= forgotten == Forgotten.Later && folder.OnDemand;
@@ -1149,9 +1172,9 @@ public sealed partial class DADriveService : IAsyncDisposable
             // them does: the folders do not sync again until the code is pasted again and the records go on where they
             // were (a change made on the Drive meanwhile is then held like any other), or the user says to sync without
             // them. Forgotten, as they were, a change made meanwhile was taken as found when they were joined again.
-            var recordsWereOn = !forgetSetUp && (_folders.RecordsWereOn || _records is not null || _recordsKeptUnusable || RecordsKeptFor(backend));
-            ForgetLeftovers(engineRecordsToo: forgetSetUp);
-            if (forgetSetUp)
+            var recordsWereOn = !forgetAll && (_folders.RecordsWereOn || _records is not null || _recordsKeptUnusable || RecordsKeptFor(backend));
+            ForgetLeftovers(engineRecordsToo: forgetAll);
+            if (forgetAll)
             {
                 ForgetRecords();
             }
@@ -1163,7 +1186,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ForgetCodeKept();
             LetGoOfEncryptedFolders(forget: true);
 
-            if (_foldersUnreadable)
+            if (_foldersUnreadable && !_archiveListUnavailable)
             {
                 // Nothing of the account is kept, the list that could not be read included.
                 try
@@ -1179,7 +1202,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
-            SaveFolders(forgetSetUp ? SyncFolderList.Empty with { NextId = _folders.NextId } : _folders with { SignedOutSinceUtc = DateTime.UtcNow, RecordsWereOn = recordsWereOn });
+            SaveFolders(forgetAll ? SyncFolderList.Empty with { NextId = _folders.NextId } : _folders with
+            {
+                Folders = forgetSetUp ? archives : _folders.Folders,
+                SignedOutSinceUtc = DateTime.UtcNow,
+                RecordsWereOn = recordsWereOn,
+            });
 
             lock (_lock)
             {
@@ -1224,7 +1252,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             ForgetListings();
 
-            if (forgetSetUp)
+            if (forgetAll)
             {
                 // The sync folders are forgotten, so what was held about them is too.
                 Gate.Reset();
@@ -1626,6 +1654,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
             lock (_lock)
             {
+                if (removed?.Archive is { OwnCode: true })
+                {
+                    ClearPrivateActivity(folderId);
+                }
+
                 _removeWhenStopped.Remove(folderId);
             }
 
@@ -3496,7 +3529,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         var codeOfAnother = hasCode && (codeAccount ?? _folders.AccountId) is { } codeOwner && codeOwner != backend.AccountId;
 
         return foldersOfAnother || codeOfAnother
-            ? new OtherAccountInfo(_folders.AccountName, foldersOfAnother ? _folders.Folders.Count : 0, foldersOfAnother ? _folders.Folders.Count(f => f.Encrypted) : 0, hasCode)
+            ? new OtherAccountInfo(_folders.AccountName, foldersOfAnother ? _folders.Folders.Count(f => f.Archive is null) : 0,
+                foldersOfAnother ? _folders.Folders.Count(f => f.Encrypted && f.Archive is null) : 0, hasCode,
+                foldersOfAnother ? _folders.Folders.Count(f => f.Archive is not null) : 0,
+                foldersOfAnother ? _folders.Folders.Count(f => f.Archive is not null && f.Encrypted) : 0)
             : null;
     }
 
@@ -6444,7 +6480,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             JsonFile.Write(_paths.OnDemandFoldersFile, new OnDemandFolderList(onDemand, onDemand.Count > 0 ? folders.AccountId : null, onDemand.Count > 0 ? folders.AccountName : null));
         }
 
-        JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand)] });
+        var archives = folders.Folders.Where(f => f.Archive is not null).ToList();
+        if (archives.Count > 0 || File.Exists(_paths.ArchivesFile))
+        {
+            JsonFile.Write(_paths.ArchivesFile, archives.Count == 0 ? SyncFolderList.Empty : folders with { Folders = archives });
+        }
+
+        JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand && f.Archive is null)] });
         lock (_lock)
         {
             _folders = folders;
@@ -6621,6 +6663,20 @@ public sealed partial class DADriveService : IAsyncDisposable
         catch (OperationCanceledException)
         {
             // Stopping.
+        }
+    }
+
+    private void ClearPrivateActivity(int folderId)
+    {
+        for (var node = _activity.First; node is not null;)
+        {
+            var next = node.Next;
+            if (node.Value.FolderId == folderId)
+            {
+                _activity.Remove(node);
+            }
+
+            node = next;
         }
     }
 

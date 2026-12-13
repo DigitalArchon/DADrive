@@ -326,6 +326,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     private string SetUpForText => OtherAccount?.SetUpFor is { } address ? DisplayText.Safe(address) : "another Proton account";
 
+    private static string RemovalLocation(ServiceState state, int id)
+    {
+        if (state.Archives?.FirstOrDefault(a => a.Id == id) is { } archive)
+        {
+            return $" in archive “{DisplayText.Safe(archive.RemoteFolderName)}”";
+        }
+
+        return state.Folders.FirstOrDefault(f => f.Id == id) is { } folder ? $" in \"{Path.GetFileName(folder.LocalPath)}\"" : string.Empty;
+    }
+
     private string SignedInText => SignedInAs is { } address ? DisplayText.Safe(address) : "another account";
 
     public string OtherAccountText =>
@@ -337,6 +347,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         : "Set up here for it: "
             + (other.Folders switch { 0 => "no sync folders", 1 => "1 sync folder", var n => $"{n} sync folders" })
             + (other.EncryptedFolders switch { 0 => string.Empty, 1 when other.Folders == 1 => " (an encrypted one)", var n => $" ({n} of them encrypted)" })
+            + (other.Archives switch { 0 => string.Empty, 1 => ", 1 archive", var n => $", {n} archives" })
             + (other.HasCode ? ", and its DA Drive code." : ".");
 
     public string SignInAsSetUpLabel => OtherAccount?.SetUpFor is { } address ? $"Sign in as {DisplayText.Safe(address)} instead" : "Sign in as that account instead";
@@ -347,6 +358,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ? string.Empty
         : $"Switch this computer to {SignedInText}? "
             + (other.Folders > 0 ? $"The sync folders set up for {SetUpForText} are taken off the list here. Their files stay where they are, on this computer and on that account's Drive. " : string.Empty)
+            + (other.Archives > 0 ? "Archive links and keys for that account will be removed. The files stay on both sides, but you will lose the ability to update those archives. Keep their codes and recovery sheets first. " : string.Empty)
             + (other.HasCode || other.EncryptedFolders > 0
                 ? "That account's DA Drive code and the keys of its encrypted folders are removed from this computer: to open those folders again you will need the code from where you keep it, or the recovery sheet. "
                 : string.Empty)
@@ -360,7 +372,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// Switching removes the other account's DA Drive code and the keys of its encrypted folders from this computer:
     /// the question asks whether that code is kept elsewhere, as signing out does, and waits for the tick.
     /// </summary>
-    public bool AsksKeptOtherCode => OtherAccount is { } other && (other.HasCode || other.EncryptedFolders > 0);
+    public bool AsksKeptOtherCode => OtherAccount is { } other && (other.HasCode || other.EncryptedFolders > 0 || other.EncryptedArchives > 0);
 
     /// <summary>The user's word that the other account's code is kept elsewhere (<see cref="AsksKeptOtherCode"/>).</summary>
     [ObservableProperty]
@@ -417,11 +429,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             Account.PutCodeAway();
         }
 
+        if (value != Archive)
+        {
+            Archive.HideSecrets();
+        }
+
         _ = value.ShownAsync();
     }
 
     /// <summary>The window was put away (to the tray) or closed: nothing secret stays on a screen that comes back later.</summary>
-    public void WindowPutAway() => Account.PutCodeAway();
+    public void WindowPutAway()
+    {
+        Account.PutCodeAway();
+        Archive.HideSecrets();
+    }
 
     partial void OnIsConnectedChanged(bool value) => NotifyScreens();
 
@@ -554,7 +575,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
             // Which sync folder it is in: two missing folders of one name in two sync folders looked the same (found by
             // the sync-failure review of 6 December, item 185).
-            var inFolder = state.Folders.FirstOrDefault(f => f.Id == held.FolderId) is { } syncFolder ? $" in \"{Path.GetFileName(syncFolder.LocalPath)}\"" : string.Empty;
+            var inFolder = RemovalLocation(state, held.FolderId);
             wanted.Add((
                 "folder-removal:" + held.RemoteFolderId,
                 $"The folder \"{held.Name}\"{inFolder} is missing here, but it was not seen being deleted.",
@@ -581,7 +602,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         foreach (var held in state.HeldMassRemovals)
         {
             var toDrive = held.Direction == "ToDrive";
-            var folder = state.Folders.FirstOrDefault(f => f.Id == held.FolderId) is { } f ? $" in \"{Path.GetFileName(f.LocalPath)}\"" : string.Empty;
+            var folder = RemovalLocation(state, held.FolderId);
             var (summary, details) = (toDrive, held.Replaced) switch
             {
                 (true, 0) => (

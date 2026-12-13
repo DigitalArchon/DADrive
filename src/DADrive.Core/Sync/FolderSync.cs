@@ -280,7 +280,7 @@ public sealed class FolderSync : IAsyncDisposable
     public IReadOnlyCollection<string> EncryptedInside => _encryptedInside?.Found ?? [];
 
     /// <summary>What the folder's listings leave out that the user would expect synced, in words; null if nothing.</summary>
-    public string? Skipped => _skipped?.Describe();
+    public string? Skipped => _folder.Archive is null ? _skipped?.Describe() : _skipped?.ArchiveSummary();
 
     /// <summary>Whether a folder in it is left out because it cannot be read.</summary>
     public bool HasUnreadable => _skipped?.HasUnreadable == true;
@@ -373,6 +373,14 @@ public sealed class FolderSync : IAsyncDisposable
             throw new InvalidOperationException("A sync folder set up as encrypted is synced with its own key, and no other folder with one");
         }
 
+        // An independent archive code also protects names and hashes from the account's change records.
+        // Record and verify the actual ciphertext in this case, including on machines without the archive key.
+        var recordCiphertext = _folder.Archive is { OwnCode: true };
+        if (recordCiphertext)
+        {
+            LayerRecords();
+        }
+
         if (Encrypted is { } encrypted)
         {
             driveFiles = new EncryptedFileSystemClientFactory(driveFiles, new OneEncryptedFolder(encrypted), EncryptionWitness);
@@ -395,18 +403,28 @@ public sealed class FolderSync : IAsyncDisposable
             driveFiles = new OtherSyncFoldersGuard(driveFiles, isOther, id => OtherSyncFolderInside?.Invoke(this, id));
         }
 
-        IRemoteFileSystemClientFactory remoteFiles = new JournalingRemoteFileSystemClientFactory(driveFiles, _journal);
-        IRemoteEventLogClientFactory remoteEvents = new JournalingRemoteEventLogClientFactory(driveEvents, _journal);
-        remoteFiles = _filesLayer?.Invoke(remoteFiles) ?? remoteFiles;
-        remoteEvents = _eventsLayer?.Invoke(remoteEvents) ?? remoteEvents;
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(remoteFiles, _gate, _folder.Id);
+        if (!recordCiphertext)
+        {
+            LayerRecords();
+        }
+
+        void LayerRecords()
+        {
+            driveFiles = new JournalingRemoteFileSystemClientFactory(driveFiles, _journal);
+            driveEvents = new JournalingRemoteEventLogClientFactory(driveEvents, _journal);
+            driveFiles = _filesLayer?.Invoke(driveFiles) ?? driveFiles;
+            driveEvents = _eventsLayer?.Invoke(driveEvents) ?? driveEvents;
+        }
+
+        var remoteEvents = driveEvents;
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(driveFiles, _gate, _folder.Id);
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
         var nothing = new NoFileExtras();
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
-        var watching = new WatchingState();
+        var watching = new WatchingState { ReadOnly = _folder.Archive is not null };
         _skipped = new SkippedEntries(_folder.LocalPath);
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
@@ -487,7 +505,7 @@ public sealed class FolderSync : IAsyncDisposable
         // Not in a folder with files on demand: what appears in its store is the engine's own placeholder, or a file made
         // through the mount, never a copy of the Drive's file put there by hand. Kept back to be judged, a placeholder's
         // later marks ("keep on this computer") were lost with it.
-        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching, _folder.LocalFileSystemId, OnDemand);
+        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), watching.ReadOnly ? null : DateTime.UtcNow, watching, _folder.LocalFileSystemId, OnDemand);
         if (OnDemand is null)
         {
             var records = _contentWitness as Integrity.ContentRecords;

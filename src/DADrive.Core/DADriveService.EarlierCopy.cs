@@ -285,12 +285,20 @@ public sealed partial class DADriveService
         DeleteEngineState(folderId);
     }
 
-    /// <summary>The engine records' folder of a sync folder (see <see cref="DeleteEngineState"/>).</summary>
-    /// <summary>Where a sync folder's engine keeps its records: a folder with files on demand keeps them beside its store.</summary>
-    private string EngineStateOf(int folderId) =>
-        Volatile.Read(ref _folders).Folders.Any(f => f.Id == folderId && f.OnDemand)
-            ? _paths.OnDemandEngineOf(folderId)
+    /// <summary>Keep engine records separate for archives and files on demand so older releases leave them alone.</summary>
+    private string EngineStateOf(int folderId)
+    {
+        var folder = Volatile.Read(ref _folders).Folders.FirstOrDefault(f => f.Id == folderId);
+        if (folder?.OnDemand == true)
+        {
+            return _paths.OnDemandEngineOf(folderId);
+        }
+
+        // A removed folder may already have left the list when its last worker stops.
+        return folder?.Archive is not null || (folder is null && Directory.Exists(_paths.ArchiveEngineOf(folderId)))
+            ? _paths.ArchiveEngineOf(folderId)
             : Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
 
     /// <summary>
     /// Brings a sync folder that holds an earlier copy of itself up to date from the Drive: compared with the Drive (a

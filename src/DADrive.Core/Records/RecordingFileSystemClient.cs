@@ -18,11 +18,16 @@ internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFa
 /// was uploaded, as it was read), a rename or move, a removal. Nothing it does can make an operation fail.
 /// </summary>
 /// <param name="records">The records to write to, or null while change records are off (looked up at each change).</param>
-internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces, Backend.ProtonAccount.IRestoredItems
+internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records, IFileSystemClient<string>? ciphertext = null) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces, Backend.ProtonAccount.IRestoredItems
 {
     /// <summary>Put back from the Drive's trash by this computer (the Drive page): recorded as it is now, so that no computer holds it as a change nobody made.</summary>
-    public void Restored(NodeInfo<string> now)
+    public async ValueTask RestoredAsync(NodeInfo<string> now, CancellationToken cancellationToken)
     {
+        if (ciphertext is not null && await FolderOfAsync(now, cancellationToken).ConfigureAwait(false) is { PrivateRecords: true } folder)
+        {
+            now = Encrypted.EncryptedFileSystemClient.ToDrive(now, folder);
+        }
+
         if (records() is { } target && now.Id is { Length: > 0 } id && now.ParentId is { Length: > 0 } parent && !string.IsNullOrEmpty(now.Name))
         {
             var isFolder = now.Attributes.HasFlag(FileAttributes.Directory);
@@ -36,8 +41,16 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
     public ValueTask<Encrypted.EncryptedFolder?> FolderOfAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         _places is null ? default : _places.FolderOfAsync(info, cancellationToken);
 
+    private async ValueTask<bool> RecordBelowEncryptionAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        ciphertext is not null && await FolderOfAsync(info, cancellationToken).ConfigureAwait(false) is { PrivateRecords: true };
+
     public override async Task<NodeInfo<string>> CreateDirectoryAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
+        if (await RecordBelowEncryptionAsync(info, cancellationToken).ConfigureAwait(false))
+        {
+            return await ciphertext!.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
         var made = await base.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
         if (records() is { } target && made.Id is { Length: > 0 } id && (made.ParentId ?? info.ParentId) is { Length: > 0 } parent)
         {
@@ -55,6 +68,11 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         Action<Progress>? progressCallback,
         CancellationToken cancellationToken)
     {
+        if (await RecordBelowEncryptionAsync(info, cancellationToken).ConfigureAwait(false))
+        {
+            return await ciphertext!.CreateFileAsync(info, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
+        }
+
         var revision = await base.CreateFileAsync(info, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
 
         return new RecordingRevision(revision, (done, sha256) =>
@@ -76,6 +94,11 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         Action<Progress>? progressCallback,
         CancellationToken cancellationToken)
     {
+        if (await RecordBelowEncryptionAsync(info, cancellationToken).ConfigureAwait(false))
+        {
+            return await ciphertext!.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
+        }
+
         var revision = await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
             .ConfigureAwait(false);
 
@@ -91,12 +114,24 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
 
     public override async Task MoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
     {
+        if (await RecordBelowEncryptionAsync(info, cancellationToken).ConfigureAwait(false))
+        {
+            await ciphertext!.MoveAsync(info, destinationInfo, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         await base.MoveAsync(info, destinationInfo, cancellationToken).ConfigureAwait(false);
         RecordMove(info, destinationInfo);
     }
 
     public override async Task MoveAsync(IReadOnlyList<NodeInfo<string>> sourceNodes, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
     {
+        if (sourceNodes.Count > 0 && await RecordBelowEncryptionAsync(sourceNodes[0], cancellationToken).ConfigureAwait(false))
+        {
+            await ciphertext!.MoveAsync(sourceNodes, destinationInfo, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         await base.MoveAsync(sourceNodes, destinationInfo, cancellationToken).ConfigureAwait(false);
         foreach (var source in sourceNodes)
         {

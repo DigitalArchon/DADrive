@@ -22,7 +22,7 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     /// <summary>What the service says of it now; changed in place, so that a code being typed on the card stays.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Name), nameof(LocalPath), nameof(IsRunning), nameof(IsOwnCode), nameof(WhereText), nameof(EncryptionText), nameof(StatusText), nameof(ProblemText), nameof(HasProblem),
-        nameof(ProgressText), nameof(CanUpdate), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy), nameof(NeedsCode), nameof(CanDownload), nameof(RemoveQuestion))]
+        nameof(ProgressText), nameof(CanUpdate), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy), nameof(NeedsCode), nameof(CanDownload), nameof(RemoveQuestion), nameof(HasDeclined), nameof(NeedsDriveCode))]
     public partial FolderInfo Info { get; set; }
 
     partial void OnInfoChanged(FolderInfo value)
@@ -78,20 +78,42 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
             ? $"Archived as of {done.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}"
             : "Not all of it is on the Drive yet: Update goes on from there";
 
-    /// <summary>Why it is not going as it should, while it runs.</summary>
-    public string? ProblemText => IsRunning ? Info.Problem ?? Info.NotSynced : null;
+    /// <summary>Held removals that need a new decision before this run can finish.</summary>
+    public bool HasDeclined => Info.Declined > 0;
+
+    public bool NeedsDriveCode => Archive.Encryption == ArchiveEncryption.DriveCode && !Archive.KeyHere;
+
+    public string? ProblemText
+    {
+        get
+        {
+            var held = Info.Declined switch
+            {
+                0 => null,
+                1 => "You chose to keep one item on the Drive.",
+                var n => $"You chose to keep {n} items on the Drive.",
+            };
+            var decision = held is null ? null : $"{held} Uploads continue until you restore what is missing locally or review your choice.";
+            var code = NeedsDriveCode ? "Enter your DA Drive code in Account to open this archive." : null;
+            var text = string.Join(" ", new[] { decision, code, Info.Problem, Info.NotSynced }.OfType<string>());
+            return text.Length == 0 ? null : text;
+        }
+    }
+
+    [RelayCommand]
+    private Task AskAgainAsync() => _owner.CallAsync(Methods.AskAgain, new FolderIdRequest(Id));
 
     public bool HasProblem => ProblemText is not null;
 
     public string ProgressText => IsRunning && Info.ItemsLeft is { } left and > 0 ? SyncProgress.Left(left, capital: true) : string.Empty;
 
-    public bool CanUpdate => !IsRunning;
+    public bool CanUpdate => !IsRunning && !NeedsDriveCode;
 
     /// <summary>An update needs its code first: its own key is not on this computer.</summary>
     public bool NeedsCode => IsOwnCode && !Archive.KeyHere;
 
     /// <summary>It can be downloaded here: what is in it can be read (an archive with its own code is unlocked first).</summary>
-    public bool CanDownload => !NeedsCode;
+    public bool CanDownload => !NeedsCode && !NeedsDriveCode;
 
     internal Task DownloadAsync(string localFolder) => _owner.DownloadAsync(Info.RemoteFolderId, Name, localFolder);
 
@@ -206,8 +228,9 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void CancelMode()
+    internal void CancelMode()
     {
+        _sheetRequest++;
         TypedCode = string.Empty;
         SheetText = string.Empty;
         CopyNote = string.Empty;
@@ -215,7 +238,14 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private Task LockAsync() => _owner.CallAsync(Methods.LockArchive, new FolderIdRequest(Id));
+    private async Task LockAsync()
+    {
+        if (await _owner.CallAsync(Methods.LockArchive, new FolderIdRequest(Id)))
+        {
+            _owner.ForgetCode(Id);
+            CancelMode();
+        }
+    }
 
     [RelayCommand]
     private Task KeepKeyAsync() => _owner.CallAsync(Methods.KeepArchiveKey, new FolderIdRequest(Id));
@@ -228,6 +258,7 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     {
         if (await _owner.CallAsync(Methods.ForgetArchiveKey, new FolderIdRequest(Id)))
         {
+            _owner.ForgetCode(Id);
             CancelMode();
         }
     }
@@ -240,6 +271,7 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     {
         if (await _owner.CallAsync(Methods.RemoveArchive, new FolderIdRequest(Id), TimeSpan.FromMinutes(2)))
         {
+            _owner.ForgetCode(Id);
             CancelMode();
 
             // Still on the Drive: listed there now, among those not on this computer's list.
@@ -247,10 +279,13 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
         }
     }
 
+    private int _sheetRequest;
+
     [RelayCommand]
     private async Task ShowSheetAsync()
     {
-        if (await _owner.SheetOfAsync(this) is { } text)
+        var request = ++_sheetRequest;
+        if (await _owner.SheetOfAsync(this) is { } text && request == _sheetRequest)
         {
             SheetText = text;
             CopyNote = string.Empty;
@@ -312,7 +347,7 @@ public sealed partial class FoundArchiveViewModel(DriveArchiveInfo info, Archive
     }
 
     [RelayCommand]
-    private void CancelUnlock()
+    internal void CancelUnlock()
     {
         TypedCode = string.Empty;
         IsUnlocking = false;
@@ -345,10 +380,26 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
     private readonly Func<string, Task>? _showOnDrive;
 
-    /// <summary>Codes of archives made in this session, by archive: what their recovery sheet shows besides the header, until it has been shown once.</summary>
+    /// <summary>Codes of archives made in this session, by archive: what their recovery sheet shows besides the header, until sign-out or explicit locking.</summary>
     private readonly Dictionary<int, (string Code, bool Passphrase)> _newCodes = [];
 
     private CancellationTokenSource? _previewing;
+    private CancellationTokenSource? _starting;
+
+    internal void ForgetCode(int id) => _newCodes.Remove(id);
+
+    internal void HideSecrets()
+    {
+        foreach (var card in Archives)
+        {
+            card.CancelMode();
+        }
+
+        foreach (var card in OnDrive)
+        {
+            card.CancelUnlock();
+        }
+    }
 
     /// <param name="showOnDrive">Opens the Drive page in a Drive folder, by its ID.</param>
     public ArchiveViewModel(IServiceClient service, Action<string> report, Func<string, Task>? showOnDrive = null)
@@ -487,8 +538,8 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
     public bool ShowsNoArchives => !HasArchives && !HasOnDrive && !IsMaking;
 
-    /// <summary>Whether an encrypted folder or encrypted archive is set up here (else the first one asks whether the DA Drive code is kept elsewhere).</summary>
-    private bool _hasEncrypted;
+    private bool _usesDriveCode;
+    private string? _driveCodeCheck;
 
     /// <summary>Whether this computer has the DA Drive code.</summary>
     [ObservableProperty]
@@ -498,6 +549,12 @@ public sealed partial class ArchiveViewModel : PageViewModel
     public override void Update(ServiceState state)
     {
         var archives = state.Archives ?? [];
+        foreach (var old in Archives.Where(card => !archives.Any(a => a.Id == card.Id && a.RemoteFolderId == card.Info.RemoteFolderId)))
+        {
+            ForgetCode(old.Id);
+            old.CancelMode();
+        }
+
         ListSync.Update(Archives, [.. archives.Select(a => a.Id)], card => card.Id, id => new ArchiveItemViewModel(archives.First(a => a.Id == id), this));
         foreach (var card in Archives)
         {
@@ -505,10 +562,20 @@ public sealed partial class ArchiveViewModel : PageViewModel
         }
 
         UpdateTransfers(state);
-        _hasEncrypted = state.Folders.Any(f => f.Encrypted) || archives.Any(a => a.Encrypted);
-        HasDriveCode = state.Code?.Held == true;
-        if (!state.Account.SignedIn)
+        if (_driveCodeCheck != state.Code?.Check)
         {
+            KeptDriveCode = false;
+            _driveCodeCheck = state.Code?.Check;
+        }
+
+        _usesDriveCode = state.Folders.Any(f => f.Encrypted) || archives.Any(a => a.Archive?.Encryption == ArchiveEncryption.DriveCode);
+        HasDriveCode = state.Code?.Held == true;
+        if (!state.Account.SignedIn || state.Account.OtherAccount is not null)
+        {
+            _looking?.Cancel();
+            _newCodes.Clear();
+            HideSecrets();
+            OnDriveProblem = null;
             CancelMaking();
             OnDrive.Clear();
             OnPropertyChanged(nameof(HasOnDrive));
@@ -633,7 +700,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
     public partial bool KeptOwnCode { get; set; }
 
     /// <summary>For the first encrypted thing here, with the DA Drive code: the user's word that the code is kept elsewhere.</summary>
-    public bool AsksKeptDriveCode => IsDriveCode && !_hasEncrypted;
+    public bool AsksKeptDriveCode => IsDriveCode && !_usesDriveCode;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStart))]
@@ -648,7 +715,9 @@ public sealed partial class ArchiveViewModel : PageViewModel
     public partial bool IsPreviewing { get; set; }
 
     public string PreviewText => Preview is { Problem: null } p
-        ? $"{p.Where}. {(p.Capped ? $"More than {p.Items:N0}" : $"{p.Items:N0}")} file{(p.Items == 1 && !p.Capped ? string.Empty : "s")} and folders go up; then it is left as it is until you update it."
+        ? $"{p.Where}. {(p.Capped ? $"At least {p.Items:N0}" : $"{p.Items:N0}")} file{(p.Items == 1 && !p.Capped ? string.Empty : "s")} and folders go up. You can update the archive later."
+            + (p.Omitted is null ? string.Empty : $" {p.Omitted}")
+            + (p.Capped ? " The preview covers only the first part of this folder." : string.Empty)
         : string.Empty;
 
     public string? PreviewProblem => Preview?.Problem;
@@ -657,7 +726,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
     public bool AsksAboutArchives => Preview?.AskAboutArchives is not null;
 
     public bool CanStart => Preview is { Problem: null, AskAboutArchives: null } && !IsPreviewing
-        && (!AsksKeptDriveCode || KeptDriveCode)
+        && (!IsDriveCode || HasDriveCode && (!AsksKeptDriveCode || KeptDriveCode))
         && (!IsOwnCode || (KeptOwnCode && (MakesCode ? GeneratedCode.Length > 0 : _strongEnough && Passphrase == PassphraseAgain)));
 
     partial void OnLocalPathChanged(string value)
@@ -684,7 +753,14 @@ public sealed partial class ArchiveViewModel : PageViewModel
         PreviewSoon();
     }
 
-    partial void OnEncryptionChanged(ArchiveEncryption value) => PreviewSoon();
+    partial void OnEncryptionChanged(ArchiveEncryption value)
+    {
+        KeptOwnCode = false;
+        KeptDriveCode = false;
+        PreviewSoon();
+    }
+
+    partial void OnGeneratedCodeChanged(string value) => KeptOwnCode = false;
 
     partial void OnPassphraseChanged(string value) => RefreshStrength();
 
@@ -703,6 +779,12 @@ public sealed partial class ArchiveViewModel : PageViewModel
     [RelayCommand]
     private void CancelMaking()
     {
+        if (_starting is { } pending)
+        {
+            _starting = null;
+            pending.Cancel();
+        }
+
         _previewing?.Cancel();
         IsMaking = false;
         _nameTouched = false;
@@ -769,6 +851,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
     private async void RefreshStrength()
     {
+        KeptOwnCode = false;
         _estimating?.Cancel();
         StrengthText = string.Empty;
         _strongEnough = false;
@@ -842,19 +925,44 @@ public sealed partial class ArchiveViewModel : PageViewModel
         var code = IsOwnCode ? MakesCode ? GeneratedCode : Passphrase : null;
         var passphrase = IsOwnCode && !MakesCode;
         var request = new ArchiveRequest(LocalPath.Trim(), Name, Encryption, code, passphrase, KeepsKey);
-        FolderInfo? made = null;
-        if (await TryAsync(async () => made = await Service.CallAsync<FolderInfo>(Methods.ArchiveFolder, request, StartLimit)) && made is not null)
+        using var pending = new CancellationTokenSource();
+        _starting = pending;
+        try
         {
+            var made = await Service.CallAsync<FolderInfo>(Methods.ArchiveFolder, request, StartLimit, pending.Token);
+            if (pending.IsCancellationRequested || made is null)
+            {
+                return;
+            }
+
+            _starting = null;
             if (code is not null)
             {
                 _newCodes[made.Id] = (code, passphrase);
             }
 
-            Report(IsOwnCode
-                ? $"\"{DisplayText.Safe(Name)}\" is going up. Its recovery sheet is on its card: keep it with the code."
-                : $"\"{DisplayText.Safe(Name)}\" is going up. Once all of it is on the Drive it is left as it is until you update it.");
+            Report(code is not null
+                ? $"“{DisplayText.Safe(request.Name)}” is going up. Keep its recovery sheet with the code."
+                : $"“{DisplayText.Safe(request.Name)}” is going up. You can update the archive later.");
             CancelMaking();
             await LookOnDriveAsync();
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            if (!pending.IsCancellationRequested)
+            {
+                Report(ex.Message);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_starting, pending))
+            {
+                _starting = null;
+            }
         }
     }
 

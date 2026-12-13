@@ -166,7 +166,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             NodeStat stat = default;
             var cannotList = false;
             var onAnotherFileSystem = false;
-            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList, out onAnotherFileSystem, onDemand: _onDemand is not null), info.Id))
+            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList, out onAnotherFileSystem, onDemand: _onDemand is not null, restoreTime: _watchingState?.ReadOnly != true), info.Id))
             {
                 if (cannotList)
                 {
@@ -783,7 +783,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
     private NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
     {
         NodeStat stat = default;
-        if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(parent.Value, name, parentStat.Device, IsSyncRoot(parentStat.Id), out stat, out _, onDemand: _onDemand is not null), id))
+        if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(parent.Value, name, parentStat.Device, IsSyncRoot(parentStat.Id), out stat, out _, onDemand: _onDemand is not null, restoreTime: _watchingState?.ReadOnly != true), id))
         {
             throw new FileSystemClientException<long>("Could not find file system object at the provided path", FileSystemErrorCode.PathNotFound, id);
         }

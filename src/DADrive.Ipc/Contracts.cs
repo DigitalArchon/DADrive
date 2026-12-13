@@ -92,7 +92,7 @@ public sealed record AccountInfo(
 /// <param name="Folders">How many sync folders are set up for it.</param>
 /// <param name="EncryptedFolders">How many of them are encrypted folders (their keys are kept here).</param>
 /// <param name="HasCode">Whether that account's DA Drive code is kept here.</param>
-public sealed record OtherAccountInfo(string? SetUpFor, int Folders, int EncryptedFolders, bool HasCode);
+public sealed record OtherAccountInfo(string? SetUpFor, int Folders, int EncryptedFolders, bool HasCode, int Archives = 0, int EncryptedArchives = 0);
 
 /// <param name="ItemsLeft">
 /// While the folder is syncing: how many items still have a change to be synced (files and folders, found changed on
@@ -1184,7 +1184,7 @@ public sealed record ArchivePreviewRequest(string LocalPath, string Name, Archiv
 /// computer does not know whether it is plain or one of the user's encrypted folders. The user is asked first
 /// (<see cref="Methods.AnswerTopFolder"/>); a plain archive does not go into it before.
 /// </param>
-public sealed record ArchivePreview(string? Problem, int Items, bool Capped, string Where, string? AskAboutArchives = null);
+public sealed record ArchivePreview(string? Problem, int Items, bool Capped, string Where, string? AskAboutArchives = null, string? Omitted = null);
 
 /// <param name="Code">For <see cref="ArchiveEncryption.OwnCode"/>: the archive's code, generated or a chosen passphrase. Never logged.</param>
 /// <param name="Passphrase">The code is a chosen passphrase (at least 16 characters and 70 estimated bits), not a generated code.</param>

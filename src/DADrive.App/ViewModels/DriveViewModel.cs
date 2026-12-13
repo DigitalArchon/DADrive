@@ -1035,7 +1035,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool IsUnlockingFolder => Mode == "unlock-folder";
 
     public string UnlockQuestion => Target is { } folder
-        ? $"\"{DisplayText.Safe(folder.Name)}\" is encrypted with a code of its own (an archive's), not with your DA Drive code. Type that code to open it here until DA Drive stops."
+        ? $"\"{DisplayText.Safe(folder.Name)}\" is locked. Enter its code here. If it uses your DA Drive code, you can also enter that code in Account."
         : string.Empty;
 
     /// <summary>The folder's own code as typed. Not kept once used.</summary>
@@ -1996,6 +1996,7 @@ public sealed partial class DriveViewModel : PageViewModel
             // Signed out: nothing of the account before is left for the next, a question half asked included.
             _loading?.Cancel();
             _deleting?.Cancel();
+            _lockedFolders.Clear();
             Path.Clear();
             Items.Clear();
             SetSelection([]);

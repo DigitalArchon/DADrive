@@ -156,6 +156,7 @@
                 <TextBlock Classes="small wrap" Foreground="{DynamicResource WarnBrush}" Text="{Binding ProblemText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
 
                 <WrapPanel Orientation="Horizontal">
+                  <Button Margin="0,0,8,6" Content="Ask again" Command="{Binding AskAgainCommand}" IsVisible="{Binding HasDeclined}" />
                   <Button Margin="0,0,8,6" Classes="accent" Content="Update…" Command="{Binding UpdateCommand}" IsVisible="{Binding CanUpdate}"
                           ToolTip.Tip="Make the archive match the folder as it is now: what changed goes up, what was removed is removed from the archive too" />
                   <Button Margin="0,0,8,6" Content="Unlock…" Command="{Binding StartUnlockCommand}" IsVisible="{Binding CanUnlock}" />

@@ -23,6 +23,9 @@ internal sealed class EncryptedFolder : IDisposable
     /// <summary>Whether this computer cannot open the folder (see the constructor).</summary>
     public bool Locked { get; }
 
+    /// <summary>Changes to this folder must use the encrypted names and content in account records.</summary>
+    public bool PrivateRecords { get; init; }
+
     /// <summary>The Drive ID of the encrypted folder itself. Its own name is plain; everything below it is encrypted.</summary>
     public string RootId { get; }
 

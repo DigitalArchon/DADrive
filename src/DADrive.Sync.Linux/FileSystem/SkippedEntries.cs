@@ -177,6 +177,17 @@ internal sealed class SkippedEntries
         }
     }
 
+    /// <summary>Safe to retain after an archive is locked. No paths or filenames.</summary>
+    public string? ArchiveSummary()
+    {
+        lock (_lock)
+        {
+            var entries = _byFolder.Values;
+            return ArchiveOmissions.Describe(entries.Sum(e => e.Links), entries.Sum(e => e.Temporaries),
+                entries.Sum(e => e.Elsewhere.Length), entries.Sum(e => e.BadNames + e.Unreadable.Length));
+        }
+    }
+
     /// <summary>What is left out, in words for the user; null if nothing is.</summary>
     public string? Describe()
     {

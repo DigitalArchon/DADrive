@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Encryption;
+using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem;
+using System.Runtime.InteropServices;
+
+namespace DADrive.Core.Tests;
+
+public sealed class ArchiveSafetyTests : EncryptedFolderSyncBase
+{
+    private static FolderInfo Card(DADriveService a) => a.GetState().Archives!.Single();
+
+    private async Task<string> MakeAsync()
+    {
+        var local = Directory.CreateDirectory(A.Folder.Combine("source")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "private-document.txt"), "old");
+        return local;
+    }
+
+    private async Task<FolderInfo> RunAsync(DADriveService a, string local, ArchiveEncryption how = ArchiveEncryption.None, string? code = null)
+    {
+        await a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", how, code, KeepKey: false), Ct);
+        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: not null } && (how != ArchiveEncryption.OwnCode || !Card(a).Archive!.KeyHere), "archived and locked");
+        return Card(a);
+    }
+
+    [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
+    private static extern int SetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
+
+    [DllImport("libc", EntryPoint = "getxattr", SetLastError = true)]
+    private static extern nint GetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size);
+
+    private async Task CheckReadOnlyAsync(DADriveService a, string local, string path, string attribute, byte[] marker)
+    {
+        var before = File.GetLastWriteTimeUtc(path);
+        var contents = await File.ReadAllBytesAsync(path, Ct);
+        Assert.Equal(0, SetXAttr(path, attribute, marker, (nuint)marker.Length, 0));
+        Assert.Null((await a.PreviewArchiveAsync(local, "Box", ArchiveEncryption.None, Ct)).Problem);
+        Unchanged();
+        var card = await RunAsync(a, local);
+        Unchanged();
+        await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+        await A.WaitUntilAsync(() => Card(a).Paused && Card(a).Archive!.DoneUtc > card.Archive!.DoneUtc, "updated");
+        Unchanged();
+
+        void Unchanged()
+        {
+            Assert.Equal(contents, File.ReadAllBytes(path));
+            Assert.Equal(before, File.GetLastWriteTimeUtc(path));
+            var actual = new byte[marker.Length];
+            Assert.Equal((nint)marker.Length, GetXAttr(path, attribute, actual, (nuint)actual.Length));
+            Assert.Equal(marker, actual);
+        }
+    }
+
+    [Fact]
+    public async Task Archive_does_not_remove_prior_partial()
+    {
+        await using var a = await A.StartServiceAsync();
+        var local = await MakeAsync();
+        var partial = Path.Combine(local, ".~report-Temp-abc123.tmp");
+        await ProtonDriveHarness.WriteOldAsync(partial, "partial");
+        await CheckReadOnlyAsync(a, local, partial, "user.dadrive.download-in-progress", [49]);
+    }
+
+    [Fact]
+    public async Task Preview_does_not_modify_a_placeholder()
+    {
+        await using var a = await A.StartServiceAsync();
+        var local = await MakeAsync();
+        var path = Path.Combine(local, "report.protondoc");
+        await ProtonDriveHarness.WriteOldAsync(path, DocumentPlaceholders.Note);
+        var stamp = BitConverter.GetBytes(File.GetLastWriteTimeUtc(path).AddDays(-1).Ticks);
+        await CheckReadOnlyAsync(a, local, path, "user.dadrive.placeholder-time", stamp);
+    }
+
+    [Fact]
+    public async Task Archive_warns_about_omissions()
+    {
+        await using var a = await A.StartServiceAsync();
+        var local = await MakeAsync();
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "research.tmp"), "kept for reference");
+        File.CreateSymbolicLink(Path.Combine(local, "linked"), "private-document.txt");
+        var preview = await a.PreviewArchiveAsync(local, "Box", ArchiveEncryption.None, Ct);
+        Assert.NotNull(preview.Omitted);
+        var card = await RunAsync(a, local);
+        var files = await a.ListDriveAsync(card.RemoteFolderId, Ct);
+        Assert.Equal("private-document.txt", Assert.Single(files).Name);
+        Assert.Contains("1 temporary", card.NotSynced, StringComparison.Ordinal);
+        Assert.Contains("1 link", card.NotSynced, StringComparison.Ordinal);
+        var into = Directory.CreateDirectory(A.Folder.Combine("Downloads")).FullName;
+        var transfer = a.StartDownloadFolder(card.RemoteFolderId, "Box", into);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == transfer).Status == ActivityStatus.Done, "downloaded");
+        var downloaded = Assert.Single(Directory.EnumerateFileSystemEntries(Path.Combine(into, "Box")));
+        Assert.Equal("private-document.txt", Path.GetFileName(downloaded));
+        Assert.Equal("old", await File.ReadAllTextAsync(downloaded, Ct));
+    }
+
+    [Fact]
+    public async Task Locked_archive_keeps_its_names_out_of_Overview()
+    {
+        await using var a = await A.StartServiceAsync();
+        await RunAsync(a, await MakeAsync(), ArchiveEncryption.OwnCode, DADriveCode.New().ToString());
+        var s = a.GetState();
+        Assert.DoesNotContain(s.Activity, t => t.Name == "private-document.txt");
+    }
+
+    [Fact]
+    public async Task Locked_archive_does_not_disrupt_records()
+    {
+        await using var a = await A.StartServiceAsync();
+        await a.CreateCodeAsync(Ct);
+        await RunAsync(a, await MakeAsync(), ArchiveEncryption.OwnCode, DADriveCode.New().ToString());
+        await a.StartRecordsAsync(Ct);
+        await A.WaitUntilAsync(() => a.GetState().Records!.Problem != null || a.GetState().Records is { On: true, Busy: false, Progress: null }, "records ready");
+        Assert.Null(a.GetState().Records!.Problem);
+    }
+
+    [Fact]
+    public async Task Drive_code_archive_recovers_after_signout()
+    {
+        await using var a = await A.StartServiceAsync();
+        var code = await a.CreateCodeAsync(Ct);
+        var card = await RunAsync(a, await MakeAsync(), ArchiveEncryption.DriveCode);
+        await a.SignOutAsync(Ct);
+        await a.BeginSignInAsync();
+        await A.WaitUntilAsync(() => a.GetState().Account.SignInUrl is not null, "URL");
+        A.Proton.SignInInBrowser(a.GetState().Account.SignInUrl!);
+        await A.WaitUntilAsync(() => a.GetState().Account.SignedIn, "signed in again");
+        await a.EnterCodeAsync(code, Ct);
+        var items = await a.ListDriveAsync(card.RemoteFolderId, Ct);
+        Assert.Contains(items, f => f.Name == "private-document.txt");
+        Assert.Contains(a.ShowRecoverySheet().Folders, f => f.Name == "Box");
+        Assert.True(Card(a).Paused);
+        Assert.Equal(card.Archive!.DoneUtc, Card(a).Archive!.DoneUtc);
+    }
+
+    [Fact]
+    public async Task Plain_preview_disallows_whole_drive_sync()
+    {
+        await using var a = await A.StartServiceAsync();
+        var whole = Directory.CreateDirectory(A.Folder.Combine("My Drive")).FullName;
+        await a.AddFolderAsync(whole, a.DriveRoot(), "My files", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "whole drive ready");
+        var local = await MakeAsync();
+        var preview = await a.PreviewArchiveAsync(local, "Box", ArchiveEncryption.None, Ct);
+        var err = await Record.ExceptionAsync(() => a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", ArchiveEncryption.None), Ct));
+        Assert.NotNull(preview.Problem);
+        Assert.IsType<ServiceException>(err);
+        Assert.DoesNotContain(await a.ListDriveAsync(a.DriveRoot(), Ct), f => f.Name == DADriveService.ArchivesFolderName);
+    }
+
+    [Fact]
+    public async Task Locked_drive_code_folder_can_be_opened_with_code()
+    {
+        await using var a = await A.StartServiceAsync();
+        var code = await a.CreateCodeAsync(Ct);
+        var card = await RunAsync(a, await MakeAsync(), ArchiveEncryption.DriveCode);
+        await a.SignOutAsync(Ct);
+        await a.BeginSignInAsync();
+        await A.WaitUntilAsync(() => a.GetState().Account.SignInUrl is not null, "URL");
+        A.Proton.SignInInBrowser(a.GetState().Account.SignInUrl!);
+        await A.WaitUntilAsync(() => a.GetState().Account.SignedIn, "signed in again");
+        var folder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(f => f.Name == "Box");
+        Assert.True(folder.Locked);
+        await a.UnlockDriveFolderAsync(card.RemoteFolderId, code, false, Ct);
+        Assert.Contains(await a.ListDriveAsync(card.RemoteFolderId, Ct), item => item.Name == "private-document.txt");
+        Assert.True(Card(a).Paused);
+    }
+}
