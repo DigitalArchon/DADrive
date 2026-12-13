@@ -191,10 +191,6 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
             }
 
-            case Methods.StopArchive:
-                await service.StopArchiveAsync(Params<FolderIdRequest>().FolderId, ct);
-                return null;
-
             case Methods.UnlockArchive:
             {
                 var request = Params<ArchiveCodeRequest>();
@@ -220,6 +216,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.ArchiveSheet:
                 return Protocol.ToNode(service.ArchiveSheetOf(Params<FolderIdRequest>().FolderId));
+
+            case Methods.ListDriveArchives:
+                return Protocol.ToNode(await service.ListDriveArchivesAsync(ct));
 
             case Methods.UnlockDriveFolder:
             {

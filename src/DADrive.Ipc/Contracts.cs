@@ -835,9 +835,6 @@ public static class Methods
     /// <summary>Brings an archive up to date again (<see cref="ArchiveCodeRequest"/>, with its code if its key is not here).</summary>
     public const string UpdateArchive = "updateArchive";
 
-    /// <summary>Stops an archive's run (<see cref="FolderIdRequest"/>): what went up stays, and Update goes on from there.</summary>
-    public const string StopArchive = "stopArchive";
-
     /// <summary>Opens an archive with a code of its own on this computer (<see cref="ArchiveCodeRequest"/>): until DA Drive stops, or kept.</summary>
     public const string UnlockArchive = "unlockArchive";
 
@@ -855,6 +852,12 @@ public static class Methods
 
     /// <summary>What to keep of an archive with its own code besides the code (<see cref="FolderIdRequest"/>); answers with an <see cref="ArchiveSheet"/>.</summary>
     public const string ArchiveSheet = "archiveSheet";
+
+    /// <summary>
+    /// The archives on the Drive, made on any of the user's computers (<see cref="DriveArchiveInfo"/>): the folders in
+    /// "Archives" at the top of the Drive, and the encrypted folders at the top that its pointers name.
+    /// </summary>
+    public const string ListDriveArchives = "listDriveArchives";
 
     /// <summary>
     /// Opens an encrypted folder at the top of the Drive that the DA Drive code does not open, with a code of its own (an
@@ -1197,6 +1200,13 @@ public sealed record ArchiveCodeRequest(int FolderId, string? Code = null, bool 
 {
     public override string ToString() => $"{nameof(ArchiveCodeRequest)} {{ FolderId = {FolderId}, Code = (hidden), Keep = {Keep} }}";
 }
+
+/// <summary>An archive found on the Drive, made on this computer or another.</summary>
+/// <param name="Id">Its Drive folder.</param>
+/// <param name="Encryption">Plain, or encrypted: with its own code by what its pointer says (the pointer is the Drive's to show, so only a word for the user).</param>
+/// <param name="Locked">Encrypted, and this computer does not have its key now: nothing in it can be read until it is opened with its code.</param>
+/// <param name="FolderId">Its number on this computer's list of archives, if it is on it.</param>
+public sealed record DriveArchiveInfo(string Id, string Name, ArchiveEncryption Encryption, bool Locked = false, int? FolderId = null);
 
 public sealed record UnlockDriveFolderRequest(string Id, string Code, bool Passphrase = false)
 {

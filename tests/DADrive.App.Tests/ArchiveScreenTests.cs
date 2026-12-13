@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using DADrive.App.ViewModels;
 using DADrive.Ipc;
 
@@ -31,6 +33,9 @@ public sealed class ArchiveScreenTests
         Assert.Fail($"Timed out waiting for {what}");
     }
 
+    /// <summary>The last call of a method: the page lists the Drive's archives again after some, which comes after it.</summary>
+    private static (string Method, object? Parameters) LastOf(FakeService service, string method) => service.Calls.Last(call => call.Method == method);
+
     private static FakeService WithCode() => new() { State = FakeService.Busy() with { Code = new CodeInfo(true, true, "K7QP", null) } };
 
     [Fact]
@@ -58,7 +63,7 @@ public sealed class ArchiveScreenTests
         Assert.Contains("42 files and folders go up", page.PreviewText, StringComparison.Ordinal);
         Assert.True(page.CanStart);
         await page.StartCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.ArchiveFolder, (object?)new ArchiveRequest("/home/jamie/Old projects", "Old projects", ArchiveEncryption.None)), service.Calls[^1]);
+        Assert.Equal((Methods.ArchiveFolder, (object?)new ArchiveRequest("/home/jamie/Old projects", "Old projects", ArchiveEncryption.None)), LastOf(service, Methods.ArchiveFolder));
         Assert.False(page.IsMaking);
 
         // With a code of its own, made for it: it starts only once the user says the code is kept elsewhere.
@@ -74,7 +79,7 @@ public sealed class ArchiveScreenTests
         Headless.Screenshot(window, "11a-archive-own-code");
         var made = page.GeneratedCode;
         await page.StartCommand.ExecuteAsync(null);
-        Assert.Equal(new ArchiveRequest("/home/jamie/Tax papers", "Tax papers", ArchiveEncryption.OwnCode, made, Passphrase: false, KeepKey: false), (ArchiveRequest)service.Calls[^1].Parameters!);
+        Assert.Equal(new ArchiveRequest("/home/jamie/Tax papers", "Tax papers", ArchiveEncryption.OwnCode, made, Passphrase: false, KeepKey: false), (ArchiveRequest)LastOf(service, Methods.ArchiveFolder).Parameters!);
 
         // A chosen passphrase: strong enough, and typed the same twice.
         page.StartMakingCommand.Execute(null);
@@ -95,7 +100,7 @@ public sealed class ArchiveScreenTests
         page.PassphraseAgain = "pVgXwn94Jq8ZrLaF6shECuT2W";
         Assert.True(page.CanStart);
         await page.StartCommand.ExecuteAsync(null);
-        Assert.True(service.Calls[^1].Parameters is ArchiveRequest { Encryption: ArchiveEncryption.OwnCode, Passphrase: true, KeepKey: true, Code: "pVgXwn94Jq8ZrLaF6shECuT2W" });
+        Assert.True(LastOf(service, Methods.ArchiveFolder).Parameters is ArchiveRequest { Encryption: ArchiveEncryption.OwnCode, Passphrase: true, KeepKey: true, Code: "pVgXwn94Jq8ZrLaF6shECuT2W" });
 
         // With the DA Drive code, as the first encrypted thing here: the user says the code is kept elsewhere first.
         page.StartMakingCommand.Execute(null);
@@ -133,38 +138,54 @@ public sealed class ArchiveScreenTests
         var tax = page.Archives[2];
         Headless.Screenshot(window, "11b-archive-cards");
 
-        // Going up for the first time: how much is left, and Stop.
+        // Going up for the first time: how much is left. Nothing on the page pauses or resumes it, as for a sync folder.
         Assert.Equal("Archiving…", running.StatusText);
         Assert.Equal("About 120 items left", running.ProgressText);
-        Assert.True(running.CanStop);
         Assert.False(running.CanUpdate);
-        await running.StopCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.StopArchive, (object?)new FolderIdRequest(10)), service.Calls[^1]);
+        Button? Named(string text) => window.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.IsEffectivelyVisible && Equals(b.Content, text));
+        foreach (var syncWord in (string[])["Stop", "Pause", "Resume", "Start syncing"])
+        {
+            Assert.Null(Named(syncWord));
+        }
 
-        // Done, with the DA Drive code: brought up to date with one press.
-        Assert.StartsWith("All on the Drive as of ", letters.StatusText, StringComparison.Ordinal);
+        // Done, with the DA Drive code: Update says first that it makes the archive a mirror of the folder, removals included.
+        Assert.StartsWith("Archived as of ", letters.StatusText, StringComparison.Ordinal);
         Assert.Equal("Encrypted with your DA Drive code", letters.EncryptionText);
-        await letters.UpdateCommand.ExecuteAsync(null);
+        var calls = service.Calls.Count;
+        letters.UpdateCommand.Execute(null);
+        Assert.Equal(calls, service.Calls.Count);
+        Assert.True(letters.IsConfirmingUpdate);
+        Assert.False(letters.AsksCodeToUpdate);
+        Assert.Contains("whatever was removed from the folder since the last update is removed from the archive too", letters.UpdateQuestion, StringComparison.Ordinal);
+        Assert.Contains("mirror of the folder", letters.UpdateQuestion, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "11d-archive-update-warning");
+        await letters.ConfirmUpdateCommand.ExecuteAsync(null);
         Assert.Equal((Methods.UpdateArchive, (object?)new ArchiveCodeRequest(11, null, false)), service.Calls[^1]);
+        Assert.False(letters.IsConfirmingUpdate);
         Assert.False(letters.IsOwnCode);
 
-        // Its own code, its key forgotten: Update asks for the code first; a code it refuses leaves the question up.
+        // Its own code, its key forgotten: the same warning, with its code; a code it refuses leaves the question up.
         Assert.Contains("locked", tax.EncryptionText, StringComparison.Ordinal);
         Assert.True(tax.CanUnlock);
         Assert.False(tax.CanForgetKey);
-        var calls = service.Calls.Count;
-        await tax.UpdateCommand.ExecuteAsync(null);
+        Assert.False(tax.CanDownload);
+        calls = service.Calls.Count;
+        tax.UpdateCommand.Execute(null);
         Assert.Equal(calls, service.Calls.Count);
-        Assert.True(tax.IsAskingCode);
+        Assert.True(tax.AsksCodeToUpdate);
+        Assert.Contains("type its own code", tax.UpdateQuestion, StringComparison.Ordinal);
+        await tax.ConfirmUpdateCommand.ExecuteAsync(null);
+        Assert.Equal(calls, service.Calls.Count);
         tax.TypedCode = "0000-1111-2222-3333-4444-5555-6666-7777";
         service.Refusals[(Methods.UpdateArchive, "12")] = "That code does not open this folder.";
-        await tax.ConfirmCodeCommand.ExecuteAsync(null);
+        await tax.ConfirmUpdateCommand.ExecuteAsync(null);
         Assert.Equal("That code does not open this folder.", model.Message);
-        Assert.True(tax.IsAskingCode);
+        Assert.True(tax.IsConfirmingUpdate);
         service.Refusals.Remove((Methods.UpdateArchive, "12"));
-        await tax.ConfirmCodeCommand.ExecuteAsync(null);
+        await tax.ConfirmUpdateCommand.ExecuteAsync(null);
         Assert.Equal((Methods.UpdateArchive, (object?)new ArchiveCodeRequest(12, "0000-1111-2222-3333-4444-5555-6666-7777", false)), service.Calls[^1]);
-        Assert.False(tax.IsAskingCode);
+        Assert.False(tax.IsConfirmingUpdate);
         Assert.Empty(tax.TypedCode);
 
         // Unlocked and kept, on the user's word.
@@ -173,7 +194,7 @@ public sealed class ArchiveScreenTests
         tax.TypedCode = "a passphrase of my own choosing";
         tax.CodeIsPassphrase = true;
         tax.KeepAfterUnlock = true;
-        await tax.ConfirmCodeCommand.ExecuteAsync(null);
+        await tax.ConfirmUnlockCommand.ExecuteAsync(null);
         Assert.Equal((Methods.UnlockArchive, (object?)new ArchiveCodeRequest(12, "a passphrase of my own choosing", true, true)), service.Calls[^1]);
 
         // Its recovery sheet: its header, and a line for the code DA Drive does not keep.
@@ -187,12 +208,62 @@ public sealed class ArchiveScreenTests
         tax.AskToRemoveCommand.Execute(null);
         Assert.Contains("its key is forgotten on this computer", tax.RemoveQuestion, StringComparison.Ordinal);
         await tax.RemoveCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.RemoveArchive, (object?)new FolderIdRequest(12)), service.Calls[^1]);
+        Assert.Equal((Methods.RemoveArchive, (object?)new FolderIdRequest(12)), LastOf(service, Methods.RemoveArchive));
 
         // Shown on the Drive page, inside the archive.
         await letters.ShowOnDriveCommand.ExecuteAsync(null);
         Assert.Same(model.Drive, model.SelectedPage);
         Assert.Contains(service.Calls, call => call.Method == Methods.DrivePath && call.Parameters is RemoteIdRequest { Id: "a11" });
+    });
+
+    [Fact]
+    public Task Archives_on_the_Drive_from_another_computer_are_listed_downloaded_and_opened_with_their_code() => Headless.RunAsync(async () =>
+    {
+        var service = WithCode();
+        service.State = service.State! with
+        {
+            Archives = [new FolderInfo(11, "/home/jamie/Letters", "a11", "Letters", true, FolderStatus.Paused, null, Encrypted: true, Archive: new ArchiveInfo(Now, Now, ArchiveEncryption.DriveCode))],
+        };
+        service.DriveArchives.AddRange(
+        [
+            new DriveArchiveInfo("a11", "Letters", ArchiveEncryption.DriveCode, FolderId: 11),
+            new DriveArchiveInfo("a20", "Old projects", ArchiveEncryption.None),
+            new DriveArchiveInfo("a21", "Tax papers", ArchiveEncryption.OwnCode, Locked: true),
+        ]);
+        var (window, model) = Headless.Open(service);
+        var page = model.Archive;
+        model.SelectedPage = page;
+        await UntilAsync(() => page.HasOnDrive, "the archives on the Drive");
+
+        // Those not on this computer's list, apart from its own.
+        Assert.Equal(["Letters"], page.Archives.Select(a => a.Name));
+        Assert.Equal(["Old projects", "Tax papers"], page.OnDrive.Select(a => a.Name));
+        var plain = page.OnDrive[0];
+        var locked = page.OnDrive[1];
+        Assert.True(plain.CanDownload);
+        Assert.False(locked.CanDownload);
+        Assert.Contains("locked on this computer", locked.KindText, StringComparison.Ordinal);
+        Headless.Screenshot(window, "11e-archive-on-the-drive");
+
+        // Downloaded, whole, into a folder chosen; the download is listed on the page as it goes.
+        service.FolderDownloadId = 7;
+        await plain.DownloadAsync("/home/jamie/Downloads");
+        Assert.Equal((Methods.DownloadFolder, (object?)new DownloadRequest("a20", "Old projects", "/home/jamie/Downloads")), service.Calls[^1]);
+        service.Set(service.State with { Transfers = [new TransferInfo(7, "Old projects", TransferDirection.Download, ActivityStatus.InProgress, 0.3, null)] });
+        Headless.Settle();
+        Assert.Equal(["Old projects"], page.Transfers.Select(t => t.Name));
+
+        // Opened with its code, it is listed open, and can be downloaded and seen on the Drive page.
+        locked.StartUnlockCommand.Execute(null);
+        Assert.True(locked.IsUnlocking);
+        locked.TypedCode = "0000-1111-2222-3333-4444-5555-6666-7777";
+        service.DriveArchives[2] = service.DriveArchives[2] with { Locked = false };
+        await locked.ConfirmUnlockCommand.ExecuteAsync(null);
+        Assert.Contains(service.Calls, call => call.Method == Methods.UnlockDriveFolder && call.Parameters is UnlockDriveFolderRequest { Id: "a21", Code: "0000-1111-2222-3333-4444-5555-6666-7777", Passphrase: false });
+        Assert.True(page.OnDrive.Single(a => a.Name == "Tax papers").CanDownload);
+        await page.OnDrive.Single(a => a.Name == "Tax papers").ShowOnDriveCommand.ExecuteAsync(null);
+        Assert.Same(model.Drive, model.SelectedPage);
+        Assert.Contains(service.Calls, call => call.Method == Methods.DrivePath && call.Parameters is RemoteIdRequest { Id: "a21" });
     });
 
     [Fact]

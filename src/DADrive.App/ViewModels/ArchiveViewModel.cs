@@ -22,13 +22,13 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     /// <summary>What the service says of it now; changed in place, so that a code being typed on the card stays.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Name), nameof(LocalPath), nameof(IsRunning), nameof(IsOwnCode), nameof(WhereText), nameof(EncryptionText), nameof(StatusText), nameof(ProblemText), nameof(HasProblem),
-        nameof(ProgressText), nameof(CanUpdate), nameof(CanStop), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy))]
+        nameof(ProgressText), nameof(CanUpdate), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy), nameof(NeedsCode), nameof(CanDownload), nameof(RemoveQuestion))]
     public partial FolderInfo Info { get; set; }
 
     partial void OnInfoChanged(FolderInfo value)
     {
-        // What was being asked may no longer fit (the run ended, the key came): the question goes.
-        if (Mode is "update-code" && (value.Archive?.KeyHere == true || !value.Paused)
+        // What was being asked may no longer fit (an update began, the key came): the question goes.
+        if (Mode is "update" && !value.Paused
             || Mode is "unlock" && value.Archive?.KeyHere == true
             || Mode is "forget" && !CanForgetKey)
         {
@@ -44,7 +44,7 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
 
     public string LocalPath => Info.LocalPath;
 
-    /// <summary>Being archived, or brought up to date: running.</summary>
+    /// <summary>Being uploaded: the first time, or in an update.</summary>
     public bool IsRunning => !Info.Paused;
 
     public bool IsBusy => IsRunning && Info.Status is FolderStatus.Starting or FolderStatus.Syncing;
@@ -72,11 +72,11 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
             FolderStatus.Missing => "Its folder is not there",
             FolderStatus.Failed => "Problem",
             _ when Archive.DoneUtc is null => "Archiving…",
-            _ => "Bringing up to date…",
+            _ => "Updating…",
         }
         : Archive.DoneUtc is { } done
-            ? $"All on the Drive as of {done.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}"
-            : "Stopped before all of it was on the Drive";
+            ? $"Archived as of {done.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}"
+            : "Not all of it is on the Drive yet: Update goes on from there";
 
     /// <summary>Why it is not going as it should, while it runs.</summary>
     public string? ProblemText => IsRunning ? Info.Problem ?? Info.NotSynced : null;
@@ -87,7 +87,13 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
 
     public bool CanUpdate => !IsRunning;
 
-    public bool CanStop => IsRunning;
+    /// <summary>An update needs its code first: its own key is not on this computer.</summary>
+    public bool NeedsCode => IsOwnCode && !Archive.KeyHere;
+
+    /// <summary>It can be downloaded here: what is in it can be read (an archive with its own code is unlocked first).</summary>
+    public bool CanDownload => !NeedsCode;
+
+    internal Task DownloadAsync(string localFolder) => _owner.DownloadAsync(Info.RemoteFolderId, Name, localFolder);
 
     public bool CanUnlock => IsOwnCode && !Archive.KeyHere;
 
@@ -99,14 +105,17 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     public bool CanForgetKey => IsOwnCode && Archive.KeyKept;
 
     /// <summary>
-    /// What the card asks or shows now: "update-code" (its code, to bring it up to date), "unlock" (its code, to open
-    /// it), "forget" (whether to forget its key), "remove" (whether to take it off the list), "sheet" (its recovery sheet).
+    /// What the card asks or shows now: "update" (whether to update it, and its code where its key is not here),
+    /// "unlock" (its code, to open it), "forget" (whether to forget its key), "remove" (whether to take it off the list),
+    /// "sheet" (its recovery sheet).
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsAskingCode), nameof(IsUnlocking), nameof(IsConfirmingForget), nameof(IsConfirmingRemove), nameof(IsShowingSheet), nameof(CodeQuestion), nameof(CodeButtonLabel))]
+    [NotifyPropertyChangedFor(nameof(IsConfirmingUpdate), nameof(AsksCodeToUpdate), nameof(IsUnlocking), nameof(IsConfirmingForget), nameof(IsConfirmingRemove), nameof(IsShowingSheet))]
     public partial string? Mode { get; set; }
 
-    public bool IsAskingCode => Mode is "update-code" or "unlock";
+    public bool IsConfirmingUpdate => Mode == "update";
+
+    public bool AsksCodeToUpdate => IsConfirmingUpdate && NeedsCode;
 
     public bool IsUnlocking => Mode == "unlock";
 
@@ -116,11 +125,10 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
 
     public bool IsShowingSheet => Mode == "sheet";
 
-    public string CodeQuestion => Mode == "unlock"
-        ? "Type this archive's own code to open it on this computer."
-        : "This archive's key is not kept on this computer. Type its own code to bring it up to date.";
-
-    public string CodeButtonLabel => Mode == "unlock" ? "Unlock" : "Update";
+    /// <summary>What an update does, said before it is done: it makes the archive the folder as it is now, removals included.</summary>
+    public string UpdateQuestion =>
+        $"Update \"{DisplayText.Safe(Name)}\" to match {DisplayText.Safe(LocalPath)} as it is now? What is new or changed in the folder goes up, and whatever was removed from the folder since the last update is removed from the archive too (to your Drive's trash, where it can still be put back for a while). The archive becomes a mirror of the folder: a file you deleted here on purpose is gone from it as well. Removing many items at once is held for your answer."
+        + (NeedsCode ? " Its key is not kept on this computer: type its own code." : string.Empty);
 
     /// <summary>The archive's code as the user types it. Not kept once used.</summary>
     [ObservableProperty]
@@ -145,28 +153,37 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     public string RemoveQuestion => (IsOwnCode
             ? $"Take \"{DisplayText.Safe(Name)}\" off the list? Its copy on the Drive stays, and so does the folder here, but its key is forgotten on this computer: on the Drive page it then opens only with its code. "
             : $"Take \"{DisplayText.Safe(Name)}\" off the list? Its copy on the Drive stays as it is, and so does the folder here. ")
-        + "It can no longer be brought up to date from here: archiving the folder again makes a new archive.";
+        + (IsRunning ? "Its upload ends now: what is up stays, the rest does not go up. " : string.Empty)
+        + "It can no longer be updated from here: archiving the folder again makes a new archive.";
 
+    /// <summary>Update asks first: it removes from the archive what was removed from the folder.</summary>
     [RelayCommand]
-    private Task UpdateAsync()
+    private void Update()
     {
-        if (IsOwnCode && !Archive.KeyHere)
+        if (CanUpdate)
         {
-            StartAskingCode("update-code");
-
-            return Task.CompletedTask;
+            StartAsking("update");
         }
-
-        return _owner.UpdateAsync(this, null, false);
     }
 
     [RelayCommand]
-    private Task StopAsync() => _owner.CallAsync(Methods.StopArchive, new FolderIdRequest(Id));
+    private async Task ConfirmUpdateAsync()
+    {
+        if (!IsConfirmingUpdate || NeedsCode && TypedCode.Length == 0)
+        {
+            return;
+        }
+
+        if (await _owner.UpdateAsync(this, NeedsCode ? TypedCode : null, NeedsCode && CodeIsPassphrase))
+        {
+            CancelMode();
+        }
+    }
 
     [RelayCommand]
-    private void StartUnlock() => StartAskingCode("unlock");
+    private void StartUnlock() => StartAsking("unlock");
 
-    private void StartAskingCode(string mode)
+    private void StartAsking(string mode)
     {
         TypedCode = string.Empty;
         KeepAfterUnlock = false;
@@ -174,18 +191,15 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task ConfirmCodeAsync()
+    private async Task ConfirmUnlockAsync()
     {
         var code = TypedCode;
-        if (code.Length == 0)
+        if (!IsUnlocking || code.Length == 0)
         {
             return;
         }
 
-        var done = Mode == "unlock"
-            ? await _owner.CallAsync(Methods.UnlockArchive, new ArchiveCodeRequest(Id, code, CodeIsPassphrase, KeepAfterUnlock), TimeSpan.FromMinutes(2))
-            : await _owner.UpdateAsync(this, code, CodeIsPassphrase);
-        if (done)
+        if (await _owner.CallAsync(Methods.UnlockArchive, new ArchiveCodeRequest(Id, code, CodeIsPassphrase, KeepAfterUnlock), TimeSpan.FromMinutes(2)))
         {
             CancelMode();
         }
@@ -227,6 +241,9 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
         if (await _owner.CallAsync(Methods.RemoveArchive, new FolderIdRequest(Id), TimeSpan.FromMinutes(2)))
         {
             CancelMode();
+
+            // Still on the Drive: listed there now, among those not on this computer's list.
+            await _owner.LookOnDriveAsync();
         }
     }
 
@@ -255,7 +272,70 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
 }
 
 /// <summary>
-/// Archives: a folder of this computer copied to the Drive, plain or encrypted, and brought up to date when the user
+/// An archive on the Drive that is not on this computer's list (made on another computer, or taken off the list here):
+/// downloaded, opened with its code if it is encrypted with one, or shown on the Drive page. It is updated from the
+/// computer that has it on its list.
+/// </summary>
+public sealed partial class FoundArchiveViewModel(DriveArchiveInfo info, ArchiveViewModel owner) : ObservableObject
+{
+    public DriveArchiveInfo Info { get; } = info;
+
+    public string Name => Info.Name;
+
+    public string KindText => Info.Encryption switch
+    {
+        ArchiveEncryption.None => "Not encrypted · in \"Archives\" at the top of your Drive",
+        _ when Info.Locked => "Encrypted · locked on this computer: open it with its code to see what is in it, or to download it",
+        ArchiveEncryption.OwnCode => "Encrypted with its own code · open on this computer until DA Drive stops",
+        _ => "Encrypted with your DA Drive code",
+    };
+
+    public bool IsLocked => Info.Locked;
+
+    public bool CanDownload => !Info.Locked;
+
+    [ObservableProperty]
+    public partial bool IsUnlocking { get; set; }
+
+    /// <summary>Its code as the user types it. Not kept once used.</summary>
+    [ObservableProperty]
+    public partial string TypedCode { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool CodeIsPassphrase { get; set; }
+
+    [RelayCommand]
+    private void StartUnlock()
+    {
+        TypedCode = string.Empty;
+        IsUnlocking = true;
+    }
+
+    [RelayCommand]
+    private void CancelUnlock()
+    {
+        TypedCode = string.Empty;
+        IsUnlocking = false;
+    }
+
+    [RelayCommand]
+    private async Task ConfirmUnlockAsync()
+    {
+        if (TypedCode.Length > 0 && await owner.CallAsync(Methods.UnlockDriveFolder, new UnlockDriveFolderRequest(Info.Id, TypedCode, CodeIsPassphrase), TimeSpan.FromMinutes(2)))
+        {
+            CancelUnlock();
+            await owner.LookOnDriveAsync();
+        }
+    }
+
+    internal Task DownloadAsync(string localFolder) => owner.DownloadAsync(Info.Id, Name, localFolder);
+
+    [RelayCommand]
+    private Task ShowOnDriveAsync() => owner.ShowOnDriveAsync(Info.Id);
+}
+
+/// <summary>
+/// Archives: a folder of this computer copied to the Drive, plain or encrypted, and updated when the user
 /// says. Made here, in a panel above the list, and listed with what can be done with each.
 /// </summary>
 public sealed partial class ArchiveViewModel : PageViewModel
@@ -280,6 +360,11 @@ public sealed partial class ArchiveViewModel : PageViewModel
             OnPropertyChanged(nameof(HasArchives));
             OnPropertyChanged(nameof(ShowsNoArchives));
         };
+        OnDrive.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasOnDrive));
+            OnPropertyChanged(nameof(ShowsNoArchives));
+        };
     }
 
     public override string Title => "Archive";
@@ -293,7 +378,114 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
     public bool HasArchives => Archives.Count > 0;
 
-    public bool ShowsNoArchives => !HasArchives && !IsMaking;
+    // --- Archives on the Drive not on this computer's list, and downloads started here.
+
+    /// <summary>The archives on the Drive that are not on this computer's list: made on another computer, or taken off the list here.</summary>
+    public ObservableCollection<FoundArchiveViewModel> OnDrive { get; } = [];
+
+    public bool HasOnDrive => OnDrive.Count > 0;
+
+    [ObservableProperty]
+    public partial bool IsLookingOnDrive { get; set; }
+
+    /// <summary>Why the archives on the Drive could not be listed, the last time.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOnDriveProblem))]
+    public partial string? OnDriveProblem { get; set; }
+
+    public bool HasOnDriveProblem => OnDriveProblem is not null;
+
+    private CancellationTokenSource? _looking;
+
+    public override Task ShownAsync() => LookOnDriveAsync();
+
+    [RelayCommand]
+    internal async Task LookOnDriveAsync()
+    {
+        _looking?.Cancel();
+        using var request = new CancellationTokenSource();
+        _looking = request;
+        IsLookingOnDrive = true;
+        try
+        {
+            var found = await Service.CallAsync<List<DriveArchiveInfo>>(Methods.ListDriveArchives, timeout: TimeSpan.FromSeconds(75), cancellationToken: request.Token) ?? [];
+            if (!request.IsCancellationRequested)
+            {
+                OnDrive.Clear();
+                foreach (var archive in found.Where(a => a.FolderId is null))
+                {
+                    OnDrive.Add(new FoundArchiveViewModel(archive, this));
+                }
+
+                OnDriveProblem = null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            if (!request.IsCancellationRequested)
+            {
+                OnDriveProblem = $"The archives on your Drive could not be listed: {ex.Message}";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_looking, request))
+            {
+                _looking = null;
+                IsLookingOnDrive = false;
+                OnPropertyChanged(nameof(HasOnDrive));
+            }
+        }
+    }
+
+    /// <summary>The downloads started from this page: listed here as they go, as the Drive page lists its own.</summary>
+    public ObservableCollection<TransferItemViewModel> Transfers { get; } = [];
+
+    public bool HasTransfers => Transfers.Count > 0;
+
+    private readonly HashSet<int> _transfers = [];
+
+    /// <summary>Downloads an archive, whole, into a folder of this computer: it appears there under its name once all of it has come.</summary>
+    internal async Task DownloadAsync(string id, string name, string localFolder)
+    {
+        int started = 0;
+        if (await TryAsync(async () => started = await Service.CallAsync<int>(Methods.DownloadFolder, new DownloadRequest(id, name, localFolder), TimeSpan.FromSeconds(75))))
+        {
+            _transfers.Add(started);
+            Report($"Downloading \"{DisplayText.Safe(name)}\" into {DisplayText.Safe(localFolder)}: it shows below as it goes.");
+        }
+    }
+
+    private void UpdateTransfers(ServiceState state)
+    {
+        var shown = state.Transfers.Where(t => _transfers.Contains(t.Id)).OrderByDescending(t => t.Id).Take(8).ToList();
+        ListSync.Update(
+            Transfers,
+            [.. shown.Select(t => t.Id)],
+            line => line.Id,
+            id => new TransferItemViewModel(
+                shown.First(t => t.Id == id),
+                () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))),
+                async () =>
+                {
+                    int resumed = 0;
+                    if (await TryAsync(async () => resumed = await Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id))))
+                    {
+                        _transfers.Add(resumed);
+                    }
+                }));
+        foreach (var line in Transfers)
+        {
+            line.Update(shown.First(t => t.Id == line.Id));
+        }
+
+        OnPropertyChanged(nameof(HasTransfers));
+    }
+
+    public bool ShowsNoArchives => !HasArchives && !HasOnDrive && !IsMaking;
 
     /// <summary>Whether an encrypted folder or encrypted archive is set up here (else the first one asks whether the DA Drive code is kept elsewhere).</summary>
     private bool _hasEncrypted;
@@ -312,11 +504,14 @@ public sealed partial class ArchiveViewModel : PageViewModel
             card.Info = archives.First(a => a.Id == card.Id);
         }
 
+        UpdateTransfers(state);
         _hasEncrypted = state.Folders.Any(f => f.Encrypted) || archives.Any(a => a.Encrypted);
         HasDriveCode = state.Code?.Held == true;
         if (!state.Account.SignedIn)
         {
             CancelMaking();
+            OnDrive.Clear();
+            OnPropertyChanged(nameof(HasOnDrive));
         }
 
         OnPropertyChanged(nameof(AsksKeptDriveCode));
@@ -453,7 +648,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
     public partial bool IsPreviewing { get; set; }
 
     public string PreviewText => Preview is { Problem: null } p
-        ? $"{p.Where}. {(p.Capped ? $"More than {p.Items:N0}" : $"{p.Items:N0}")} file{(p.Items == 1 && !p.Capped ? string.Empty : "s")} and folders go up; then it stops, and is brought up to date only when you say."
+        ? $"{p.Where}. {(p.Capped ? $"More than {p.Items:N0}" : $"{p.Items:N0}")} file{(p.Items == 1 && !p.Capped ? string.Empty : "s")} and folders go up; then it is left as it is until you update it."
         : string.Empty;
 
     public string? PreviewProblem => Preview?.Problem;
@@ -657,8 +852,9 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
             Report(IsOwnCode
                 ? $"\"{DisplayText.Safe(Name)}\" is going up. Its recovery sheet is on its card: keep it with the code."
-                : $"\"{DisplayText.Safe(Name)}\" is going up. It stops by itself once all of it is on the Drive.");
+                : $"\"{DisplayText.Safe(Name)}\" is going up. Once all of it is on the Drive it is left as it is until you update it.");
             CancelMaking();
+            await LookOnDriveAsync();
         }
     }
 
@@ -727,5 +923,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
         }
     }
 
-    internal Task ShowOnDriveAsync(ArchiveItemViewModel card) => _showOnDrive?.Invoke(card.Info.RemoteFolderId) ?? Task.CompletedTask;
+    internal Task ShowOnDriveAsync(ArchiveItemViewModel card) => ShowOnDriveAsync(card.Info.RemoteFolderId);
+
+    internal Task ShowOnDriveAsync(string remoteId) => _showOnDrive?.Invoke(remoteId) ?? Task.CompletedTask;
 }

@@ -52,7 +52,7 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
         [.. (await service.ListDriveAsync(folderId, Ct)).Where(i => !i.Held).Select(i => i.Name).Order(StringComparer.Ordinal)];
 
     [Fact]
-    public async Task A_plain_archive_goes_into_Archives_stops_once_it_is_all_there_and_is_brought_up_to_date_without_the_folder_here_ever_changing()
+    public async Task A_plain_archive_goes_into_Archives_is_left_as_it_is_once_it_is_all_there_and_is_updated_without_the_folder_here_ever_changing()
     {
         var a = await A.StartServiceAsync();
         await using var _a = a;
@@ -78,6 +78,7 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
         Assert.Equal(["2025", "plan.txt"], await NamesAsync(a, archive.RemoteFolderId));
 
         // Listed as an archive, not as a sync folder; no reminder of a folder left paused; nothing here changed.
+        Assert.Equal([new DriveArchiveInfo(archive.RemoteFolderId, "Projects", ArchiveEncryption.None, FolderId: archive.Id)], await a.ListDriveArchivesAsync(Ct));
         var state = a.GetState();
         Assert.Empty(state.Folders);
         Assert.Null(state.Reminder);
@@ -107,14 +108,14 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
             () => $"the archive held at the change on the Drive (now: {Archive(a)})");
         Assert.Equal(secondDone, Archive(a).Archive!.DoneUtc);
         Assert.Equal(changed, Unchanged(local));
-        await a.StopArchiveAsync(archive.Id, Ct);
-        Assert.True(Archive(a).Paused);
 
-        // Taken off the list: the copy on the Drive and the folder here stay.
+        // Taken off the list, as it is (in that update): the copy on the Drive and the folder here stay, and it is still
+        // found on the Drive, as an archive this computer no longer has on its list.
         await a.RemoveArchiveAsync(archive.Id, Ct);
         Assert.Empty(a.GetState().Archives ?? []);
         Assert.Contains("plan.txt", await NamesAsync(a, archive.RemoteFolderId));
         Assert.Equal(changed, Unchanged(local));
+        Assert.Equal([new DriveArchiveInfo(archive.RemoteFolderId, "Projects", ArchiveEncryption.None)], await a.ListDriveArchivesAsync(Ct));
         Assert.Empty(A.Proton.Unexpected);
     }
 
@@ -141,8 +142,13 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
         Assert.Equal(new ArchiveInfo(archive.Archive!.CreatedUtc, archive.Archive.DoneUtc, ArchiveEncryption.OwnCode, KeyHere: false, KeyKept: false, ForgetKey: true), archive.Archive);
         Assert.Equal(before, Unchanged(local));
 
-        // At the top of the Drive, encrypted and locked: nothing in it can be read without its code.
+        // Its pointer in "Archives", by which every computer finds it.
         var root = a.DriveRoot();
+        var archivesFolder = Assert.Single(await a.ListDriveAsync(root, Ct), i => i.Name == DADriveService.ArchivesFolderName);
+        Assert.Equal(["Tax papers" + DADriveService.PointerSuffix], await NamesAsync(a, archivesFolder.Id));
+        Assert.Equal([new DriveArchiveInfo(archive.RemoteFolderId, "Tax papers", ArchiveEncryption.OwnCode, Locked: true, FolderId: archive.Id)], await a.ListDriveArchivesAsync(Ct));
+
+        // At the top of the Drive, encrypted and locked: nothing in it can be read without its code.
         var onDrive = Assert.Single(await a.ListDriveAsync(root, Ct), i => i.Id == archive.RemoteFolderId);
         Assert.True(onDrive.Encrypted);
         Assert.True(onDrive.Locked);
@@ -180,13 +186,15 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
         await a.ForgetArchiveKeyAsync(archive.Id, Ct);
         Assert.True(Archive(a).Archive is { KeyHere: false, ForgetKey: true });
 
-        // On another computer, with the same DA Drive code, it is locked until its own code is given.
+        // On another computer, with the same DA Drive code, it is found among the archives, locked until its own code is given.
         var b = await B.StartServiceAsync();
         await using var _b = b;
         await b.EnterCodeAsync(driveCode, Ct);
+        Assert.Equal([new DriveArchiveInfo(archive.RemoteFolderId, "Tax papers", ArchiveEncryption.OwnCode, Locked: true)], await b.ListDriveArchivesAsync(Ct));
         Assert.True(Assert.Single(await b.ListDriveAsync(root, Ct), i => i.Id == archive.RemoteFolderId).Locked);
         Assert.Contains("does not open", (await Assert.ThrowsAsync<ServiceException>(() => b.UnlockDriveFolderAsync(archive.RemoteFolderId, driveCode, false, Ct))).Message, StringComparison.Ordinal);
         await b.UnlockDriveFolderAsync(archive.RemoteFolderId, ownCode, false, Ct);
+        Assert.False(Assert.Single(await b.ListDriveArchivesAsync(Ct)).Locked);
         Assert.False(Assert.Single(await b.ListDriveAsync(root, Ct), i => i.Id == archive.RemoteFolderId).Locked);
         Assert.Equal(["Receipts", "later.txt", "return.txt"], await NamesAsync(b, archive.RemoteFolderId));
 
@@ -228,6 +236,15 @@ public sealed class ArchiveTests : EncryptedFolderSyncBase
         await A.WaitUntilAsync(() => (a.GetState().Archives ?? []).Count == 2 && a.GetState().Archives!.All(f => f is { Paused: true, Archive.DoneUtc: not null }), "both archives done");
         var diaries = a.GetState().Archives!.Single(f => f.RemoteFolderName == "Diaries");
         Assert.Equal(ArchiveEncryption.DriveCode, diaries.Archive?.Encryption);
+
+        // Both found on another computer with the DA Drive code: the one with it opens there at once, the other is locked.
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        await b.EnterCodeAsync(driveCode, Ct);
+        Assert.Equal(
+            [new DriveArchiveInfo(diaries.RemoteFolderId, "Diaries", ArchiveEncryption.DriveCode), new DriveArchiveInfo(letters.RemoteFolderId, "Letters", ArchiveEncryption.OwnCode, Locked: true)],
+            await b.ListDriveArchivesAsync(Ct));
+        Assert.Equal(["monday.txt"], await NamesAsync(b, diaries.RemoteFolderId));
         Assert.Equal(["Diaries"], a.ShowRecoverySheet().Folders.Select(f => f.Name));
         Assert.Equal(["monday.txt"], await NamesAsync(a, diaries.RemoteFolderId));
 

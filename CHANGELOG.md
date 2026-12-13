@@ -11,14 +11,17 @@ then is listed under it.
 ### Added
 
 - **Archive**, a page of its own: a folder of this computer copied to your Drive, uploaded once and then left as it
-  is until you bring it up to date (**Update**, which also moves what you removed here to the Drive's trash). It is
-  syncing a folder and then stopping, done for you, with the folder here never changed: whatever Proton's sync engine
-  would change in it is refused, so a change made to the archive on the Drive is not brought here, and the card says
-  so. A plain archive goes into **Archives** at the top of your Drive; an encrypted one is an encrypted folder at the
-  top, locked with your DA Drive code or with **a code of its own** (made for it, or a passphrase you choose). For one
-  with its own code you choose whether this computer keeps its key, or forgets it once each upload is done; it does
-  not start until you say the code is written down elsewhere, since nothing can open it without the code. Its
-  recovery sheet holds its header; `dadrive decrypt` opens a download of it with its code.
+  is until you update it. **Update…** makes the archive a mirror of the folder as it is now, and says so first: what
+  was removed from the folder is removed from the archive too (to the Drive's trash). The folder here is never
+  changed: whatever Proton's sync engine would change in it is refused, so a change made to the archive on the Drive
+  is not brought here, and the card says so. An archive is never one of your sync folders, and is never paused or
+  resumed. A plain archive goes into **Archives** at the top of your Drive; an encrypted one is an encrypted folder at
+  the top, locked with your DA Drive code or with **a code of its own** (made for it, or a passphrase you choose). For
+  one with its own code you choose whether this computer keeps its key, or forgets it once each upload is done; it
+  does not start until you say the code is written down elsewhere, since nothing can open it without the code. Its
+  recovery sheet holds its header; `dadrive decrypt` opens a download of it with its code. Every archive can be
+  **downloaded**, and under **On your Drive** the page lists those made on your other computers (an encrypted one
+  leaves a small pointer file in Archives for them to find it by), to download, or to open with their code.
 - **Open with its code…** on the Drive page, for an encrypted folder that does not open with your DA Drive code (an
   archive with a code of its own, made on another computer or taken off the list): it is browsed and downloaded with
   that code until DA Drive stops. Such a folder now shows as "Encrypted, locked".

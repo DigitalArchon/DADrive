@@ -116,7 +116,11 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 /// header with its code (typed by the user) for an update, or to open it on the Drive page.
 /// </param>
 /// <param name="Header">For one with its own code: its header (not secret), to open it with the code even if the Drive's copy is gone.</param>
-public sealed record SyncArchive(DateTime CreatedUtc, DateTime? DoneUtc = null, bool OwnCode = false, bool ForgetKey = false, string? Header = null);
+/// <param name="Listed">
+/// For an encrypted one: its pointer is in "Archives" at the top of the Drive, by which any computer of the user's finds
+/// it among the encrypted folders there (see <c>DADriveService.Archive.cs</c>). Written again when a run ends until it is.
+/// </param>
+public sealed record SyncArchive(DateTime CreatedUtc, DateTime? DoneUtc = null, bool OwnCode = false, bool ForgetKey = false, string? Header = null, bool Listed = false);
 
 /// <summary>The folders with files on demand, in their own file (see <see cref="SyncFolder.MountPath"/>).</summary>
 /// <param name="AccountId">

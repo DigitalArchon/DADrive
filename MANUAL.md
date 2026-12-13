@@ -840,13 +840,14 @@ and back finds it where you left it.
 
 The **Archive** page copies a folder of this computer to your Drive, to keep there. It is
 uploaded once, then left as it is: the folder here can change, move or be deleted, and the
-archive stays as it was until you bring it up to date. It is how you would sync a folder and
-then stop syncing it, done for you.
+archive stays as it was until you update it. It does for you what syncing a folder and then
+removing it from syncing would, and an archive is never one of your sync folders: it is on
+the Archive page only, and is updated or taken off the list, never paused or resumed.
 
 **Archive a folder** asks for the folder, how it is to be kept, and a name:
 
 - **Not encrypted:** a plain folder in **Archives** at the top of your Drive, made when the
-  first one is. If an Archives folder is there already, made elsewhere, you are asked first
+  first archive is. If an Archives folder is there already, made elsewhere, you are asked first
   whether it is plain or one of your encrypted folders (as the Drive page asks before putting
   anything into a folder at the top it does not know).
 - **Encrypted with your DA Drive code:** an encrypted folder at the top of your Drive, as any
@@ -867,46 +868,60 @@ then stop syncing it, done for you.
     forgotten. From then on not even the names in it can be read here until you type its code.
 
 An encrypted archive's name is not encrypted, as an encrypted folder's is not. What is in it
-is encrypted as in any encrypted folder, so a download of it opens with `dadrive decrypt`
-and the archive's code (its recovery sheet, on its card, holds its header).
+is encrypted as in any encrypted folder, so a download of it from Proton's web app opens with
+`dadrive decrypt` and the archive's code (its recovery sheet, on its card, holds its header).
+An encrypted archive also leaves a small file in Archives, named after it and ending in
+`.dadrive-archive`: it names the encrypted folder at the top of your Drive that is the
+archive, which is how your other computers tell it from your other encrypted folders. It says
+nothing that the archive's own name at the top does not.
 
-Each archive has a card:
+Each archive made on this computer has a card:
 
-- **Archiving…** or **Bringing up to date…** with how much is left, and **Stop**: what is up
-  stays, and Update goes on from there.
-- **All on the Drive as of** a date: the last time all of it was up. **Update** uploads what
-  changed in the folder since, and moves what was removed from it to the Drive's trash (where
-  it can be put back); removing many items at once is held for your answer, as in a sync folder.
-  For an archive whose key is not kept, Update asks for its code first.
+- **Archiving…** or **Updating…** with how much is left, then **Archived as of** a date: the
+  last time all of it was up.
+- **Update…** makes the archive match the folder as it is now. It says first what that means:
+  what is new or changed in the folder goes up, and **whatever was removed from the folder
+  since the last update is removed from the archive too** (to your Drive's trash, where it can
+  be put back for a while), so the archive becomes a mirror of the folder, a file you deleted
+  here on purpose included. Removing many items at once is held for your answer, as in a sync
+  folder. For an archive whose key is not kept, it asks for its code as well.
+- **Download…** puts a copy of the archive as it is on the Drive into a folder you choose
+  (for one with its own code whose key is not here, unlock it first). The download is listed
+  at the bottom of the page as it goes, with Cancel, and Resume if it did not all come.
 - **Unlock…** opens an archive with its own code until DA Drive stops, or from then on if you
   tick so; **Lock** puts away a key unlocked for this session; **Keep its key here** and
   **Forget its key…** change your choice.
 - **Recovery sheet…** (an archive with its own code): its header, and the code itself if the
   archive was made since DA Drive started; copy it to where you keep the code.
-- **Show on the Drive page** opens it there; **Remove from list…** takes it off the list. Its
-  copy on the Drive stays, and so does the folder here, but it can no longer be brought up to
-  date from here (archiving the folder again makes a new archive). For one with its own code
-  the key is forgotten here.
+- **Show on the Drive page** opens it there; **Remove from list…** takes it off the list (an
+  upload under way ends there; what is up stays). Its copy on the Drive stays, and so does the
+  folder here, but it can no longer be updated from here: archiving the folder again makes a
+  new archive. For one with its own code the key is forgotten here.
+
+**On your Drive**, below them, lists the archives on your Drive that are not on this
+computer's list: made on another computer, or taken off the list here. Each can be
+downloaded and shown on the Drive page. An encrypted one this computer cannot open shows as
+**locked**: **Open with its code…** takes its own code (or your DA Drive code, for one made
+with that) and opens it until DA Drive stops, so that what is in it can be seen on the Drive
+page and downloaded. Such an archive is updated from the computer that made it. **Refresh**
+looks at the Drive again. (The Drive page offers **Open with its code…** too, for an
+encrypted folder it shows as "Encrypted, locked".)
 
 How it works, and what it never does:
 
-- **An archive never changes anything on this computer.** It is synced as a sync folder is,
-  by Proton's sync engine, with one difference: everything the engine would change in the
+- **An archive never changes anything on this computer.** It goes up through Proton's sync
+  engine, with one difference from a sync folder: everything the engine would change in the
   folder here (a file brought down, written over, moved or removed) is refused. A change made
   to the archive's copy on the Drive (in Proton's web app, or on another device) is therefore
-  not brought here: Update then does not end, and the card says why. Stop, undo the change on
-  the Drive (the Drive page shows it), and update again, or leave the archive as it is.
-- Between runs an archive is a stopped sync folder whose sync records are kept, so an update
-  knows which file is which without comparing anything, and nothing is uploaded twice. An
-  encrypted archive is never compared with files already there, as an encrypted folder is not.
+  not brought here: the update does not end, and the card says why. Undo the change on the
+  Drive (the Drive page shows it), or take the archive off the list and archive the folder
+  anew.
+- Between updates DA Drive keeps the engine's record of what it uploaded, so an update knows
+  which file is which without comparing anything, and nothing is uploaded twice. An encrypted
+  archive is never compared with files already there, as an encrypted folder is not.
 - A folder that is a sync folder, or inside one or holding one, is not archived: it is on your
-  Drive already. A folder archived already is brought up to date, not archived twice.
-- An archive's folder is not a sync folder for your file manager: nothing in it is marked, and
-  it is not on the Folders page.
-- **On another computer**, an archive with a code of its own shows on the Drive page as
-  **Encrypted, locked**. Select it and choose **Open with its code…**: until DA Drive stops,
-  it is browsed and downloaded there as any encrypted folder. (Bringing it up to date is done
-  from the computer that made it.)
+  Drive already. A folder archived already is updated, not archived twice.
+- An archive's folder is not a sync folder for your file manager: nothing in it is marked.
 
 ### Checking your Drive
 

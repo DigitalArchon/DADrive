@@ -165,6 +165,8 @@ internal sealed class FakeService : IServiceClient
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.PreviewArchive => ArchivePreviewOf((ArchivePreviewRequest)parameters!),
+            Methods.ListDriveArchives => DriveArchives,
+            Methods.DownloadFolder => FolderDownloadId,
             Methods.ArchiveFolder => ArchiveMade((ArchiveRequest)parameters!),
             Methods.ArchiveSheet => new ArchiveSheet("Tax papers", "At the top of your Drive, as the encrypted folder \"Tax papers\"", new string('h', 122), "QF4T", OwnCode: true),
             Methods.CreateDriveFolder => "new-folder",
@@ -179,6 +181,12 @@ internal sealed class FakeService : IServiceClient
     }
 
     /// <summary>What looking at an encrypted folder before adding it says, by the folder's ID; check letters K7QP if not given.</summary>
+    /// <summary>The archives found on the Drive, as the service lists them.</summary>
+    public List<DriveArchiveInfo> DriveArchives { get; } = [];
+
+    /// <summary>The transfer a folder download is answered with.</summary>
+    public int FolderDownloadId { get; set; }
+
     /// <summary>The ID of "Archives" at the top of the Drive while it is to be asked about; null once answered, or if it is not there.</summary>
     public string? ArchivesToAsk { get; set; }
 
