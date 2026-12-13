@@ -253,11 +253,16 @@ class MarksTests(unittest.TestCase):
         self.assertTrue(marks.concerns(self.root))
         self.assertTrue(marks.on_demand(self.root + "/notes.txt"))
 
-        # Told of a new connection while the sync folders are being asked for on it: asked once, and learned.
+        # Told of a new connection while the sync folders are being asked for on it: asked once, and learned. The
+        # answer is held back a moment, so that the request is still out when the connection is renewed. (Without it,
+        # the answer could be read in the same turn of the loop as the request was sent, and the test, which looked
+        # for the request in flight, never saw it: it failed so on a loaded machine, 13 December.)
         asked = len(self.service.asked("syncRoots"))
+        self.service.delay = 1.0
         self.service.event(below=["/home/u"])
         self.assertTrue(self.until(lambda: marks._asking is None))
         marks.forget()
+        self.service.delay = 0.0
         self.assertTrue(self.until(lambda: marks.concerns(self.root) and marks.on_demand(self.root + "/notes.txt")))
         self.assertEqual(asked + 1, len(self.service.asked("syncRoots")))
 
