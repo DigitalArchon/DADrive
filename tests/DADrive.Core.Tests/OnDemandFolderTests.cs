@@ -293,6 +293,11 @@ public sealed class OnDemandFolderTests : IDisposable
         var unread = Path.Combine(shown, "unread.txt");
         await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() => File.ReadAllText(unread), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
 
+        // And says why as it is: not "paused, or not syncing just now", which left the user to guess.
+        await _drive.WaitUntilAsync(() => offline.GetState().OpenFailures?.Any(f => f.Path == unread) == true, "the refusal said");
+        var said = offline.GetState().OpenFailures!.First(f => f.Path == unread);
+        Assert.Contains("cannot reach Proton", said.Why, StringComparison.Ordinal);
+
         _drive.Proton.AnswerWith = null;
         await _drive.WaitUntilAsync(
             () =>
@@ -328,6 +333,13 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.True(again.GetState().Folders.Single().Paused);
         Assert.Equal(["read.txt", "unread.txt"], NamesIn(shown));
         Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+
+        // A file on the Drive only is refused, and said to be so because the folder is paused.
+        var unread = Path.Combine(shown, "unread.txt");
+        await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() => File.ReadAllText(unread), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        await _drive.WaitUntilAsync(() => again.GetState().OpenFailures?.Any(f => f.Path == unread) == true, "the refusal said");
+        var said = again.GetState().OpenFailures!.First(f => f.Path == unread);
+        Assert.StartsWith("its folder is paused.", said.Why, StringComparison.Ordinal);
     }
 
     [Fact]

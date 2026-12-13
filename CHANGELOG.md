@@ -67,7 +67,8 @@ content and interrupted work; what they changed in the new features is said with
   - *Shown whenever you are signed in.* Such a folder is shown from when its account is signed in until it is signed
     out, whether or not it syncs just then: with DA Drive started without a connection, or the folder paused, it
     still lists everything in it and opens what was downloaded, and a file that is on the Drive only is refused at
-    once, with the reason, until it syncs again.
+    once until it syncs again. The notice says which it is: the folder is paused, Proton cannot be reached, syncing
+    waits for your answer to a question, or the folder is still starting.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and

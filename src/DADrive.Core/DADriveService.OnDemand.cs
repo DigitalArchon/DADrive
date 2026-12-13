@@ -294,6 +294,11 @@ public sealed partial class DADriveService
             return;
         }
 
+        if (why == OnDemandMount.WhyFailed(Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.Offline))
+        {
+            why = NotSyncingWhy(shown);
+        }
+
         try
         {
             if (await HeldWhyAsync(shown, open.Path).ConfigureAwait(false) is { } held)
@@ -322,6 +327,40 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// Why a file on the Drive only could not be fetched when its folder's store had no engine to fetch it, said after
+    /// "It is on your Drive only, and": the cause, as the service knows it. (It said "its folder is paused, or not
+    /// syncing just now" for each, also when Proton could not be reached, which left the user to guess.)
+    /// </summary>
+    internal string NotSyncingWhy(string shown)
+    {
+        lock (_lock)
+        {
+            var folder = _folders.Folders.FirstOrDefault(f => f.OnDemand && string.Equals(f.MountPath, shown, StringComparison.Ordinal));
+            if (folder is { Paused: true })
+            {
+                return "its folder is paused. It opens once you resume syncing the folder.";
+            }
+
+            if (_backend is { } backend && (!_backendReady || backend.ConnectionProblem is not null))
+            {
+                return "DA Drive cannot reach Proton just now. It opens once the connection is back.";
+            }
+
+            if (SyncWaits)
+            {
+                return "syncing is on hold until you answer what DA Drive asks about in its window.";
+            }
+
+            if (folder is not null && _folderProblems.TryGetValue(folder.Id, out var problem))
+            {
+                return $"its folder is not syncing. {problem.Message}";
+            }
+
+            return "its folder is still starting to sync. Try again in a moment.";
+        }
     }
 
     /// <summary>Why a file of a folder with files on demand did not open, if it is because it is held; null if it is not held.</summary>
