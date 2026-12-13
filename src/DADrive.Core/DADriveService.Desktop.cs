@@ -52,13 +52,19 @@ public sealed partial class DADriveService
     /// <summary>What a file manager's extension is to ask again, at most every <see cref="ItemsChangedEvery"/>.</summary>
     public event EventHandler<ItemsChangedInfo>? ItemsChanged;
 
+    /// <summary>
+    /// The folders file managers are told of: the sync folders. An archive's folder is not one (it is not synced, and is
+    /// copied to the Drive only when the user says), so nothing in it is marked, and "Show in DA Drive" does not find it.
+    /// </summary>
+    private IEnumerable<SyncFolder> ShownToTheDesktop => _folders.Folders.Where(f => f.Archive is null);
+
     /// <summary>The sync folders, each with its state as a whole where that can be said.</summary>
     public async Task<IReadOnlyList<SyncRootInfo>> SyncRootsAsync(CancellationToken cancellationToken)
     {
         List<SyncFolder> folders;
         lock (_lock)
         {
-            folders = [.. _folders.Folders];
+            folders = [.. ShownToTheDesktop];
         }
 
         var states = await Task.WhenAll(folders.Select(f => RootStateAsync(f, cancellationToken))).ConfigureAwait(false);
@@ -101,10 +107,10 @@ public sealed partial class DADriveService
         var paused = false;
         lock (_lock)
         {
-            folder = _folders.Folders.FirstOrDefault(f => IsAtOrBelow(full, f.LocalPath));
+            folder = ShownToTheDesktop.FirstOrDefault(f => IsAtOrBelow(full, f.LocalPath));
             if (folder is null)
             {
-                rootsIn = [.. _folders.Folders.Where(f => string.Equals(Path.GetDirectoryName(f.ShownPath), full, StringComparison.Ordinal))];
+                rootsIn = [.. ShownToTheDesktop.Where(f => string.Equals(Path.GetDirectoryName(f.ShownPath), full, StringComparison.Ordinal))];
                 engine = null;
             }
             else
@@ -239,7 +245,7 @@ public sealed partial class DADriveService
         List<SyncFolder> folders;
         lock (_lock)
         {
-            folders = [.. _folders.Folders];
+            folders = [.. ShownToTheDesktop];
         }
 
         // By its text first, which asks nothing of the disk (it may be a share that has gone); then, for a path that
@@ -564,7 +570,7 @@ public sealed partial class DADriveService
         string? root;
         lock (_lock)
         {
-            root = _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.LocalPath;
+            root = ShownToTheDesktop.FirstOrDefault(f => f.Id == folderId)?.LocalPath;
         }
 
         if (root is null)
@@ -627,7 +633,7 @@ public sealed partial class DADriveService
             List<(int Id, string Root, string Seen)> now;
             lock (_lock)
             {
-                now = [.. _folders.Folders.Select(f => (f.Id, f.LocalPath, Seen: $"{FolderStatusOf(f)}|{_engines.GetValueOrDefault(f.Id)?.IsScanning}|{NotSyncedIn(f.Id)}|{_damaged.Keys.Count(k => k.FolderId == f.Id)}|{_heldBack.Keys.Count(k => k.FolderId == f.Id)}|{HoldsAnythingIn(f)}|{string.Join("/", HeldChangeNamesIn(f.Id).Order(StringComparer.Ordinal))}"))];
+                now = [.. ShownToTheDesktop.Select(f => (f.Id, f.LocalPath, Seen: $"{FolderStatusOf(f)}|{_engines.GetValueOrDefault(f.Id)?.IsScanning}|{NotSyncedIn(f.Id)}|{_damaged.Keys.Count(k => k.FolderId == f.Id)}|{_heldBack.Keys.Count(k => k.FolderId == f.Id)}|{HoldsAnythingIn(f)}|{string.Join("/", HeldChangeNamesIn(f.Id).Order(StringComparer.Ordinal))}"))];
             }
 
             lock (_itemsChangedLock)
@@ -658,7 +664,7 @@ public sealed partial class DADriveService
         List<string> roots;
         lock (_lock)
         {
-            roots = [.. _folders.Folders.Select(f => f.LocalPath)];
+            roots = [.. ShownToTheDesktop.Select(f => f.LocalPath)];
         }
 
         ItemsChangedInfo? info = null;

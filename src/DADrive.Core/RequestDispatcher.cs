@@ -175,6 +175,59 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 var made = Params<NewEncryptedFolderRequest>();
                 return Protocol.ToNode(await service.AddNewEncryptedFolderAsync(made.LocalPath, made.Name, ct));
 
+            case Methods.PreviewArchive:
+            {
+                var request = Params<ArchivePreviewRequest>();
+                return Protocol.ToNode(await service.PreviewArchiveAsync(request.LocalPath, request.Name, request.Encryption, ct));
+            }
+
+            case Methods.ArchiveFolder:
+                return Protocol.ToNode(await service.ArchiveFolderAsync(Params<ArchiveRequest>(), ct));
+
+            case Methods.UpdateArchive:
+            {
+                var request = Params<ArchiveCodeRequest>();
+                await service.UpdateArchiveAsync(request.FolderId, request.Code, request.Passphrase, ct);
+                return null;
+            }
+
+            case Methods.StopArchive:
+                await service.StopArchiveAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.UnlockArchive:
+            {
+                var request = Params<ArchiveCodeRequest>();
+                await service.UnlockArchiveAsync(request.FolderId, request.Code ?? string.Empty, request.Passphrase, request.Keep, ct);
+                return null;
+            }
+
+            case Methods.LockArchive:
+                service.LockArchive(Params<FolderIdRequest>().FolderId);
+                return null;
+
+            case Methods.KeepArchiveKey:
+                await service.KeepArchiveKeyAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.ForgetArchiveKey:
+                await service.ForgetArchiveKeyAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.RemoveArchive:
+                await service.RemoveArchiveAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.ArchiveSheet:
+                return Protocol.ToNode(service.ArchiveSheetOf(Params<FolderIdRequest>().FolderId));
+
+            case Methods.UnlockDriveFolder:
+            {
+                var request = Params<UnlockDriveFolderRequest>();
+                await service.UnlockDriveFolderAsync(request.Id, request.Code, request.Passphrase, ct);
+                return null;
+            }
+
             case Methods.AddEncryptedFolder:
                 var existing = Params<FolderRequest>();
                 return Protocol.ToNode(await service.AddExistingEncryptedFolderAsync(existing.LocalPath, existing.RemoteFolderId, existing.RemoteFolderName, ct, existing.RecoveryHeader));

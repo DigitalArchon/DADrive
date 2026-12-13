@@ -415,7 +415,8 @@ public sealed class FolderSync : IAsyncDisposable
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,
-            _uploadRefusal);
+            _uploadRefusal,
+            readOnly: _folder.Archive is not null ? GuardedLocalFileSystemClientFactory.ArchiveReadOnly : null);
         IRemoteFileSystemClientFactory engineRemote = guardedRemote;
 
         // Before the engine first looks at the folder: what is on both sides already, and the same, is found out, so

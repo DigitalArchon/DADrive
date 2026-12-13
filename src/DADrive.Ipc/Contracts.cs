@@ -128,11 +128,36 @@ public sealed record FolderInfo(
     int DamageCheckRead = 0,
     int DamageCheckTotal = 0,
     string? FoundEncryptedId = null,
-    OnDemandInfo? OnDemand = null)
+    OnDemandInfo? OnDemand = null,
+    ArchiveInfo? Archive = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
 }
+
+/// <summary>How an archive is encrypted.</summary>
+public enum ArchiveEncryption
+{
+    /// <summary>Not encrypted: a plain folder, in "Archives" at the top of the Drive.</summary>
+    None,
+
+    /// <summary>An encrypted folder at the top of the Drive, locked with the DA Drive code, as any other.</summary>
+    DriveCode,
+
+    /// <summary>An encrypted folder at the top of the Drive, locked with a code of its own that only the user has.</summary>
+    OwnCode,
+}
+
+/// <summary>
+/// A sync folder that is an archive: a copy of a local folder on the Drive, made by syncing the folder until it is up to
+/// date and then stopping. It is stopped (<see cref="FolderInfo.Paused"/>) between runs, and brought up to date again
+/// on the user's word (<see cref="Methods.UpdateArchive"/>). Nothing on this computer is ever changed by it.
+/// </summary>
+/// <param name="DoneUtc">When all of it was last on the Drive; null until its first run has ended.</param>
+/// <param name="KeyHere">For one with its own code: its key is on this computer now (kept, or unlocked until DA Drive stops).</param>
+/// <param name="KeyKept">For one with its own code: its key is kept on this computer, in the keyring, beyond this session.</param>
+/// <param name="ForgetKey">For one with its own code: its key is to be forgotten here whenever a run ends.</param>
+public sealed record ArchiveInfo(DateTime CreatedUtc, DateTime? DoneUtc, ArchiveEncryption Encryption, bool KeyHere = true, bool KeyKept = true, bool ForgetKey = false);
 
 /// <summary>How the mount of a folder with files on demand stands.</summary>
 public enum MountState
@@ -329,7 +354,8 @@ public sealed record ServiceState(
     IReadOnlyList<string>? EditorsToConfirm = null,
     int InvitationsLooked = 0,
     IReadOnlyList<HeldProgramInfo>? HeldPrograms = null,
-    IReadOnlyList<OpenFailureInfo>? OpenFailures = null)
+    IReadOnlyList<OpenFailureInfo>? OpenFailures = null,
+    IReadOnlyList<FolderInfo>? Archives = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -559,7 +585,11 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as Proton says.</param>
 /// <param name="Location">For an item in the Drive's trash, where the listing knows it: the folder it was in and goes back to, as a path from "My files". Null where it is to be asked for with <see cref="Methods.DrivePath"/> of <paramref name="ParentId"/> (which is refused if that folder is gone, or in the trash itself).</param>
 /// <param name="Document">"doc" or "sheet" for what looks like a Proton Doc or Sheet (an empty file with the ending Proton's engine gives one): shown as one, and offered to be opened in the browser. Whether it is one is asked of the Drive when it is opened.</param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false);
+/// <param name="Locked">
+/// An encrypted folder whose key this computer does not have (its header does not open with the DA Drive code here):
+/// what is in it is held. One with a code of its own (an archive's) is opened with <see cref="Methods.UnlockDriveFolder"/>.
+/// </param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -795,6 +825,42 @@ public static class Methods
 
     /// <summary>Makes a new encrypted folder at the top of the Drive and syncs it (<see cref="NewEncryptedFolderRequest"/>); answers with the folder.</summary>
     public const string AddNewEncryptedFolder = "addNewEncryptedFolder";
+
+    /// <summary>What archiving a folder would do (<see cref="ArchivePreviewRequest"/>); answers with an <see cref="ArchivePreview"/>. Changes nothing.</summary>
+    public const string PreviewArchive = "previewArchive";
+
+    /// <summary>Archives a local folder (<see cref="ArchiveRequest"/>): its Drive folder is made and it starts going up. Answers with the archive.</summary>
+    public const string ArchiveFolder = "archiveFolder";
+
+    /// <summary>Brings an archive up to date again (<see cref="ArchiveCodeRequest"/>, with its code if its key is not here).</summary>
+    public const string UpdateArchive = "updateArchive";
+
+    /// <summary>Stops an archive's run (<see cref="FolderIdRequest"/>): what went up stays, and Update goes on from there.</summary>
+    public const string StopArchive = "stopArchive";
+
+    /// <summary>Opens an archive with a code of its own on this computer (<see cref="ArchiveCodeRequest"/>): until DA Drive stops, or kept.</summary>
+    public const string UnlockArchive = "unlockArchive";
+
+    /// <summary>Puts away the key of an archive unlocked for this session (<see cref="FolderIdRequest"/>).</summary>
+    public const string LockArchive = "lockArchive";
+
+    /// <summary>Keeps the key of an archive with its own code on this computer (<see cref="FolderIdRequest"/>); it must be here now.</summary>
+    public const string KeepArchiveKey = "keepArchiveKey";
+
+    /// <summary>Forgets the key of an archive with its own code on this computer (<see cref="FolderIdRequest"/>), at once or when its run ends.</summary>
+    public const string ForgetArchiveKey = "forgetArchiveKey";
+
+    /// <summary>Takes an archive off the list (<see cref="FolderIdRequest"/>): its copy on the Drive and the folder here stay as they are.</summary>
+    public const string RemoveArchive = "removeArchive";
+
+    /// <summary>What to keep of an archive with its own code besides the code (<see cref="FolderIdRequest"/>); answers with an <see cref="ArchiveSheet"/>.</summary>
+    public const string ArchiveSheet = "archiveSheet";
+
+    /// <summary>
+    /// Opens an encrypted folder at the top of the Drive that the DA Drive code does not open, with a code of its own (an
+    /// archive's), for the Drive page until DA Drive stops (<see cref="UnlockDriveFolderRequest"/>).
+    /// </summary>
+    public const string UnlockDriveFolder = "unlockDriveFolder";
 
     /// <summary>Syncs an encrypted folder another computer made (<see cref="FolderRequest"/>); answers with the folder.</summary>
     public const string AddEncryptedFolder = "addEncryptedFolder";
@@ -1102,6 +1168,47 @@ public sealed record TransferIdRequest(int Id);
 
 /// <param name="Name">The new Drive folder's name; it is made at the top of the Drive, and its own name is not encrypted.</param>
 public sealed record NewEncryptedFolderRequest(string LocalPath, string Name);
+
+/// <param name="Name">The archive's Drive folder's name: in "Archives" at the top of the Drive for a plain one, at the top for an encrypted one.</param>
+public sealed record ArchivePreviewRequest(string LocalPath, string Name, ArchiveEncryption Encryption);
+
+/// <param name="Problem">Why it cannot be archived so; null if it can.</param>
+/// <param name="Items">How many files and folders are in the local folder, counted up to a limit.</param>
+/// <param name="Capped">There are at least <paramref name="Items"/>; more were not counted.</param>
+/// <param name="Where">Where on the Drive the archive goes, in words.</param>
+/// <param name="AskAboutArchives">
+/// For a plain archive: the ID of the folder "Archives" at the top of the Drive, which is there and of which this
+/// computer does not know whether it is plain or one of the user's encrypted folders. The user is asked first
+/// (<see cref="Methods.AnswerTopFolder"/>); a plain archive does not go into it before.
+/// </param>
+public sealed record ArchivePreview(string? Problem, int Items, bool Capped, string Where, string? AskAboutArchives = null);
+
+/// <param name="Code">For <see cref="ArchiveEncryption.OwnCode"/>: the archive's code, generated or a chosen passphrase. Never logged.</param>
+/// <param name="Passphrase">The code is a chosen passphrase (at least 16 characters and 70 estimated bits), not a generated code.</param>
+/// <param name="KeepKey">For <see cref="ArchiveEncryption.OwnCode"/>: its key is kept on this computer; if not, it is forgotten whenever a run ends.</param>
+public sealed record ArchiveRequest(string LocalPath, string Name, ArchiveEncryption Encryption, string? Code = null, bool Passphrase = false, bool KeepKey = true)
+{
+    public override string ToString() => $"{nameof(ArchiveRequest)} {{ LocalPath = {LocalPath}, Name = {Name}, Encryption = {Encryption}, Code = (hidden), KeepKey = {KeepKey} }}";
+}
+
+/// <param name="Code">An archive's own code, where its key is not here: typed by the user. Never logged.</param>
+/// <param name="Keep">For unlocking: its key is kept on this computer from now on, not only until DA Drive stops.</param>
+public sealed record ArchiveCodeRequest(int FolderId, string? Code = null, bool Passphrase = false, bool Keep = false)
+{
+    public override string ToString() => $"{nameof(ArchiveCodeRequest)} {{ FolderId = {FolderId}, Code = (hidden), Keep = {Keep} }}";
+}
+
+public sealed record UnlockDriveFolderRequest(string Id, string Code, bool Passphrase = false)
+{
+    public override string ToString() => $"{nameof(UnlockDriveFolderRequest)} {{ Id = {Id}, Code = (hidden) }}";
+}
+
+/// <summary>
+/// What to keep of an archive with its own code, besides the code: with the code, <c>dadrive decrypt</c> opens a
+/// download of it even when the Drive has lost its header. Not secret by itself.
+/// </summary>
+/// <param name="Check">Four letters of its key (not of the code): the same on every computer that opens it.</param>
+public sealed record ArchiveSheet(string Name, string Where, string Header, string? Check, bool OwnCode);
 
 /// <summary>
 /// The code, and for each encrypted folder set up on this computer its name and its header as text: what

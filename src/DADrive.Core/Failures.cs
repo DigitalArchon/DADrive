@@ -31,6 +31,7 @@ internal static class Failures
         ProtonDocuments.TakesNoContentText,
         DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal,
         Backend.DiskRoom.NoRoomText,
+        DADrive.Sync.Safety.GuardedLocalFileSystemClientFactory.ArchiveReadOnly,
 
         // Encrypted folders (the layer and the guard): what the user can do something about.
         Encrypted.EncryptedFileSystemClient.LockedText,

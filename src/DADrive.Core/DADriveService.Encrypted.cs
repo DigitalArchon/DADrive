@@ -99,12 +99,15 @@ public sealed partial class DADriveService
     /// files: they go up encrypted). Nothing is uploaded under the folder's key before its header is known to be on the
     /// Drive: without the header, the key could not be had again from the code.
     /// </summary>
-    public async Task<FolderInfo> AddNewEncryptedFolderAsync(string localPath, string name, CancellationToken cancellationToken)
+    /// <param name="ownCode">For an archive with a code of its own: the code its header is locked with, instead of the DA Drive code (which it then does not need).</param>
+    /// <param name="archive">For an archive: what is kept of it beside the folder.</param>
+    public async Task<FolderInfo> AddNewEncryptedFolderAsync(string localPath, string name, CancellationToken cancellationToken, DADriveCode? ownCode = null, SyncArchive? archive = null)
     {
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var (backend, code) = ReadyForEncryptedFolder();
+            var (backend, accountCode) = ReadyForEncryption(needsCode: ownCode is null);
+            var code = ownCode ?? accountCode!;
             ThrowIfTooWeakForNewData(code);
             ThrowIfBadName(name);
             var (localProblem, root) = await CheckNewFolderWithinAsync(localPath, remoteFolderId: string.Empty, cancellationToken).ConfigureAwait(false);
@@ -228,7 +231,11 @@ public sealed partial class DADriveService
 
             try
             {
-                return await RegisterEncryptedAsync(localPath, root, remoteId, name, key, cancellationToken).ConfigureAwait(false);
+                // An archive with a code of its own keeps its header beside it (not secret): with the code, it opens the
+                // archive again once its key is forgotten here, even if the Drive's copy of the header is gone.
+                var kept = archive is { OwnCode: true } ? archive with { Header = FolderHeader.ToText(header) } : archive;
+
+                return await RegisterEncryptedAsync(localPath, root, remoteId, name, key, cancellationToken, kept).ConfigureAwait(false);
             }
             catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteId))
             {
@@ -350,7 +357,7 @@ public sealed partial class DADriveService
         {
             return new RecoverySheet(
                 code.ToString(),
-                [.. _folders.Folders.Where(f => f.Encrypted && _encrypted.ContainsKey(f.RemoteFolderId))
+                [.. _folders.Folders.Where(f => f.Encrypted && f.Archive is not { OwnCode: true } && _encrypted.ContainsKey(f.RemoteFolderId))
                     .Select(f => new RecoverySheetFolder(f.RemoteFolderName, FolderHeader.ToText(_encrypted[f.RemoteFolderId].Header), _encrypted[f.RemoteFolderId].Folder.Key.Check))], code.IsPassphrase);
         }
     }
@@ -361,7 +368,9 @@ public sealed partial class DADriveService
         List<KeptEncryptedFolder> kept;
         lock (_lock)
         {
-            kept = [.. _encrypted.Values];
+            // Not an archive with a code of its own: the DA Drive code does not open it, by design.
+            var ownCode = _folders.Folders.Where(f => f.Archive is { OwnCode: true }).Select(f => f.RemoteFolderId).ToHashSet(StringComparer.Ordinal);
+            kept = [.. _encrypted.Where(e => !ownCode.Contains(e.Key)).Select(e => e.Value)];
         }
 
         foreach (var folder in kept)
@@ -382,8 +391,8 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>Whether any sync folder here is an encrypted one: the code they are locked with is then not forgotten.</summary>
-    private bool HasEncryptedFolders => _folders.Folders.Any(f => f.Encrypted);
+    /// <summary>Whether any sync folder here is an encrypted one locked with the DA Drive code: the code is then not forgotten.</summary>
+    private bool HasEncryptedFolders => _folders.Folders.Any(f => f.Encrypted && f.Archive is not { OwnCode: true });
 
     /// <summary>At start, with an account signed in: the keys of the encrypted folders set up here are read from the vault.</summary>
     private void TakeUpEncryptedFolders(IDriveBackend backend)
@@ -417,6 +426,14 @@ public sealed partial class DADriveService
 
         foreach (var folder in _folders.Folders.Where(f => f.Encrypted))
         {
+            if (folder.Archive is { OwnCode: true, ForgetKey: true } && folder.Paused)
+            {
+                // An archive whose key is forgotten when a run ends, stopped: a key left from a run that was cut off
+                // (DA Drive ended before it could forget it) goes now.
+                Unkeep(folder.RemoteFolderId);
+                continue;
+            }
+
             try
             {
                 if (_vault.Read(EncryptedItemName(folder.RemoteFolderId)) is { } kept &&
@@ -454,6 +471,7 @@ public sealed partial class DADriveService
             _browsing = null;
             _foreign = null;
             _encrypted.Clear();
+            _unlocked.Clear();
             _notOurs.Clear();
             _notOursShown.Clear();
             _headerNotices.Clear();
@@ -511,6 +529,11 @@ public sealed partial class DADriveService
         if (_vault is null)
         {
             return (null, "DA Drive could not use the desktop keyring this time, where this encrypted folder's key is kept, so the folder is not synced. Nothing is wrong with the folder: it syncs again once the keyring can be used (restart DA Drive).");
+        }
+
+        if (folder.Archive is { OwnCode: true })
+        {
+            return (null, ArchiveNeedsCodeText);
         }
 
         if (_code is not { } code)
@@ -848,6 +871,14 @@ public sealed partial class DADriveService
 
     private (IDriveBackend Backend, DADriveCode Code) ReadyForEncryptedFolder()
     {
+        var (backend, code) = ReadyForEncryption(needsCode: true);
+
+        return (backend, code!);
+    }
+
+    /// <param name="needsCode">Whether the DA Drive code is needed (not for an archive with a code of its own).</param>
+    private (IDriveBackend Backend, DADriveCode? Code) ReadyForEncryption(bool needsCode)
+    {
         ThrowIfOtherAccount();
         if (_foldersUnreadable)
         {
@@ -867,7 +898,7 @@ public sealed partial class DADriveService
                 : "Encrypted folders are for a Proton Drive only.");
         }
 
-        return (backend, _code ?? throw new ServiceException(EncryptedNeedsCode));
+        return (backend, _code ?? (needsCode ? throw new ServiceException(EncryptedNeedsCode) : null));
     }
 
     /// <summary>
@@ -956,11 +987,11 @@ public sealed partial class DADriveService
     }
 
     /// <param name="cancellationToken">The request's: given up before the folder is saved, nothing is saved; given up while it starts, it is taken off the list again.</param>
-    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName, FolderKey key, CancellationToken cancellationToken)
+    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName, FolderKey key, CancellationToken cancellationToken, SyncArchive? archive = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var id = FirstUnusedFolderId(_folders.NextId);
-        var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true, EncryptedFolderId: key.IdText);
+        var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true, EncryptedFolderId: key.IdText, Archive: archive);
         SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
         _foldersNotice = null;
         StartRecordsForNewFolder(folder);
@@ -1729,7 +1760,7 @@ public sealed partial class DADriveService
             {
                 lock (_lock)
                 {
-                    return _encrypted.GetValueOrDefault(id)?.Folder;
+                    return (_encrypted.GetValueOrDefault(id) ?? _unlocked.GetValueOrDefault(id))?.Folder;
                 }
             },
             () => _code,
@@ -1996,6 +2027,15 @@ public sealed partial class DADriveService
                 }
 
                 throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
+        }
+    }
+
+    /// <summary>An encrypted folder on the Drive whose key this computer does not have: what is in it shows held.</summary>
+    private bool IsLockedOnDrive(string id)
+    {
+        lock (_lock)
+        {
+            return !_encrypted.ContainsKey(id) && !_unlocked.ContainsKey(id) && _browsing?.IsLocked(id) == true;
         }
     }
 

@@ -84,7 +84,12 @@ public sealed record AppSettings
 /// user deleted, and they would be deleted on the Drive. A removal that was cut off (the disk failed, DA Drive was
 /// ended) is taken up again when DA Drive starts, or when the user removes the folder again.
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null)
+/// <param name="Archive">
+/// An archive (the Archive page), not a sync folder: the local folder is copied to the Drive by syncing it until it is
+/// up to date, and then it is stopped (<see cref="Paused"/>), with its engine's records kept, until the user brings it
+/// up to date again. Nothing on this computer is ever changed by it. Null for a sync folder.
+/// </param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null, SyncArchive? Archive = null)
 {
     public const string RemovingKeeping = "keep";
 
@@ -98,6 +103,20 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
     /// <summary>Where the user sees it: the place it is mounted, for a folder with files on demand.</summary>
     public string ShownPath => MountPath ?? LocalPath;
 }
+
+/// <summary>What is kept of an archive beside its folder (see <see cref="SyncFolder.Archive"/>).</summary>
+/// <param name="CreatedUtc">When it was made.</param>
+/// <param name="DoneUtc">When all of it was last on the Drive (its first run, or its last update, ended); null until then.</param>
+/// <param name="OwnCode">
+/// Encrypted with a code of its own, not the DA Drive code: its header opens only with that code, and nothing of the DA
+/// Drive code's (the recovery sheet, a code pasted here) is checked against it.
+/// </param>
+/// <param name="ForgetKey">
+/// For one with its own code: its key is not kept on this computer once a run has ended. It is had again from its
+/// header with its code (typed by the user) for an update, or to open it on the Drive page.
+/// </param>
+/// <param name="Header">For one with its own code: its header (not secret), to open it with the code even if the Drive's copy is gone.</param>
+public sealed record SyncArchive(DateTime CreatedUtc, DateTime? DoneUtc = null, bool OwnCode = false, bool ForgetKey = false, string? Header = null);
 
 /// <summary>The folders with files on demand, in their own file (see <see cref="SyncFolder.MountPath"/>).</summary>
 /// <param name="AccountId">

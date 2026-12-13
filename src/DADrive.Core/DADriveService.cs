@@ -863,18 +863,24 @@ public sealed partial class DADriveService : IAsyncDisposable
                     DamageCheckRead: _checks.GetValueOrDefault(f.Id) is { Checking: true } check ? check.ReadThisPass : _content.GetValueOrDefault(f.Id)?.LastWhole.Files ?? 0,
                     DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0,
                     FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal),
-                    OnDemand: OnDemandInfoOf(f)))
+                    OnDemand: OnDemandInfoOf(f),
+                    Archive: ArchiveInfoOf(f)))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
             // apart from syncing (seen on a real account: a minute of "syncing" after a start, with nothing to show).
             var transferring = _activity.Where(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting).Select(a => a.FolderId).ToHashSet();
             folders = [.. folders.Select(f => f.Status == FolderStatus.Syncing && f.ItemsLeft is not > 0 && !transferring.Contains(f.Id) ? f with { Checking = true } : f)];
+
+            // Archives are listed apart from the sync folders (the Archive page): stopped between runs by design, they
+            // are no reason to remind anyone of anything; a run counts as syncing does.
+            var archives = folders.Where(f => f.Archive is not null).ToList();
+            folders = [.. folders.Where(f => f.Archive is null)];
             var reminder = Reminders.Describe(
                 DateTime.UtcNow,
                 _backend is null ? _folders.SignedOutSinceUtc : null,
-                _folders.Folders.Count,
-                [.. _folders.Folders.Where(f => f.Paused).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.LocalPath)), f.PausedSinceUtc))]);
+                folders.Count,
+                [.. _folders.Folders.Where(f => f.Paused && f.Archive is null).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.LocalPath)), f.PausedSinceUtc))]);
 
             var allHeldFolders = Gate.HeldFolderRemovals;
             var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc, h.FolderId)).ToList();
@@ -902,7 +908,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var heldPrograms = HeldProgramsInfo();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (heldPrograms?.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
+                OverallStatusOf([.. folders, .. archives.Where(a => !a.Paused)], heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (heldPrograms?.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -952,7 +958,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)],
                 _invitationsLooked,
                 heldPrograms,
-                OpenFailuresInfo());
+                OpenFailuresInfo(),
+                archives);
         }
     }
 
@@ -1371,7 +1378,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
-    public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
+    /// <param name="archive">For an archive (made by <see cref="ArchiveFolderAsync"/>): what is kept of it beside the folder.</param>
+    public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, SyncArchive? archive = null)
     {
         ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1411,7 +1419,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Given up meanwhile (Cancel in the wizard): nothing is saved.
             cancellationToken.ThrowIfCancellationRequested();
             var id = FirstUnusedFolderId(_folders.NextId);
-            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
+            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Archive: archive);
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);
@@ -1551,7 +1559,10 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         OnChanged();
 
-        return GetState().Folders.Single(f => f.Id == folder.Id);
+        // An archive is listed apart from the sync folders.
+        var state = GetState();
+
+        return state.Folders.Concat(state.Archives ?? []).Single(f => f.Id == folder.Id);
     }
 
     /// <summary>Takes a folder off the list and forgets what was kept for it. Called holding <see cref="_changes"/>.</summary>
@@ -2176,7 +2187,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         // would stop syncing, with its files left here and their copies in the trash.
         if (_folders.Folders.FirstOrDefault(f => f.RemoteFolderId == id) is { } synced)
         {
-            throw new ServiceException($"That Drive folder is synced with {synced.LocalPath} on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).");
+            throw new ServiceException(synced.Archive is not null
+                ? $"That Drive folder is the archive of {synced.LocalPath} on this computer. To throw it away, take it off the list of archives first (Archive page)."
+                : $"That Drive folder is synced with {synced.LocalPath} on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).");
         }
 
         await Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
@@ -2782,7 +2795,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             if (IsSameOrInside(path, other.LocalPath) || IsSameOrInside(other.LocalPath, path) || IsInsideByIdentity(path, other.LocalPath) || IsInsideByIdentity(other.LocalPath, path))
             {
-                return $"That folder overlaps one that is already synced ({other.LocalPath}).";
+                return other.Archive is not null
+                    ? $"That folder overlaps one that is archived ({other.LocalPath}). Bring that archive up to date instead (Archive page), or remove it from the list there first."
+                    : $"That folder overlaps one that is already synced ({other.LocalPath}).";
             }
 
             if (OverlapOnDisk(path, other.LocalPath))
@@ -6873,6 +6888,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private void OnChanged()
     {
+        NoteArchives();
         Changed?.Invoke(this, EventArgs.Empty);
 
         // A folder's state, or what is held or failing in it, may have changed with it: looked at when what changed is told.

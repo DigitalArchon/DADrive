@@ -221,6 +221,8 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "it was removed here while a change of it on the Drive, which no DA Drive recorded, is held for you to look at (see the Account page). It is removed from the Drive once you have answered"
         : message.Contains(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal, StringComparison.Ordinal)
             ? "the Drive now calls it a Proton Doc or Sheet, which a file of yours never becomes, so it keeps its name on this computer and is left as it is"
+        : message.Contains(DADrive.Sync.Safety.GuardedLocalFileSystemClientFactory.ArchiveReadOnly, StringComparison.Ordinal)
+            ? "it was changed in the archive's copy on the Drive (in Proton's web app, or on another device), and an archive never changes the folder on this computer. Stop the update, and undo that change on the Drive (the Drive page shows it), or leave the archive as it is"
         : null;
 
     /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>
