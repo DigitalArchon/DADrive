@@ -8,6 +8,21 @@ Proton expects the service’s cryptography to change around late 2026 or early 
 
 **When to start the port.** Start against a concrete target as soon as Proton identifies the migration-capable SDK or publishes migration instructions with a cutoff. Also reassess when the published Windows engine adopts a newer SDK, or an important security, data-integrity or interoperability fix is impractical to backport. Prefer the SDK and engine combination Proton uses when it is available. If Proton announces the service cutoff first, begin compatibility work immediately, even if the Windows source release lags. Select the target directly. Use an intermediate tag only if it helps isolate a specific failure.
 
+## The check of 13 December 2026
+
+Done by hand as before: Proton's four repositories fetched afresh into a scratch folder, logs and diffs read, nothing run.
+
+- **No new engine, wrapper or crates.** The Windows engine's newest commit is still our pin (3.1.0, asking for SDK 0.32.1), the crypto wrapper's still our pin (4 December; Proton's SDK now asks for its package as 0.41.0, ours packs it as 0.40.1), and Proton's registry still has proton-rpgp 0.11.2 and proton-srp 0.9.0 as the newest.
+- **SDK tag `cs/v0.35.0` (9 December, `042b19f`), after our check of that day.** Its changelog entry is not written yet; Proton's README notice and the API schema (`driveTypes.ts`) did not change. What it holds against 0.34.0, and what it means here:
+  - The server session is ended at the CLI's logout. DA Drive already ends it at sign-out ([ProtonDriveBackend](../src/DADrive.Core/Backend/ProtonAccount/ProtonDriveBackend.cs)).
+  - The second-level cache's secrets are encrypted with a mandatory key. Not used: the engine's caches are in memory only.
+  - Photos: tags on timeline items, made optional (the server may leave them out), and duplicates looked up in batches. Our timeline reads a missing `Tags` as no tags ([ProtonPhotos](../src/DADrive.Core/Backend/ProtonAccount/ProtonPhotos.cs)); we do not use the duplicate lookup.
+  - A folder name that is taken reports the existing folder. The engine already maps the server's answer (2500) to a duplicate name through `ProtonApiException`; only the existing folder's ID is new.
+  - A move sets a file's media type, and thumbnails are listed by revision (we do the latter already, patch 0014).
+  No backport is needed for any of them.
+- **Worth knowing for uploads (JavaScript SDK, `6181e20`, 8 December).** Proton's storage gives up on a block upload that takes too long and answers **499 or 504**, both after the same cut-off; Proton's JavaScript uploader no longer retries such a block and starts fewer blocks at once instead. Our C# SDK (0.32.1, and 0.35.0 alike) retries a 504 once and takes a 499 as final, so on a slow line a large upload can fail block by block. Not patched (Proton's request pattern, see "Make each subsequent update smaller"); a candidate when a port is done, or sooner if users on slow lines report failed uploads.
+- **Also seen:** the JavaScript SDK now retries a request whose connection drops while its body is read (`37d1012`), and deletes its own leftover draft revision before uploading over a file again (`77c41af`). Neither is a C# change.
+
 ## The check of 9 December 2026
 
 Done by hand (the owner keeps it so: no comparison tool is to be built), with Proton's sources fetched afresh and read, nothing run.
