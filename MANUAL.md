@@ -806,11 +806,12 @@ what they would have done with either is not known.
 
 ### Proton Photos
 
-**Photos**, at the top of the Drive page, shows your Proton Photos: **All photos** (newest
-first, by when each was taken), **Favourites**, and **Albums**. They are listed, previewed and
-downloaded as files and folders of your Drive are: a photo downloads under its name, and an
-album as a folder with its photos in it. Nothing of a folder's own (New folder, Rename, Move…) is
-offered there.
+The **Photos** page, in the list on the left below the Drive, shows your Proton Photos: **All
+photos** (newest first, by when each was taken), **Favourites**, and **Albums**. They are
+listed, previewed and downloaded as files and folders are on the Drive page: a photo downloads
+under its name, and an album as a folder with its photos in it. Nothing of a folder's own (New
+folder, Rename, Move…) is offered there. The page keeps its own place: going to the Drive page
+and back finds it where you left it.
 
 - **Import photos…** and **Import a folder…** upload photos and videos from this computer (a
   folder's, the folders in it included). In an album, they go into that album too. A photo

@@ -8,6 +8,11 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Changed
+
+- **Photos has a page of its own**, in the list on the left below the Drive, instead of a button on the Drive page. It
+  works as before, and keeps its place while you use the Drive page.
+
 ## [1.1.0-beta.1] - 2026-12-13
 
 The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads

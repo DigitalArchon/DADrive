@@ -322,9 +322,14 @@ public sealed partial class DriveViewModel : PageViewModel
         finally { _thumbnailSlots.Release(); }
     }
 
-    public DriveViewModel(IServiceClient service, Action<string> report)
+    /// <param name="photos">
+    /// The Photos page: the same page, kept to the user's Proton Photos (the timeline, favourites and albums). The Drive
+    /// page then leads nowhere near them, and the Photos page nowhere else.
+    /// </param>
+    public DriveViewModel(IServiceClient service, Action<string> report, bool photos = false)
         : base(service, report)
     {
+        IsPhotosPage = photos;
         MovePicker = new RemoteFolderPickerViewModel(service, report);
         MovePicker.PropertyChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
@@ -353,6 +358,12 @@ public sealed partial class DriveViewModel : PageViewModel
     }
 
     // --- Proton Photos: the timeline, favourites and albums, listed as folders are.
+
+    /// <summary>This is the Photos page, not the Drive page.</summary>
+    public bool IsPhotosPage { get; }
+
+    /// <summary>This is the Drive page: what leads about the Drive (Shared with me, the trash and so on) is offered.</summary>
+    public bool IsDrivePage => !IsPhotosPage;
 
     /// <summary>Proton Photos are shown: the timeline, favourites, the albums, or an album.</summary>
     public bool InPhotos => Path.Count > 0 && Path[0].Id is PhotosIds.Timeline or PhotosIds.Favourites or PhotosIds.Albums;
@@ -406,7 +417,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     private async Task ShowPhotosViewAsync(string id, string name)
     {
-        if (Path.Count == 0 || IsDeleting)
+        if (!IsPhotosPage || Path.Count == 0 || IsDeleting)
         {
             return;
         }
@@ -938,9 +949,9 @@ public sealed partial class DriveViewModel : PageViewModel
         }
     }
 
-    public override string Title => "Drive";
+    public override string Title => IsPhotosPage ? "Photos" : "Drive";
 
-    public override string Icon => "CloudIcon";
+    public override string Icon => IsPhotosPage ? "PhotosIcon" : "CloudIcon";
 
     public ObservableCollection<Crumb> Path { get; } = [];
 
@@ -1855,6 +1866,19 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public override async Task ShownAsync()
     {
+        if (IsPhotosPage)
+        {
+            // The timeline, the first time and after a sign-out; otherwise where the page was.
+            if (Path.Count == 0)
+            {
+                Path.Add(new Crumb(PhotosIds.Timeline, "Photos"));
+            }
+
+            await LoadAsync();
+
+            return;
+        }
+
         if (Path.Count == 0)
         {
             try
@@ -1881,7 +1905,9 @@ public sealed partial class DriveViewModel : PageViewModel
     public override void Update(ServiceState state)
     {
         _syncFolders = state.Folders;
-        var changedKeys = state.ChangedKeys ?? [];
+
+        // Said on the Drive page, where what they are about is: not twice.
+        var changedKeys = IsPhotosPage ? [] : state.ChangedKeys ?? [];
         if (!changedKeys.SequenceEqual(ChangedKeys, StringComparer.Ordinal))
         {
             ChangedKeys.Clear();
@@ -1894,7 +1920,7 @@ public sealed partial class DriveViewModel : PageViewModel
             OnPropertyChanged(nameof(ChangedKeysText));
         }
 
-        var editorsToConfirm = state.EditorsToConfirm ?? [];
+        var editorsToConfirm = IsPhotosPage ? [] : state.EditorsToConfirm ?? [];
         if (!editorsToConfirm.SequenceEqual(EditorsToConfirm, StringComparer.Ordinal))
         {
             EditorsToConfirm.Clear();

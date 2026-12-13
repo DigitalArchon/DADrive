@@ -7,7 +7,7 @@ using DADrive.Ipc;
 
 namespace DADrive.App.Tests;
 
-/// <summary>Proton Photos on the Drive page: the timeline, favourites and albums, and what can be done with them.</summary>
+/// <summary>Proton Photos, a page of its own: the timeline, favourites and albums, and what can be done with them.</summary>
 public sealed class DrivePhotosScreenTests
 {
     [Fact]
@@ -22,20 +22,32 @@ public sealed class DrivePhotosScreenTests
         service.Drive[PhotosIds.Albums] = [new DriveItemInfo("album:a1", PhotosIds.Albums, "Summer", true, null, null)];
         service.Drive["album:a1"] = [new DriveItemInfo("photo:p1", "album:a1", "beach.jpg", false, 3_000_000, null)];
         var (window, model) = Headless.Open(service);
-        var drive = model.Drive;
-        model.SelectedPage = drive;
-        await drive.ShownAsync();
         Button? Named(string text) => window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b => b.IsEffectivelyVisible
             && (Equals(b.Content, text) || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text)));
+
+        // In the sidebar, after the Drive; the Drive page itself no longer leads to Photos.
+        Assert.Equal(["Overview", "Folders", "Drive", "Photos", "Settings", "Account", "About"], model.Pages.Select(p => p.Title));
+        model.SelectedPage = model.Drive;
+        await model.Drive.ShownAsync();
+        Headless.Settle();
+        Assert.Null(Named("Photos"));
+        Assert.NotNull(Named("Shared with me"));
+
+        var drive = model.Photos;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
         DriveItemViewModel Item(string name) => drive.Items.Single(i => i.Name == name);
 
-        // The timeline, newest first, a favourite marked; nothing of a folder's own (New folder, Move…) is offered.
-        await drive.ShowPhotosCommand.ExecuteAsync(null);
+        // Opened at the timeline, newest first, a favourite marked; nothing of a folder's own (New folder, Move…) is
+        // offered, nor what leads elsewhere on the Drive.
         Headless.Settle();
         Assert.True(drive.InPhotos);
         Assert.Equal(["dinner.jpg", "beach.jpg"], drive.Items.Select(i => i.Name));
         Assert.Null(Named("New folder"));
         Assert.Null(Named("Move…"));
+        Assert.Null(Named("Shared with me"));
+        Assert.Null(Named("Trash"));
+        Assert.Null(Named("My files"));
         Assert.NotNull(Named("Import photos…"));
 
         drive.Selected = Item("beach.jpg");
@@ -76,9 +88,10 @@ public sealed class DrivePhotosScreenTests
         Assert.Contains(service.Calls, call => call.Method == Methods.RemoveFromAlbum && call.Parameters is AlbumPhotosRequest { AlbumId: "album:a1", PhotoIds: ["photo:p1"] });
         Assert.Contains("1 of 1 could not be removed from the album", model.Message, StringComparison.Ordinal);
 
-        // Back to the user's own files.
-        await drive.ShowMyFilesCommand.ExecuteAsync(null);
-        Assert.False(drive.InPhotos);
-        Assert.True(drive.InOwnFolder);
+        // Back to all photos; the Drive page meanwhile is where it was, in the user's own files.
+        await drive.ShowPhotosCommand.ExecuteAsync(null);
+        Assert.Equal(PhotosIds.Timeline, drive.CurrentId);
+        Assert.True(model.Drive.InOwnFolder);
+        Assert.False(model.Drive.InPhotos);
     });
 }

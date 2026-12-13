@@ -9,7 +9,7 @@
              x:DataType="vm:DriveViewModel">
   <DockPanel>
     <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
-      <TextBlock Classes="h1" Text="Drive" />
+      <TextBlock Classes="h1" Text="{Binding Title}" />
 
       <!-- Where it is, with what is not about the selection at its right: looking again, and the trash. -->
       <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding InFolder}">
@@ -33,9 +33,7 @@
           <Button Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource RefreshIcon}" Width="15" Height="15" /><TextBlock Text="Refresh" /></StackPanel>
           </Button>
-          <Button Classes="quiet" Command="{Binding ShowPhotosCommand}" IsVisible="{Binding !InPhotos}" ToolTip.Tip="Your Proton Photos: the timeline, favourites and albums">
-            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Photos" /></StackPanel>
-          </Button>
+          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsDrivePage}">
           <Button Classes="quiet" Command="{Binding ShowSharedCommand}" IsVisible="{Binding !InShared}" ToolTip.Tip="What others share with you, and invitations to more">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared with me" /></StackPanel>
           </Button>
@@ -51,6 +49,7 @@
           <Button Classes="quiet" Command="{Binding ShowTrashCommand}" ToolTip.Tip="What was removed from your Drive">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" /><TextBlock Text="Trash" /></StackPanel>
           </Button>
+          </StackPanel>
         </StackPanel>
       </Grid>
 
