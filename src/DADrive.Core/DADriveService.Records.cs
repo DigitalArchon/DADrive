@@ -1960,6 +1960,15 @@ public sealed partial class DADriveService
             }
 
             // At once again only where this go's time ran out with answers, and every engine can take what it passes.
+            if (result.CutShort && result.Tried.Count > 0 && !everyEngineRuns)
+            {
+                // Said, for when what is left waits for the next regular go: which folder was not running, and how
+                // (seen once in a lab run, 14 December 2026, with nothing in the log to say why).
+                _logger.LogInformation(
+                    "Change records: the rest is passed on at the next regular go, as not every sync folder was running when this go began ({States})",
+                    string.Join(", ", _folders.Folders.Select(f => $"{f.Id}: {FolderStatusOf(f)}")));
+            }
+
             return result.CutShort && result.Tried.Count > 0 && everyEngineRuns;
         }
     }
