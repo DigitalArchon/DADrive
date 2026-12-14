@@ -62,6 +62,9 @@ Proton is told `external-drive-dadrive@1.2.0-beta+1`.
 - A change made on the Drive page could be missed by a sync folder until its next look at the Drive's change feed:
   sync folders share one reading of the feed for a few seconds, and one taken just before the change was still
   handed out after it.
+- With change records on, an answer about an item that could not be read (not the JSON the Drive sends, a body that
+  ends too soon) counted as a try at passing an accepted change on, and after enough of them, the change was given
+  up. It now counts as no answer, as a dropped connection does.
 - Nemo could show a folder's marks without knowing it was a sync folder, or one with files on demand, when Nemo
   connected to DA Drive and the first answer arrived before Nemo's own "connected": what it had just learned was
   forgotten again.
