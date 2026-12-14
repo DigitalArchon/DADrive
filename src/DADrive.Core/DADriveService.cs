@@ -2965,6 +2965,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task<T> Changing<T>(Func<IDriveBrowser, Task<T>> call, CancellationToken cancellationToken)
     {
         var result = await Browse(call, cancellationToken).ConfigureAwait(false);
+        _backend?.ChangedHere();
         LookSoon();
 
         return result;

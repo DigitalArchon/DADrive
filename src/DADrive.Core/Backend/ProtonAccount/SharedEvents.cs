@@ -251,6 +251,20 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
         }
     }
 
+    /// <summary>
+    /// The Drive was changed from here (the Drive page, an archive's own folder or pointer): no answer asked for before
+    /// is handed to anyone from now on. An engine that asked within the share window after the change was given the
+    /// page from before it, read moments before the change was made: it took the feed for read with the change not in
+    /// it, until its next look (an archive's update ended so, the change unseen: a lab machine, 14 December 2026).
+    /// </summary>
+    public void Changed()
+    {
+        lock (_lock)
+        {
+            _answers.Clear();
+        }
+    }
+
     private TimeSpan DelayUntilExpiry(long since, long now) =>
         TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling((_shareWindow - Stopwatch.GetElapsedTime(since, now)).TotalMilliseconds)));
 

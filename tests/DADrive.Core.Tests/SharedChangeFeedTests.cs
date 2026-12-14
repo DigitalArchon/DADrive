@@ -189,6 +189,31 @@ public sealed class SharedChangeFeedTests : IDisposable
         Assert.Equal(["event-1", "event-0", "event-0"], proton.Asked);
     }
 
+    /// <summary>
+    /// A change made from here ends the sharing of answers asked for before it: an engine asking right after it was
+    /// given the page read moments before the change, took the feed for read, and did not see the change until its next
+    /// look (an archive's update ended so, the change on the Drive unseen: a lab machine, 14 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task After_a_change_made_from_here_the_next_asker_reads_the_feed_anew()
+    {
+        var proton = new HeldFeed();
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10));
+        var before = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        proton.Answer("event-1", "event-1");
+        await before;
+
+        // Within the window, from the same place: shared, no request.
+        Assert.Same(await before, await shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None));
+        Assert.Equal(["event-1"], proton.Asked);
+
+        shared.Changed();
+        var after = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        Assert.Equal(["event-1", "event-1"], proton.Asked);
+        proton.Answer("event-1", "event-2");
+        Assert.Equal("event-2", (await after).ResumeToken.AnchorId);
+    }
+
     [Fact]
     public async Task A_request_whose_answer_never_ends_is_ended_and_the_next_asker_asks_again()
     {

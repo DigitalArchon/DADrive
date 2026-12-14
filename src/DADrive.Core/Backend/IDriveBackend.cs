@@ -492,6 +492,11 @@ public interface IDriveBackend : IAsyncDisposable
     {
     }
 
+    /// <summary>DA Drive itself changed the Drive: what the engines read of its change feed from now on is read anew, not shared from before.</summary>
+    void ChangedHere()
+    {
+    }
+
     /// <summary><see cref="ChangedKeys"/> changed.</summary>
     event EventHandler? ChangedKeysChanged
     {

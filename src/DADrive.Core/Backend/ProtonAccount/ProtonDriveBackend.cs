@@ -301,6 +301,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public void RestoreAcceptedParts(IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> accepted) => _api.AcceptedParts.Restore(accepted);
 
+    public void ChangedHere() => (_api.Services.GetRequiredService<IVolumeEventClient>() as SharedVolumeEventClient)?.Changed();
+
     private async Task RecheckAsync(List<string> held, CancellationToken cancellationToken)
     {
         if (held.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
