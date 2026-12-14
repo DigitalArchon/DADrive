@@ -81,6 +81,12 @@ public sealed record FolderSyncOptions
     /// </summary>
     public TimeSpan? CompareAgainAfter { get; init; }
 
+    /// <summary>
+    /// Whether each start of a sync folder that was synced before has its engine list the folder on the Drive again and
+    /// compare it with what it knows (see <see cref="FolderSync.CompareWithDrive"/>). <see cref="FolderSync.CompareAtStartByDefault"/> if not given.
+    /// </summary>
+    public bool? CompareWithDriveAtStart { get; init; }
+
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
 
@@ -230,6 +236,9 @@ public sealed class FolderSync : IAsyncDisposable
 
     /// <summary>Raised when what the folder's listings leave out, that the user would expect synced, changes.</summary>
     public event EventHandler? SkippedChanged;
+
+    /// <summary>Raised when a comparison with the Drive begins or ends (see <see cref="CompareWithDrive"/>).</summary>
+    public event EventHandler? ComparingWithDriveChanged;
 
     /// <summary>A file in the folder was written to, as the watcher saw it: its full path.</summary>
     public event EventHandler<string>? FileWritten;
@@ -531,6 +540,11 @@ public sealed class FolderSync : IAsyncDisposable
             remoteEvents = late.OverDrive(remoteEvents);
         }
 
+        // On top, what the engine takes from the Drive's change feed: where it can be asked to list the folder again.
+        var comparison = new DriveComparison(remoteEvents);
+        comparison.TakenIn += (_, _) => Volatile.Write(ref _comparisonTakenIn, true);
+        remoteEvents = comparison;
+
         // Still wanted? From here on an engine exists, and syncs.
         wanted.Token.ThrowIfCancellationRequested();
         var userService = _userService = new BackendUserService(_backend);
@@ -600,6 +614,21 @@ public sealed class FolderSync : IAsyncDisposable
 
             if (status == SyncStatus.Idle)
             {
+                // A pass that listed the folder again is over, and what it found synced: the comparison is done.
+                if (Volatile.Read(ref _comparisonTakenIn) && Interlocked.Exchange(ref _comparingSince, 0) is var since and not 0)
+                {
+                    Volatile.Write(ref _comparisonTakenIn, false);
+                    _logger.LogInformation("Sync folder {FolderId}: compared with the Drive in {Elapsed}", _folder.Id, Stopwatch.GetElapsedTime(since));
+                    if (Interlocked.Exchange(ref _compareAgain, 0) != 0)
+                    {
+                        CompareWithDrive("asked for while the last one was listing");
+                    }
+                    else
+                    {
+                        ComparingWithDriveChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                }
+
                 // Taken to have something left until the engine says otherwise: never "up to date" before it has.
                 var idle = InvalidateIdleAnswer();
                 _reconciledScan = _scanAtDetection;
@@ -660,7 +689,16 @@ public sealed class FolderSync : IAsyncDisposable
             return false;
         }
 
+        _comparison = comparison;
         Volatile.Write(ref _agent, agent);
+
+        // A folder synced before is compared with the Drive at each start: what the change feed never brought is found.
+        // (Its first start lists everything anyway. An archive only ever sends this computer's side up.)
+        if (!firstStart && _folder.Archive is null && (_options.CompareWithDriveAtStart ?? CompareAtStartByDefault))
+        {
+            CompareWithDrive("at start");
+        }
+
         _ = furtherNames.Scanned.ContinueWith(_ => OnScanned(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         if (OnDemand is not null)
         {
@@ -695,7 +733,16 @@ public sealed class FolderSync : IAsyncDisposable
                 return true;
             }
 
+            _comparison = null;
+
             queriesEnded = _queriesInFlight == 0 ? Task.CompletedTask : (_queriesEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        // A comparison under way ends with the engine (it is asked for again at the next start, or by the user).
+        Volatile.Write(ref _compareAgain, 0);
+        if (Interlocked.Exchange(ref _comparingSince, 0) != 0)
+        {
+            ComparingWithDriveChanged?.Invoke(this, EventArgs.Empty);
         }
 
         // Whatever of the engine's was waiting on the guard's reading of the Drive is let go.
@@ -826,6 +873,60 @@ public sealed class FolderSync : IAsyncDisposable
         _userService?.Refresh();
         _agent?.ForgetRetryDelays();
         _agent?.Synchronize();
+    }
+
+    /// <summary>
+    /// Whether a folder synced before is compared with the Drive at each start, unless the options say otherwise.
+    /// </summary>
+    internal const bool CompareAtStartByDefault = true;
+
+    private DriveComparison? _comparison;
+
+    /// <summary>When the comparison under way was asked for (<see cref="Stopwatch.GetTimestamp"/>); 0 for none.</summary>
+    private long _comparingSince;
+
+    /// <summary>The engine has taken in the ask of the comparison under way: its next idle ends it.</summary>
+    private bool _comparisonTakenIn;
+
+    /// <summary>Asked for again once the one under way had begun listing: another follows it (1), or none (0).</summary>
+    private int _compareAgain;
+
+    /// <summary>Whether the engine is comparing the folder with the Drive (see <see cref="CompareWithDrive"/>).</summary>
+    public bool IsComparingWithDrive => Interlocked.Read(ref _comparingSince) != 0;
+
+    /// <summary>
+    /// Has the engine list the whole folder on the Drive again and compare it with what it knows, as it does by itself
+    /// after a gap in the Drive's change feed: an item it does not know, another version, name or place, or an item
+    /// gone from the Drive is synced as any change it is told of (and held, while change records are on, if no DA Drive
+    /// recorded it). For a change that never reached it through the feed. One request for each folder in it; the rest
+    /// of syncing waits meanwhile. Asked again while one is under way, it is left at that one if that one has not begun
+    /// listing yet; if it has, another follows it (what changed meanwhile may be in a folder it had listed already).
+    /// </summary>
+    /// <returns>Whether the engine runs, and so compares.</returns>
+    public bool CompareWithDrive(string why)
+    {
+        if (Volatile.Read(ref _agent) is not { } agent || _comparison is not { } comparison)
+        {
+            return false;
+        }
+
+        if (Interlocked.CompareExchange(ref _comparingSince, Stopwatch.GetTimestamp(), 0) != 0)
+        {
+            if (Volatile.Read(ref _comparisonTakenIn))
+            {
+                Volatile.Write(ref _compareAgain, 1);
+            }
+
+            return true;
+        }
+
+        Volatile.Write(ref _comparisonTakenIn, false);
+        _logger.LogInformation("Sync folder {FolderId}: comparing with the Drive ({Why}): the engine lists the folder on the Drive again", _folder.Id, why);
+        ComparingWithDriveChanged?.Invoke(this, EventArgs.Empty);
+        comparison.Ask();
+        agent.Synchronize();
+
+        return true;
     }
 
     /// <summary>

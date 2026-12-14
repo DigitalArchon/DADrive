@@ -663,6 +663,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.CheckForDamageNow(Params<FolderIdRequest>().FolderId);
                 return null;
 
+            case Methods.CompareWithDrive:
+                service.CompareWithDrive(Params<FolderIdRequest>().FolderId);
+                return null;
+
             case Methods.KeepDamagedFile:
             {
                 var request = Params<DamagedFileRequest>();

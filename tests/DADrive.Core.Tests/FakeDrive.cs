@@ -190,6 +190,16 @@ internal sealed partial class FakeDrive
         return node;
     }
 
+    /// <summary>As a server can: moves an item to the trash without a word of it in the change feed.</summary>
+    public void TrashQuietly(Node node)
+    {
+        lock (_serverLock)
+        {
+            node.State = LinkState.Trashed;
+            node.TrashTime = Now();
+        }
+    }
+
     /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
     public void Changed(Node node, int type)
     {

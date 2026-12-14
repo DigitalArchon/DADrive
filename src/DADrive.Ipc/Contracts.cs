@@ -129,7 +129,8 @@ public sealed record FolderInfo(
     int DamageCheckTotal = 0,
     string? FoundEncryptedId = null,
     OnDemandInfo? OnDemand = null,
-    ArchiveInfo? Archive = null)
+    ArchiveInfo? Archive = null,
+    bool ComparingWithDrive = false)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -1074,6 +1075,13 @@ public static class Methods
     /// full speed: <see cref="FolderInfo.CheckingForDamage"/> while it runs. Answers at once.
     /// </summary>
     public const string CheckForDamageNow = "checkForDamageNow";
+
+    /// <summary>
+    /// Has a sync folder's engine list the folder on the Drive again and compare it with what it knows
+    /// (<see cref="FolderIdRequest"/>): what the Drive's change feed never brought is synced.
+    /// <see cref="FolderInfo.ComparingWithDrive"/> while it runs. Answers at once.
+    /// </summary>
+    public const string CompareWithDrive = "compareWithDrive";
     public const string StartDriveCheck = "startDriveCheck";
     public const string StopDriveCheck = "stopDriveCheck";
 

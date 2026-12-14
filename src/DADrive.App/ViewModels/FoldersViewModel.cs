@@ -145,9 +145,13 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// <summary>Whether "Check for damage now" can be pressed: the folder syncs, and no check is under way.</summary>
     public bool CanCheckForDamage => !Info.Paused && !Info.CheckingForDamage && Info.Status is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete;
 
+    /// <summary>Whether "Compare with the Drive" can be pressed: the folder syncs, and no comparison is under way.</summary>
+    public bool CanCompareWithDrive => !Info.Paused && !Info.ComparingWithDrive && Info.Status is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete;
+
     public string StatusText => Info.Status switch
     {
         FolderStatus.UpToDate => "Up to date",
+        FolderStatus.Syncing when Info.ComparingWithDrive => "Comparing with the Drive…",
         FolderStatus.Syncing when Info.Checking => "Checking for changes…",
         FolderStatus.Syncing => "Syncing…",
         FolderStatus.Starting => "Starting…",
@@ -264,6 +268,10 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// <summary>Every file in the folder read and compared with what was synced, now, at full speed.</summary>
     [RelayCommand]
     private Task CheckForDamageNowAsync() => owner.CheckForDamageNowAsync(Info.Id);
+
+    /// <summary>The whole folder listed on the Drive again and compared with what the engine knows: what it missed is synced.</summary>
+    [RelayCommand]
+    private Task CompareWithDriveAsync() => owner.CompareWithDriveAsync(Info.Id);
 
     [RelayCommand]
     private Task ShowNotEncryptedAsync() => NotEncrypted is { } item ? owner.ShowOnDriveAsync(item) : Task.CompletedTask;
@@ -787,6 +795,8 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal Task ForgetFoundAsync(int folder, string id) => TryAsync(() => Service.CallAsync(Methods.ForgetEncryptedInside, new FoundEncryptedRequest(folder, id), TimeSpan.FromMinutes(2)));
 
     internal Task CheckForDamageNowAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CheckForDamageNow, new FolderIdRequest(id)));
+
+    internal Task CompareWithDriveAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CompareWithDrive, new FolderIdRequest(id)));
 
     internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
 

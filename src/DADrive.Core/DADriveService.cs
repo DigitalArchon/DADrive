@@ -877,7 +877,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0,
                     FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal),
                     OnDemand: OnDemandInfoOf(f),
-                    Archive: ArchiveInfoOf(f)))
+                    Archive: ArchiveInfoOf(f),
+                    ComparingWithDrive: _engines.GetValueOrDefault(f.Id)?.IsComparingWithDrive == true))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -4386,6 +4387,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             OnChanged();
         };
         engine.SkippedChanged += (_, _) => OnChanged();
+        engine.ComparingWithDriveChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
         engine.FileMatched += (path, size, unchanged) => RecordMatched(folder.Id, path, size, unchanged);
         engine.WatchingProblem += (_, problem) =>
@@ -6777,6 +6779,37 @@ public sealed partial class DADriveService : IAsyncDisposable
             // told then, as nothing else may change in the meantime.
             _ = Task.Delay(HeldBackFor + TimeSpan.FromSeconds(1), _stopping.Token)
                 .ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Has a sync folder's engine list the folder on the Drive again and compare it with what it knows, now (the user
+    /// asked, on the Folders page): what the Drive's change feed never brought is synced (see
+    /// <see cref="FolderSync.CompareWithDrive"/>). Only a folder that is syncing compares. Answers at once.
+    /// </summary>
+    public void CompareWithDrive(int folderId)
+    {
+        FolderSync? engine;
+        lock (_lock)
+        {
+            if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is not { } folder)
+            {
+                throw new ServiceException("That sync folder is not on the list.");
+            }
+
+            if (folder.Archive is not null)
+            {
+                throw new ServiceException("An archive is not compared with the Drive: Update makes it a copy of the folder here.");
+            }
+
+            engine = _engines.GetValueOrDefault(folderId);
+        }
+
+        if (engine?.CompareWithDrive("asked for") != true)
+        {
+            throw new ServiceException("This folder is not being synced now (paused, missing or still starting), so it cannot be compared with the Drive. Compare it once it syncs.");
         }
 
         OnChanged();

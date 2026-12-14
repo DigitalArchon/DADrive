@@ -967,6 +967,27 @@ the server sends is ever shown, not with an error, nor at sign-in: DA Drive word
 itself, and shows at most Proton's numeric code. Of what the server sends, only names that
 passed every check are shown, and your account's address, if it looks like one.
 
+### Comparing a sync folder with the Drive
+
+Once a folder is synced, Proton's sync engine learns of changes on the Drive from the Drive's
+change feed, not by looking through the folder again. A change that never reached it that way
+is never synced, and the folder still says it is up to date. Until 1.2.0-beta.1, with change
+records on, a change you accepted (or one let through once another computer's record of it
+arrived) could be lost that way, if a new file appeared in the same folder at the same moment.
+
+**Compare with the Drive**, on each folder's card, has the engine list the whole folder on
+your Drive again and compare it with what it has synced, as it does by itself when the change
+feed has a gap. What differs is synced as any change is: a file it did not know of comes
+down, a newer version replaces the old one, a rename or move is made here too, and what is
+gone from the Drive goes to your desktop Trash. With change records on, what no DA Drive
+recorded is held for your answer, as always. The card says "Comparing with the Drive…" until
+it is done. It costs one request to Proton for each folder in the sync folder, and nothing
+is downloaded but what differs.
+
+A folder that has been synced before is compared like this at each start of DA Drive, so a
+change missed by an earlier version is found the first time the new one starts. Archives are
+not compared: **Update** makes them a copy of the folder here.
+
 ### Conflicts
 
 When a file was changed on both sides before either change was synced, both versions are
