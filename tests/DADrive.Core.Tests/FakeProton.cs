@@ -161,6 +161,10 @@ internal sealed partial class FakeProton : HttpMessageHandler
 
         if (AnswerWith?.Invoke(request) is { } own)
         {
+            // As a real handler does (and the usual answers below): without it, Refit's error for a failed answer ran
+            // into a null reference, and the engine took a failed request for its own state broken (Status Failed).
+            own.RequestMessage ??= request;
+
             return own;
         }
 

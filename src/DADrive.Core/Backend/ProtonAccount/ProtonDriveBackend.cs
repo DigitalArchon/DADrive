@@ -442,11 +442,15 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// </summary>
     /// <summary>
     /// Whether an answer is the client's own for a request that did not reach the Drive, or that the Drive could not
-    /// answer then (overloaded, the session not accepted): no answer about the item itself.
+    /// answer then (overloaded, the session not accepted): no answer about the item itself. Nor is an answer whose
+    /// content could not be read: the client gives it as its HTTP status, a success one, where the Drive's own codes
+    /// are 1000 and up (Proton's client counts output that is not JSON as a server error too). Such an answer, cut off
+    /// part-way, counted as a try.
     /// </summary>
     internal static bool CouldNotBeAsked(ResponseCode code) =>
         code is ResponseCode.NetworkError or ResponseCode.ServerError or ResponseCode.Timeout or ResponseCode.Offline
-            or ResponseCode.Unknown or ResponseCode.TooManyRequests or ResponseCode.Unauthorized;
+            or ResponseCode.Unknown or ResponseCode.TooManyRequests or ResponseCode.Unauthorized
+        || (int)code is >= 200 and < 300;
 
     public IReadOnlySet<(string LinkId, string RevisionId)> UnrecordedUploads => _api.CommitNotes?.Left ?? new HashSet<(string, string)>();
 

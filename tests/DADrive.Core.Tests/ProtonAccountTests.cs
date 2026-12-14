@@ -53,6 +53,8 @@ public sealed class ProtonAccountTests : IDisposable
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.Unknown, true)]
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.TooManyRequests, true)]
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.Unauthorized, true)]
+    [InlineData((Proton.Drive.Shared.Client.ResponseCode)200, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Forbidden, false)]
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.InvalidRequirements, false)]
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.InvalidEncryptedIdFormat, false)]
     [InlineData(Proton.Drive.Shared.Client.ResponseCode.NotAllowed, false)]

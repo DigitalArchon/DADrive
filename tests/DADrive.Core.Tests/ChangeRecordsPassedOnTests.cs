@@ -333,6 +333,9 @@ public sealed class ChangeRecordsGiveUpTests : ChangeRecordsSyncBase
 
             Interlocked.Increment(ref asked);
 
+            // An answer cut off part-way, its content unreadable: the client gives its HTTP status as the code. (Taken
+            // for a dropped connection here before only because the stand-in's own answers ran into a null reference,
+            // which the backend did not count; once they did not, it counted as the Drive's word. 14 December.)
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"Code":1000,"Link":{"LinkID":""", Encoding.UTF8, "application/json") };
         };
         await a.AcceptHeldChangeAsync(planted.Id, a.GetState().Records!.HeldChanges.Single().Token, Ct);
