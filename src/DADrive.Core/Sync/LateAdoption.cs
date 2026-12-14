@@ -437,6 +437,8 @@ internal sealed class LateAdoption : IDisposable
                 client = _client ??= _drive();
             }
 
+            // Only looked at: what is read here is not shown to the engine (see RecordsGate.OnlyLooking).
+            using var looking = Records.RecordsGate.OnlyLooking();
             var found = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
             foreach (var (link, revision) in _unrecorded)
             {
@@ -740,6 +742,7 @@ internal sealed class LateAdoption : IDisposable
             client = _client ??= _drive();
         }
 
+        using var looking = Records.RecordsGate.OnlyLooking();
         using var source = await client.OpenFileForReadingAsync(file, cancellationToken).ConfigureAwait(false);
         await using var sink = new HashingSink();
         await source.CopyContentToAsync(sink, cancellationToken).ConfigureAwait(false);
@@ -874,6 +877,9 @@ internal sealed class LateAdoption : IDisposable
             client = _client ??= _drive();
         }
 
+        // Only looked at: a listing read to compare is not one shown to the engine, and an accepted change it finds as
+        // recorded is still to be passed on (see RecordsGate.OnlyLooking).
+        using var looking = Records.RecordsGate.OnlyLooking();
         var children = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
         await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {

@@ -41,6 +41,39 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     private readonly string? _driveRootId = driveRootId;
     private volatile string? _recordsFolderSeen;
 
+    /// <summary>Set for reads that DA Drive makes itself through the engine's clients (see <see cref="OnlyLooking"/>).</summary>
+    private static readonly AsyncLocal<bool> Looking = new();
+
+    /// <summary>
+    /// What is read until the result is disposed is read by DA Drive itself, to compare or check, and is not shown to the
+    /// engine: in this flow of work and what it starts. It is judged as every read is (an item no DA Drive recorded is
+    /// held), but an item found as recorded is not taken for passed on: only the engine's own reads, and the change feed,
+    /// show it the item. A comparison of a new file here with the Drive's of its name listed the folder while accepted
+    /// changes waited to be passed on, and took them all for passed on: one never reached the engine, and the folder
+    /// said it was up to date without it (14 December 2026).
+    /// </summary>
+    public static IDisposable OnlyLooking()
+    {
+        var was = Looking.Value;
+        Looking.Value = true;
+
+        return new Restore(was);
+    }
+
+    private sealed class Restore(bool was) : IDisposable
+    {
+        public void Dispose() => Looking.Value = was;
+    }
+
+    /// <summary>The engine has been shown the item as recorded, unless DA Drive is only looking.</summary>
+    private static void Shown(ChangeRecords target, ObservedItem seen)
+    {
+        if (!Looking.Value)
+        {
+            target.Passed(seen);
+        }
+    }
+
     public IRemoteFileSystemClientFactory Wrap(IRemoteFileSystemClientFactory inner) => new GatedFiles(inner, this);
 
     public IRemoteEventLogClientFactory Wrap(IRemoteEventLogClientFactory inner) => new GatedEvents(inner, this);
@@ -118,7 +151,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 target.Remember(id);
                 if (target.Vouches(seen))
                 {
-                    target.Passed(seen);
+                    Shown(target, seen);
                     yield return child;
                 }
                 else
@@ -199,7 +232,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         target.Remember(id);
         if (target.Vouches(seen))
         {
-            target.Passed(seen);
+            Shown(target, seen);
 
             return fresh;
         }
@@ -229,7 +262,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         var gone = ObservedItem.Gone(item, target.IsFolder(item) ?? false);
         if (target.Vouches(gone))
         {
-            target.Passed(gone);
+            Shown(target, gone);
 
             return false;
         }

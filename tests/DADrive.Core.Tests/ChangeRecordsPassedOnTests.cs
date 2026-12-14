@@ -153,6 +153,67 @@ public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
 }
 
 /// <summary>
+/// What DA Drive reads of the Drive for itself is not taken for shown to the engine: a comparison of a new file here
+/// with the Drive's of its name listed the folder while accepted changes waited to be passed on, and took them all for
+/// passed on. One never reached the engine, and the folder said it was up to date without it (the long list above,
+/// once in the full run of 14 December 2026: the engine's own download file, seen by the watcher, set it off).
+/// </summary>
+public sealed class ChangeRecordsOnlyLookingTests : ChangeRecordsSyncBase
+{
+    // A go every half second, so that the accepted change arrives soon once the Drive answers for it.
+    private protected override Sync.RecordsTimings Timings => Quick with { ReReadInterval = TimeSpan.FromMilliseconds(500) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_listing_read_to_compare_a_new_file_here_does_not_count_as_passing_on_an_accepted_change()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = ServerCrypto.PlantFile(Server, remote, "scan.pdf", Encoding.UTF8.GetBytes("scan"), key, FakeProton.Email);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "held");
+
+        // The Drive does not answer for the item for now, so the accepted change waits to be passed on. Listings of
+        // the sync folder's Drive folder are counted.
+        var failing = true;
+        var listings = 0;
+        A.Proton.AnswerWith = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path.EndsWith($"/folders/{remote}/children", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref listings);
+            }
+
+            return Volatile.Read(ref failing) && request.Method == HttpMethod.Get && path.EndsWith("/links/" + planted.Id, StringComparison.Ordinal)
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+                {
+                    Content = new StringContent("""{"Code":2000,"Error":"not now"}""", Encoding.UTF8, "application/json"),
+                }
+                : null;
+        };
+        await a.AcceptHeldChangeAsync(planted.Id, a.GetState().Records!.HeldChanges.Single().Token, Ct);
+        Assert.Equal(1, a.PendingReleaseCount);
+
+        // A new file here: whether it is the Drive's file of its name is found out first, by listing the folder, in
+        // which the accepted item is now as recorded. Then it is uploaded.
+        var listedBefore = Volatile.Read(ref listings);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "made here");
+        await A.WaitUntilAsync(() => Volatile.Read(ref listings) > listedBefore, "the folder listed to compare the new file");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "notes.txt"), "the new file uploaded");
+
+        // The engine was not shown the accepted item by that listing: it is still to be passed on.
+        Assert.Equal(1, a.PendingReleaseCount);
+        Assert.False(File.Exists(Path.Combine(local, "scan.pdf")));
+
+        // The Drive answers again: the accepted change arrives.
+        Volatile.Write(ref failing, false);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "scan.pdf")) && a.PendingReleaseCount == 0, "the accepted change on this computer");
+        Assert.Equal("scan", await File.ReadAllTextAsync(Path.Combine(local, "scan.pdf"), Ct));
+    }
+}
+
+/// <summary>
 /// Goes at passing accepted changes on: the go is the service's, and goes on when the app stops waiting for its
 /// request; and an item that is no longer on the Drive is let go of, not asked about at every go.
 /// </summary>

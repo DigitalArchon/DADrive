@@ -857,6 +857,8 @@ public sealed class FolderSync : IAsyncDisposable
             return false;
         }
 
+        // Only looked at, not shown to the engine (see RecordsGate.OnlyLooking).
+        using var looking = Records.RecordsGate.OnlyLooking();
         var client = remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId));
         await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(_folder.RemoteFolderId), cancellationToken).ConfigureAwait(false))
         {
@@ -1318,6 +1320,8 @@ public sealed class FolderSync : IAsyncDisposable
             {
                 try
                 {
+                    // Only looked at: the engine lists the Drive itself after this (see RecordsGate.OnlyLooking).
+                    using var looking = Records.RecordsGate.OnlyLooking();
                     var adoption = await Adoption.CompareAsync(
                         localFiles.CreateClassicClient(),
                         _folder.LocalPath,
