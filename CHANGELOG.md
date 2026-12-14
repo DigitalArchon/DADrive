@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.2.0-beta.1] - 2026-12-14
+
+The first beta of 1.2: archives, a folder of this computer copied to your Drive and updated when you say, plain or
+encrypted with your DA Drive code or a code of its own, and found on your other computers; and Photos on a page of its
+own. A review of the archive work found thirteen things, all fixed, and a check of those fixes four more, fixed too.
+Proton is told `external-drive-dadrive@1.2.0-beta+1`.
+
 ### Added
 
 - **Archive**, a page of its own: a folder of this computer copied to your Drive, uploaded once and then left as it
@@ -22,6 +29,11 @@ then is listed under it.
   recovery sheet holds its header; `dadrive decrypt` opens a download of it with its code. Every archive can be
   **downloaded**, and under **On your Drive** the page lists those made on your other computers (an encrypted one
   leaves a small pointer file in Archives for them to find it by), to download, or to open with their code.
+- **Compare with the Drive**, on each folder's card: Proton's sync engine lists the whole folder on your Drive again
+  and syncs whatever differs from what it has, as it does by itself when the Drive's change feed has a gap. A change
+  that never reached it through the feed (see the change-records fix under Fixed) is found and synced; with change
+  records on, what no DA Drive recorded is held, as always. It costs one request for each folder in the sync folder,
+  about half a second each, and syncing waits for it, so it runs only when you ask.
 - **Open with its code…** on the Drive page, for an encrypted folder that does not open with your DA Drive code (an
   archive with a code of its own, made on another computer or taken off the list): it is browsed and downloaded with
   that code until DA Drive stops. Such a folder now shows as "Encrypted, locked".
@@ -42,6 +54,17 @@ then is listed under it.
   opens to your recovery sheet. An archive locked with your DA Drive code whose own key is missing from the keyring
   still opens, downloads and updates with the code. A list of archives that does not fit the sync folders' sets the
   archives aside, and only them: the sync folders go on.
+- With change records on, a held change you accepted, or one let through once another computer's record of it
+  arrived, could fail to reach its sync folder, which then said it was up to date without it. A new file appearing in the folder while accepted changes waited to be passed on (Proton's
+  own download file is enough) had DA Drive compare it with the Drive's files, and that comparison was taken for the
+  accepted changes having been passed on. Only what the sync engine is shown now counts. If you had change records
+  on, use **Compare with the Drive** once on each sync folder after updating: it finds and syncs a change missed so.
+- A change made on the Drive page could be missed by a sync folder until its next look at the Drive's change feed:
+  sync folders share one reading of the feed for a few seconds, and one taken just before the change was still
+  handed out after it.
+- Nemo could show a folder's marks without knowing it was a sync folder, or one with files on demand, when Nemo
+  connected to DA Drive and the first answer arrived before Nemo's own "connected": what it had just learned was
+  forgotten again.
 
 ## [1.1.0-beta.1] - 2026-12-13
 

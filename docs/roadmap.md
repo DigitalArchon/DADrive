@@ -1,6 +1,6 @@
 # Roadmap
 
-As of `1.1.0-beta.1`, 12 December 2026: what DA Drive does not do yet and is still to come, what was decided against,
+As of `1.2.0-beta.1`, 14 December 2026: what DA Drive does not do yet and is still to come, what was decided against,
 and what of the drive with files on demand is still to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
@@ -77,6 +77,24 @@ the [release history](../CHANGELOG.md) has each:
 
 Not done with them: a held photo cannot be accepted yet, as a held item of the Drive can; Docs
 shared with you are not exported, nor Sheets; links are downloaded, not bookmarked.
+
+## Built for 1.2.0-beta.1
+
+Asked for on 13 December 2026; the [release history](../CHANGELOG.md) has each:
+
+- **archives**: a folder of this computer copied to the Drive and updated (made a mirror of the
+  folder) when the user says, never changing the folder here; plain in "Archives" at the top of
+  the Drive, or encrypted at the top with the DA Drive code or a code of its own, whose key this
+  computer keeps or forgets as the user chose; downloaded, and found on the user's other
+  computers, where one with its own code opens with that code;
+- **Photos on a page of its own**, in the list on the left;
+- **Compare with the Drive** on each folder's card (added after the release runs found a change
+  records fault that lost accepted changes): the engine lists the folder on the Drive again and
+  syncs what it missed. On request only: on the test account it took 4.5 minutes for 499
+  folders, with syncing waiting meanwhile.
+
+A review of the archive work found thirteen things, and a check of its fixes four more; all are
+fixed. Not done: an archive is updated only from the computer that made it.
 
 ## Still to come
 
