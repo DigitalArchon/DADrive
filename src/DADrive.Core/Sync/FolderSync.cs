@@ -81,12 +81,6 @@ public sealed record FolderSyncOptions
     /// </summary>
     public TimeSpan? CompareAgainAfter { get; init; }
 
-    /// <summary>
-    /// Whether each start of a sync folder that was synced before has its engine list the folder on the Drive again and
-    /// compare it with what it knows (see <see cref="FolderSync.CompareWithDrive"/>). <see cref="FolderSync.CompareAtStartByDefault"/> if not given.
-    /// </summary>
-    public bool? CompareWithDriveAtStart { get; init; }
-
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
 
@@ -692,13 +686,6 @@ public sealed class FolderSync : IAsyncDisposable
         _comparison = comparison;
         Volatile.Write(ref _agent, agent);
 
-        // A folder synced before is compared with the Drive at each start: what the change feed never brought is found.
-        // (Its first start lists everything anyway. An archive only ever sends this computer's side up.)
-        if (!firstStart && _folder.Archive is null && (_options.CompareWithDriveAtStart ?? CompareAtStartByDefault))
-        {
-            CompareWithDrive("at start");
-        }
-
         _ = furtherNames.Scanned.ContinueWith(_ => OnScanned(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         if (OnDemand is not null)
         {
@@ -875,11 +862,6 @@ public sealed class FolderSync : IAsyncDisposable
         _agent?.Synchronize();
     }
 
-    /// <summary>
-    /// Whether a folder synced before is compared with the Drive at each start, unless the options say otherwise.
-    /// </summary>
-    internal const bool CompareAtStartByDefault = true;
-
     private DriveComparison? _comparison;
 
     /// <summary>When the comparison under way was asked for (<see cref="Stopwatch.GetTimestamp"/>); 0 for none.</summary>
@@ -898,8 +880,10 @@ public sealed class FolderSync : IAsyncDisposable
     /// Has the engine list the whole folder on the Drive again and compare it with what it knows, as it does by itself
     /// after a gap in the Drive's change feed: an item it does not know, another version, name or place, or an item
     /// gone from the Drive is synced as any change it is told of (and held, while change records are on, if no DA Drive
-    /// recorded it). For a change that never reached it through the feed. One request for each folder in it; the rest
-    /// of syncing waits meanwhile. Asked again while one is under way, it is left at that one if that one has not begun
+    /// recorded it). For a change that never reached it through the feed. One request for each folder in it, and the
+    /// rest of syncing waits meanwhile: on the test account, 4.5 minutes for 499 folders (14 December 2026), so it is
+    /// done only when the user asks, never at each start (which would also walk the whole tree at every start, as
+    /// Proton asks other apps not to). Asked again while one is under way, it is left at that one if that one has not begun
     /// listing yet; if it has, another follows it (what changed meanwhile may be in a folder it had listed already).
     /// </summary>
     /// <returns>Whether the engine runs, and so compares.</returns>

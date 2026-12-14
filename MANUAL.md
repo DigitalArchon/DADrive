@@ -981,12 +981,14 @@ feed has a gap. What differs is synced as any change is: a file it did not know 
 down, a newer version replaces the old one, a rename or move is made here too, and what is
 gone from the Drive goes to your desktop Trash. With change records on, what no DA Drive
 recorded is held for your answer, as always. The card says "Comparing with the Drive…" until
-it is done. It costs one request to Proton for each folder in the sync folder, and nothing
-is downloaded but what differs.
+it is done. Nothing is downloaded but what differs.
 
-A folder that has been synced before is compared like this at each start of DA Drive, so a
-change missed by an earlier version is found the first time the new one starts. Archives are
-not compared: **Update** makes them a copy of the folder here.
+It takes a while, and syncing waits for it: one request to Proton for each folder in the sync
+folder, about half a second each (on the test account, four and a half minutes for a folder
+of 499 folders and 1,318 files). So it is done only when you ask, never by itself at each
+start. If you had change records on with an earlier version, compare each sync folder once
+after updating: a change missed then is found and synced. Archives are not compared:
+**Update** makes them a copy of the folder here.
 
 ### Conflicts
 

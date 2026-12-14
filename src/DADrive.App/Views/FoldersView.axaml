@@ -285,7 +285,7 @@
                       <Button Content="Check for damage now" Command="{Binding CheckForDamageNowCommand}" IsEnabled="{Binding CanCheckForDamage}"
                               ToolTip.Tip="Reads every file and compares it with what was synced, now, at full speed. A damaged file is shown, and can be put back from the Drive." />
                       <Button Content="Compare with the Drive" Command="{Binding CompareWithDriveCommand}" IsEnabled="{Binding CanCompareWithDrive}"
-                              ToolTip.Tip="Lists the whole folder on your Drive again and compares it with what was synced. A change that never reached this computer is synced. Done at each start too." />
+                              ToolTip.Tip="Lists the whole folder on your Drive again and compares it with what was synced. A change that never reached this computer is synced. Syncing waits meanwhile: about half a second for each folder in it." />
                       <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
                       <Button Content="Put back as it was…" Command="{Binding PickMomentCommand}" IsVisible="{Binding CanPutBack}" />
                       <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />

@@ -74,10 +74,11 @@ public sealed class DriveComparisonTests : IDisposable
 }
 
 /// <summary>
-/// At each start, a sync folder synced before is compared with the Drive, unless the options say not to. A class of
-/// its own: each test starts the service three times.
+/// A start does not compare a sync folder with the Drive: on the test account that took four and a half minutes for 499
+/// folders, with syncing waiting meanwhile, and it would walk the whole tree at every start. Only the user's asking does.
+/// A class of its own: the test starts the service twice.
 /// </summary>
-public sealed class DriveComparisonAtStartTests : IDisposable
+public sealed class DriveComparisonOnRequestTests : IDisposable
 {
     private readonly ProtonDriveHarness _drive = new();
 
@@ -86,7 +87,7 @@ public sealed class DriveComparisonAtStartTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     [Fact]
-    public async Task A_file_put_on_the_Drive_with_no_word_in_the_change_feed_is_synced_at_the_next_start()
+    public async Task A_start_goes_by_the_change_feed_and_only_the_users_asking_compares_the_folder_with_the_Drive()
     {
         string remote, local;
         await using (var first = await _drive.StartServiceAsync())
@@ -101,23 +102,19 @@ public sealed class DriveComparisonAtStartTests : IDisposable
         using var key = _drive.Proton.UnlockedAddressKey();
         _drive.Proton.Drive.PlantQuietly(ServerCrypto.MakeFile(_drive.Proton.Drive, remote, "unannounced.txt", Encoding.UTF8.GetBytes("never announced"), key, FakeProton.Email));
 
-        // Started without the comparison, the feed alone: an announced file arrives, the other does not.
-        _drive.Options = options => options with { CompareWithDriveAtStart = false };
-        await using (var without = await _drive.StartServiceAsync(signIn: false))
-        {
-            ServerCrypto.PlantFile(_drive.Proton.Drive, remote, "announced.txt", Encoding.UTF8.GetBytes("announced"), key, FakeProton.Email);
-            await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "announced.txt")) && without.GetState().Status == OverallStatus.UpToDate, "the announced file here");
-            Assert.False(File.Exists(Path.Combine(local, "unannounced.txt")));
-        }
-
-        // Started as it ships: compared with the Drive at the start, and the file arrives with nothing asked.
-        _drive.Options = null;
+        // Started again: the feed alone. An announced file arrives, the other does not, and nothing is compared.
         await using var service = await _drive.StartServiceAsync(signIn: false);
+        ServerCrypto.PlantFile(_drive.Proton.Drive, remote, "announced.txt", Encoding.UTF8.GetBytes("announced"), key, FakeProton.Email);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "announced.txt")) && service.GetState().Status == OverallStatus.UpToDate, "the announced file here");
+        Assert.False(File.Exists(Path.Combine(local, "unannounced.txt")));
+        Assert.DoesNotContain(_drive.Log.Lines, line => line.Contains("comparing with the Drive", StringComparison.Ordinal));
+
+        // Asked for: the file arrives.
+        service.CompareWithDrive(service.GetState().Folders.Single().Id);
         await _drive.WaitUntilAsync(
             () => File.Exists(Path.Combine(local, "unannounced.txt")) && !service.GetState().Folders.Single().ComparingWithDrive && service.GetState().Status == OverallStatus.UpToDate,
-            "the unannounced file here after the start");
+            "the unannounced file here once compared");
         Assert.Equal("never announced", await File.ReadAllTextAsync(Path.Combine(local, "unannounced.txt"), Ct));
-        Assert.Contains(_drive.Log.Lines, line => line.Contains("comparing with the Drive (at start)", StringComparison.Ordinal));
         Assert.Empty(_drive.Proton.Unexpected);
     }
 }
