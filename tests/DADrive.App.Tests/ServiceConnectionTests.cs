@@ -310,8 +310,10 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         // opens the socket.
         var connection = new ServiceConnection(SocketPath, new DaemonCommand("bash", ["-c", $"[ -e '{word}' ] && echo stale >> '{started}'; echo started >> '{started}'"]), onUiThread: Inline) { RetryAfter = null };
         var connecting = connection.ConnectAsync();
+        // Waited for until its line is there: the shell makes the file a moment before it writes the line, and the file
+        // was read empty in between once (on the second Mint machine, 14 December 2026).
         var waited = Stopwatch.StartNew();
-        while (!File.Exists(started))
+        while (!File.Exists(started) || (await File.ReadAllLinesAsync(started, Ct)).Length == 0)
         {
             Assert.True(waited.Elapsed < TimeSpan.FromSeconds(15), "the service was not started");
             await Task.Delay(20, Ct);
