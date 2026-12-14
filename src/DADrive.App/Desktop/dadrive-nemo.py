@@ -156,6 +156,8 @@ class Link:
         self._waiting = {}
         self._retry_at = 0.0
         self._wait = 1.0
+        # How many connections have been made: the one now is the last. "Connected" is told with its number.
+        self.connections = 0
 
     @property
     def connected(self):
@@ -188,8 +190,10 @@ class Link:
         # Only what changes among the items is to be sent unasked, not everything the app is sent.
         if not self._send({"id": 0, "method": "watchItems"}):
             return False
+        self.connections += 1
         if self._on_connected is not None:
-            self._loop.later(0, self._on_connected)
+            number = self.connections
+            self._loop.later(0, lambda: self._on_connected(number))
         return True
 
     def retry_in(self):
@@ -337,6 +341,8 @@ class Marks:
         self._stale = set()
         self._queue = deque()
         self._queued = set()
+        # The last connection whose start has been dealt with (see forget).
+        self._forgot_for = 0
         self._roots = None
         self._roots_stale = True
         self._before_roots = OrderedDict()
@@ -411,14 +417,22 @@ class Marks:
         self._on_demand.clear()
         return folders
 
-    def forget(self):
+    def forget(self, connection=None):
         """The service is (back) on a new connection: nothing remembered from before is certain, and what Nemo has
-        shown is asked for again (but for what is being asked on this connection already)."""
+        shown is asked for again (but for what is being asked on this connection already). Told with the connection's
+        number a turn after it was made; a connection whose start was dealt with when it was made (see _next) is not
+        forgotten again then: what was learned on it in between is the service's word on it, and stays (the sync folders
+        learned on it were dropped, and a folder's marks shown without them: seen on a CachyOS VM, 14 December)."""
+        if connection is not None:
+            if connection <= self._forgot_for:
+                return
+            self._forgot_for = connection
         folders = self._clear_marks()
         self._looking = False
         if self._asking is not None:
             self._roots_stale = True
-            self._ask(None)
+            # The sync folders first: what Nemo has shown is marked by them.
+            self._ask(None, first=True)
         for shown in self._shown:
             if shown != self._asking:
                 self._ask(shown)
@@ -433,10 +447,16 @@ class Marks:
         for folder, items in folders:
             self._ready(folder, sorted(items))
 
-    def _ask(self, folder):
+    def _ask(self, folder, first=False):
         if folder not in self._queued:
             self._queued.add(folder)
-            self._queue.append(folder)
+            if first:
+                self._queue.appendleft(folder)
+            else:
+                self._queue.append(folder)
+        elif first and self._queue and self._queue[0] != folder:
+            self._queue.remove(folder)
+            self._queue.appendleft(folder)
         self._take_turn()
 
     def _take_turn(self):
@@ -447,9 +467,15 @@ class Marks:
         self._turn = None
         if self._asking is not _NOTHING or not self._queue:
             return
+        made = self._link.connections
         if not self._link.connect():
             # Away: looked for again once its wait is over.
             self._look_later()
+            return
+        if self._link.connections != made:
+            # Made just now: what was remembered from before goes before anything is asked on it, and the question it
+            # queues (the sync folders first) is asked at the next turn.
+            self.forget(self._link.connections)
             return
         folder = self._queue[0]
         if folder is None:
