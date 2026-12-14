@@ -280,16 +280,17 @@
                     </Border>
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource RestorePanel}" IsVisible="{Binding HasRestore}" />
                     <TextBlock Classes="wrap small muted" Text="{Binding DamageCheckText}" />
-                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
-                      <Button Content="Open folder" Command="{Binding OpenCommand}" />
-                      <Button Content="Check for damage now" Command="{Binding CheckForDamageNowCommand}" IsEnabled="{Binding CanCheckForDamage}"
+                    <!-- Wraps onto a second line in a narrow window: in one row, the last buttons were off the card (review of 1.2.0-beta.1). -->
+                    <WrapPanel x:Name="FolderActions" Orientation="Horizontal" IsVisible="{Binding !IsConfirmingRemove}">
+                      <Button Margin="0,0,8,6" Content="Open folder" Command="{Binding OpenCommand}" />
+                      <Button Margin="0,0,8,6" Content="Check for damage now" Command="{Binding CheckForDamageNowCommand}" IsEnabled="{Binding CanCheckForDamage}"
                               ToolTip.Tip="Reads every file and compares it with what was synced, now, at full speed. A damaged file is shown, and can be put back from the Drive." />
-                      <Button Content="Compare with the Drive" Command="{Binding CompareWithDriveCommand}" IsEnabled="{Binding CanCompareWithDrive}"
+                      <Button Margin="0,0,8,6" Content="Compare with the Drive" Command="{Binding CompareWithDriveCommand}" IsEnabled="{Binding CanCompareWithDrive}"
                               ToolTip.Tip="Lists the whole folder on your Drive again and compares it with what was synced. A change that never reached this computer is synced. Syncing waits meanwhile: about half a second for each folder in it." />
-                      <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
-                      <Button Content="Put back as it was…" Command="{Binding PickMomentCommand}" IsVisible="{Binding CanPutBack}" />
-                      <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
-                    </StackPanel>
+                      <Button Margin="0,0,8,6" Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
+                      <Button Margin="0,0,8,6" Content="Put back as it was…" Command="{Binding PickMomentCommand}" IsVisible="{Binding CanPutBack}" />
+                      <Button Margin="0,0,8,6" Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
+                    </WrapPanel>
                     <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
                       <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="6" VerticalAlignment="Center">
