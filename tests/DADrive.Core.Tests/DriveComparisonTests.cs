@@ -81,6 +81,111 @@ public sealed class DriveComparisonTests : IDisposable
 }
 
 /// <summary>
+/// A comparison is over only once the engine has listed the whole folder and has nothing left to read: not at the
+/// first idle after it took the ask in (review of 1.2.0-beta.1: asked during a download, it said it was done 47 ms
+/// later, as that download's pass ended, and listed the folder after; and done also when the listings failed).
+/// </summary>
+public sealed class DriveComparisonEndTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    private async Task<(DADriveService Service, string Remote, string Local)> SyncedFolderAsync()
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "syncing");
+
+        return (service, remote, local);
+    }
+
+    [Fact]
+    public async Task Asked_for_during_a_download_it_is_not_said_to_be_over_before_what_it_finds_is_here()
+    {
+        var (service, remote, local) = await SyncedFolderAsync();
+        await using var _ = service;
+        using var key = _drive.Proton.UnlockedAddressKey();
+        _drive.Proton.Drive.PlantQuietly(ServerCrypto.MakeFile(_drive.Proton.Drive, remote, "unannounced.txt", Encoding.UTF8.GetBytes("never announced"), key, FakeProton.Email));
+
+        // A download under way, slowed, and listings of the folder slowed too: the comparison asked for meanwhile is
+        // taken in while the download's pass runs, and its listing comes in the pass after.
+        var downloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.DelayFor = path =>
+        {
+            if (path.Contains("/blobs/", StringComparison.Ordinal))
+            {
+                downloading.TrySetResult();
+
+                return TimeSpan.FromSeconds(1.5);
+            }
+
+            return path.EndsWith($"/folders/{remote}/children", StringComparison.Ordinal) ? TimeSpan.FromSeconds(1.5) : TimeSpan.Zero;
+        };
+        ServerCrypto.PlantFile(_drive.Proton.Drive, remote, "announced.txt", Encoding.UTF8.GetBytes("announced"), key, FakeProton.Email);
+        await downloading.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        service.CompareWithDrive(service.GetState().Folders.Single().Id);
+
+        // The moment the folder no longer says it is comparing, what the comparison found is here.
+        await _drive.WaitUntilAsync(() => !service.GetState().Folders.Single().ComparingWithDrive, "the comparison over");
+        Assert.True(File.Exists(Path.Combine(local, "unannounced.txt")), "said to be over before the folder was listed");
+        Assert.True(File.Exists(Path.Combine(local, "announced.txt")));
+    }
+
+    [Fact]
+    public async Task While_the_folders_listings_fail_it_goes_on_and_it_ends_once_they_are_answered()
+    {
+        var (service, remote, local) = await SyncedFolderAsync();
+        await using var _ = service;
+        using var key = _drive.Proton.UnlockedAddressKey();
+        _drive.Proton.Drive.PlantQuietly(ServerCrypto.MakeFile(_drive.Proton.Drive, remote, "unannounced.txt", Encoding.UTF8.GetBytes("never announced"), key, FakeProton.Email));
+
+        // The folder's listings fail for now (Proton's client tries each a few times itself first).
+        var failing = true;
+        var failed = 0;
+        string? firstFailed = null;
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (!Volatile.Read(ref failing) || request.Method != HttpMethod.Get || !request.RequestUri!.AbsolutePath.EndsWith($"/folders/{remote}/children", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            Interlocked.CompareExchange(ref firstFailed, DateTime.Now.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture), null);
+            Interlocked.Increment(ref failed);
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent("""{"Code":2000,"Error":"not now"}""", Encoding.UTF8, "application/json"),
+            };
+        };
+        service.CompareWithDrive(service.GetState().Folders.Single().Id);
+
+        // The pass whose listing failed ends: still comparing, and nothing found yet. (It was said to be over here.)
+        bool PassEndedSinceFailing() => Volatile.Read(ref firstFailed) is { } since
+            && _drive.Log.Lines.Any(line => line.Contains("Synchronization pass finished", StringComparison.Ordinal) && string.CompareOrdinal(line, 0, since, 0, since.Length) > 0);
+        await _drive.WaitUntilAsync(PassEndedSinceFailing, "a pass over since the listing failed");
+        Assert.True(service.GetState().Folders.Single().ComparingWithDrive, "said to be over though the listing failed");
+        Assert.False(File.Exists(Path.Combine(local, "unannounced.txt")));
+
+        // And the engine is asked to list it again, by itself: it is tried again.
+        var failedSoFar = Volatile.Read(ref failed);
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref failed) > failedSoFar, () => $"the listing tried again; failed {Volatile.Read(ref failed)} times");
+        Assert.True(service.GetState().Folders.Single().ComparingWithDrive);
+
+        // Answered: the comparison ends, with what it found here.
+        Volatile.Write(ref failing, false);
+        await _drive.WaitUntilAsync(
+            () => !service.GetState().Folders.Single().ComparingWithDrive && File.Exists(Path.Combine(local, "unannounced.txt")),
+            "the comparison over once the listing is answered");
+    }
+}
+
+/// <summary>
 /// A start does not compare a sync folder with the Drive: on the test account that took four and a half minutes for 499
 /// folders, with syncing waiting meanwhile, and it would walk the whole tree at every start. Only the user's asking does.
 /// A class of its own: the test starts the service twice.

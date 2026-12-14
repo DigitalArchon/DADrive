@@ -536,7 +536,16 @@ public sealed class FolderSync : IAsyncDisposable
 
         // On top, what the engine takes from the Drive's change feed: where it can be asked to list the folder again.
         var comparison = new DriveComparison(remoteEvents);
-        comparison.TakenIn += (_, _) => Volatile.Write(ref _comparisonTakenIn, true);
+        comparison.TakenIn += (_, _) =>
+        {
+            // Only an answer about a later idle counts: one asked before may say "nothing to read" of the time before.
+            lock (_idleLock)
+            {
+                _takenInAtIdle = _idleSeen;
+            }
+
+            Volatile.Write(ref _comparisonTakenIn, true);
+        };
         remoteEvents = comparison;
 
         // Still wanted? From here on an engine exists, and syncs.
@@ -608,21 +617,6 @@ public sealed class FolderSync : IAsyncDisposable
 
             if (status == SyncStatus.Idle)
             {
-                // A pass that listed the folder again is over, and what it found synced: the comparison is done.
-                if (Volatile.Read(ref _comparisonTakenIn) && Interlocked.Exchange(ref _comparingSince, 0) is var since and not 0)
-                {
-                    Volatile.Write(ref _comparisonTakenIn, false);
-                    _logger.LogInformation("Sync folder {FolderId}: compared with the Drive in {Elapsed}", _folder.Id, Stopwatch.GetElapsedTime(since));
-                    if (Interlocked.Exchange(ref _compareAgain, 0) != 0)
-                    {
-                        CompareWithDrive("asked for while the last one was listing");
-                    }
-                    else
-                    {
-                        ComparingWithDriveChanged?.Invoke(this, EventArgs.Empty);
-                    }
-                }
-
                 // Taken to have something left until the engine says otherwise: never "up to date" before it has.
                 var idle = InvalidateIdleAnswer();
                 _reconciledScan = _scanAtDetection;
@@ -867,8 +861,11 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>When the comparison under way was asked for (<see cref="Stopwatch.GetTimestamp"/>); 0 for none.</summary>
     private long _comparingSince;
 
-    /// <summary>The engine has taken in the ask of the comparison under way: its next idle ends it.</summary>
+    /// <summary>The engine has taken in the ask of the comparison under way: an idle with nothing left to read ends it.</summary>
     private bool _comparisonTakenIn;
+
+    /// <summary>How many idles the engine had had when it took in the ask of the comparison under way (see <see cref="_idleSeen"/>).</summary>
+    private int _takenInAtIdle;
 
     /// <summary>Asked for again once the one under way had begun listing: another follows it (1), or none (0).</summary>
     private int _compareAgain;
@@ -911,6 +908,37 @@ public sealed class FolderSync : IAsyncDisposable
         agent.Synchronize();
 
         return true;
+    }
+
+    /// <summary>
+    /// Ends the comparison under way, if the engine had taken in its ask before the <paramref name="idle"/>th idle, of
+    /// which it said it has nothing left to read.
+    /// </summary>
+    private void EndComparisonIfListed(int idle)
+    {
+        lock (_idleLock)
+        {
+            if (!Volatile.Read(ref _comparisonTakenIn) || idle <= _takenInAtIdle)
+            {
+                return;
+            }
+        }
+
+        if (Interlocked.Exchange(ref _comparingSince, 0) is not (var since and not 0))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _comparisonTakenIn, false);
+        _logger.LogInformation("Sync folder {FolderId}: compared with the Drive in {Elapsed}", _folder.Id, Stopwatch.GetElapsedTime(since));
+        if (Interlocked.Exchange(ref _compareAgain, 0) != 0)
+        {
+            CompareWithDrive("asked for while the last one was listing");
+        }
+        else
+        {
+            ComparingWithDriveChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     /// <summary>
@@ -1080,6 +1108,16 @@ public sealed class FolderSync : IAsyncDisposable
                 _leftWhenIdle = left != 0 || toRead;
             }
         }
+
+        // A comparison is over once the engine, idle, has nothing left to read: every folder marked to be listed again
+        // has been (one whose listing failed stays marked, and the engine tries it again itself). Not at the first idle
+        // after the engine took the ask in: that may be the end of a pass under way then (a download), with the listing
+        // still to come (review of 1.2.0-beta.1).
+        if (latest && !toRead && left is not null && ReferenceEquals(Volatile.Read(ref _agent), agent))
+        {
+            EndComparisonIfListed(idle);
+        }
+
 
         if (latest)
         {
