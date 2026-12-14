@@ -147,7 +147,7 @@ public sealed class DriveComparisonEndTests : IDisposable
         // The folder's listings fail for now (Proton's client tries each a few times itself first).
         var failing = true;
         var failed = 0;
-        string? firstFailed = null;
+        var logCountAtFirstFailure = -1;
         _drive.Proton.AnswerWith = request =>
         {
             if (!Volatile.Read(ref failing) || request.Method != HttpMethod.Get || !request.RequestUri!.AbsolutePath.EndsWith($"/folders/{remote}/children", StringComparison.Ordinal))
@@ -155,7 +155,7 @@ public sealed class DriveComparisonEndTests : IDisposable
                 return null;
             }
 
-            Interlocked.CompareExchange(ref firstFailed, DateTime.Now.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture), null);
+            Interlocked.CompareExchange(ref logCountAtFirstFailure, _drive.Log.Lines.Count, -1);
             Interlocked.Increment(ref failed);
 
             return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
@@ -166,8 +166,12 @@ public sealed class DriveComparisonEndTests : IDisposable
         service.CompareWithDrive(service.GetState().Folders.Single().Id);
 
         // The pass whose listing failed ends: still comparing, and nothing found yet. (It was said to be over here.)
-        bool PassEndedSinceFailing() => Volatile.Read(ref firstFailed) is { } since
-            && _drive.Log.Lines.Any(line => line.Contains("Synchronization pass finished", StringComparison.Ordinal) && string.CompareOrdinal(line, 0, since, 0, since.Length) > 0);
+        bool PassEndedSinceFailing()
+        {
+            var start = Volatile.Read(ref logCountAtFirstFailure);
+            return start >= 0 && _drive.Log.Lines.Skip(start).Any(line => line.Contains("Synchronization pass finished", StringComparison.Ordinal));
+        }
+
         await _drive.WaitUntilAsync(PassEndedSinceFailing, "a pass over since the listing failed");
         Assert.True(service.GetState().Folders.Single().ComparingWithDrive, "said to be over though the listing failed");
         Assert.False(File.Exists(Path.Combine(local, "unannounced.txt")));
