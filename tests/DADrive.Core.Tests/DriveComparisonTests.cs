@@ -31,8 +31,15 @@ public sealed class DriveComparisonTests : IDisposable
         var folder = service.GetState().Folders.Single();
         Assert.False(folder.ComparingWithDrive);
 
-        // A file put on the Drive and one taken off it, neither in the change feed.
+        // The feed caught up first: the uploads' own entries come back through it, and each is read as the item is then.
+        // One for the file taken off the Drive below, read after that, is a removal: the engine's pass ended, the folder
+        // was up to date, and the feed was read a moment later (once in thirty runs side by side, and in the full run).
+        // The feed is taken in order: once a file announced after them is here, they have been dealt with.
         using var key = _drive.Proton.UnlockedAddressKey();
+        ServerCrypto.PlantFile(_drive.Proton.Drive, remote, "caught up.txt", Encoding.UTF8.GetBytes("caught up"), key, FakeProton.Email);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "caught up.txt")) && service.GetState().Status == OverallStatus.UpToDate, "the feed caught up");
+
+        // A file put on the Drive and one taken off it, neither in the change feed.
         _drive.Proton.Drive.PlantQuietly(ServerCrypto.MakeFile(_drive.Proton.Drive, remote, "unannounced.txt", Encoding.UTF8.GetBytes("never announced"), key, FakeProton.Email));
         var removed = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "removed on the Drive.txt");
         _drive.Proton.Drive.TrashQuietly(_drive.Proton.Drive.Find(removed.Id)!);
