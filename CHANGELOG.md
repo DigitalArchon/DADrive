@@ -47,6 +47,13 @@ happens.
 
 ### Fixed
 
+- **A folder Proton will take no more items in.** Proton lets one folder hold only so many items and says
+  nowhere how many (others report about 30,000 files). DA Drive already did not call such a folder up to date;
+  what it says is now plain: the folder's card says how many items are not synced, that Proton takes no more
+  items in the folder they are in, that they are only on this computer until then, and to move some into another
+  folder. Where more than 1,000 items are refused it says "1,000 items or more" (it said 1,000). The Drive page
+  says the same when a new folder, an upload or a move into such a folder is refused. A request the Drive did not
+  answer in time is said as that, not as "It did not work (TaskCanceledException)".
 - A folder in the Drive's trash that cannot be read on this computer, and that holds the Drive folder of one of
   this computer's sync folders, could be deleted for good with the sync folder in it. It is kept, as a folder
   that can be read is.

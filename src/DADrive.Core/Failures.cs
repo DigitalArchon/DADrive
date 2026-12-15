@@ -47,6 +47,19 @@ internal static class Failures
         "The file is larger than an encrypted folder can hold",
     ];
 
+    /// <summary>
+    /// What is said of an item Proton would not take into a folder because the folder holds as many as Proton allows
+    /// (its code 200300), where the folder is the one being looked at. How many that is, Proton says nowhere, and no
+    /// number is said here: about 30,000 files is reported by others, and on the test account one folder took more than
+    /// 32,000 folders without a refusal (15 December 2026). What matters is that the item is said not to be there.
+    /// </summary>
+    internal const string FullFolderText =
+        "Proton takes no more items in this folder: it lets one folder hold only so many, and does not say how many. Put it into another folder, or move some of what is here into one.";
+
+    /// <summary>The same, of an item in a sync folder, in words that fit after its path.</summary>
+    internal const string FullFolderWhy =
+        "Proton takes no more items in the folder it is in: it lets one folder hold only so many, and does not say how many. Move some of what is in that folder into another folder and the rest goes up; until then it is only on this computer";
+
     /// <summary>An exception from a request the app made (the Drive page, a transfer), in words for the user.</summary>
     /// <param name="toDrive">Whether something was going up to the Drive (true) or coming down (false), where that is known.</param>
     public static string Describe(Exception exception, bool? toDrive = null) => exception switch
@@ -60,6 +73,11 @@ internal static class Failures
         CryptographicException => "It could not be read or verified, so DA Drive leaves it as it is.",
         HttpRequestException => "Proton could not be reached. Try again in a moment.",
         TimeoutException => "The Drive did not answer in time.",
+
+        // A request given up at its own time limit comes as a cancellation nobody asked for (one the user stopped
+        // never gets here): said as what it is. It read "It did not work (TaskCanceledException)", seen where the Drive
+        // page was asked to list, and to upload into, a folder of some thirty thousand items.
+        OperationCanceledException => "The Drive did not answer in time, so it was not done. Try again in a moment.",
         UnauthorizedAccessException => "That is not allowed here: the file or folder on this computer cannot be read or written.",
         Backend.NamedNotWrittenThroughException => Backend.NamedNotWrittenThroughException.Text,
         IOException => "A file on this computer could not be read or written.",
@@ -157,7 +175,7 @@ internal static class Failures
         FileSystemErrorCode.InvalidName => "The name cannot be used.",
         FileSystemErrorCode.IdentityMismatch or FileSystemErrorCode.MetadataMismatch or FileSystemErrorCode.TransferAbortedDueToFileChange =>
             "It changed while it was being synced; it is tried again.",
-        FileSystemErrorCode.TooManyChildren => "The folder holds too many items.",
+        FileSystemErrorCode.TooManyChildren => FullFolderText,
         FileSystemErrorCode.TimedOut => "It took too long; it is tried again later.",
         FileSystemErrorCode.Offline or FileSystemErrorCode.NetworkError => "Proton could not be reached; it is tried again later.",
         FileSystemErrorCode.FreeSpaceExceeded => "There is not enough space.",

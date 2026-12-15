@@ -591,12 +591,32 @@ internal sealed partial class FakeDrive
         return Ok(new JsonObject { ["Links"] = new JsonArray([.. children.Select(n => (JsonNode)LegacyLink(n))]) });
     }
 
+    /// <summary>
+    /// The most items one folder holds, as Proton's servers keep it: one more is refused with their code for "too many
+    /// children" (200300) and their words. How many that is on a real account, Proton says nowhere (others report
+    /// about 30,000 files; the test account took more than 32,000 folders in one folder, 15 December 2026). What is
+    /// in the trash counts, as Proton's own code says it does. None if null.
+    /// </summary>
+    public int? MostChildren { get; set; }
+
+    /// <summary>Proton's answer to an item too many in a folder, or null if the folder has room.</summary>
+    /// <param name="moving">The item that is to go into the folder, if it is one that exists: not counted if it is there already.</param>
+    private HttpResponseMessage? FullAnswer(string parentId, string? moving = null) =>
+        MostChildren is { } most && _nodes.Values.Count(n => n.ParentId == parentId && n.Id != moving) >= most
+            ? Refuse(200300, "Folder limit reached. To continue adding more files, create a subfolder.")
+            : null;
+
     private HttpResponseMessage CreateFolder(JsonObject json)
     {
         var parentId = Text(json, "ParentLinkID")!;
         if (!_nodes.TryGetValue(parentId, out var parent) || parent.Type != LinkType.Folder || parent.State != LinkState.Active)
         {
             return Refuse(2501, "Parent folder not found");
+        }
+
+        if (FullAnswer(parentId) is { } full)
+        {
+            return full;
         }
 
         if (NameTaken(parentId, Text(json, "Hash")))
@@ -666,6 +686,11 @@ internal sealed partial class FakeDrive
         if (NameTaken(parentId, Text(json, "Hash"), node.Id))
         {
             return Refuse(2500, "A file or folder with that name already exists");
+        }
+
+        if (node.ParentId != parentId && FullAnswer(parentId, node.Id) is { } full)
+        {
+            return full;
         }
 
         node.ParentId = parentId;
@@ -909,6 +934,11 @@ internal sealed partial class FakeDrive
         if (!_nodes.TryGetValue(parentId, out var parent) || parent.Type != LinkType.Folder || parent.State != LinkState.Active)
         {
             return Refuse(2501, "Parent folder not found");
+        }
+
+        if (FullAnswer(parentId) is { } full)
+        {
+            return full;
         }
 
         var hash = Text(json, "Hash");

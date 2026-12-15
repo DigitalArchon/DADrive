@@ -37,8 +37,11 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// </summary>
     public static readonly TimeSpan PassingForgottenAfter = TimeSpan.FromHours(1);
 
-    /// <summary>The most items kept track of; with more failing, the folder is described by these.</summary>
-    private const int Kept = 1000;
+    /// <summary>
+    /// The most items kept track of; with more failing, the folder is described by these, and said to have that many
+    /// "or more" (a folder with thousands of files over what Proton takes in one folder said "1000 items").
+    /// </summary>
+    internal const int Kept = 1000;
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Lock _lock = new();
@@ -164,6 +167,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     public string? Describe(int folderId)
     {
         List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse)>> failing;
+        bool more;
         lock (_lock)
         {
             var now = _clock.GetUtcNow();
@@ -178,6 +182,9 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             }
 
             failing = [.. _items.Where(i => i.Key.FolderId == folderId).OrderBy(i => i.Key.Path, StringComparer.Ordinal)];
+
+            // No more are kept track of than this: there may be any number beyond.
+            more = _items.Count >= Kept;
         }
 
         if (failing.Count == 0)
@@ -190,7 +197,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
 
         return failing.Count == 1
             ? $"An item here is not synced: {path} ({why}). It is tried again {often}."
-            : $"{failing.Count} items here are not synced, {path} among them ({why}). They are tried again {often}.";
+            : $"{failing.Count:N0} items{(more ? " or more" : string.Empty)} here are not synced, {path} among them ({why}). They are tried again {often}.";
     }
 
     /// <summary>How often an item kept so is tried again, in words: one that fails for a passing reason, less and less often.</summary>
@@ -231,7 +238,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         FileSystemErrorCode.UnauthorizedAccess => "this computer does not allow it to be read or changed",
         FileSystemErrorCode.LocalStorageError => "it could not be read or written on this computer",
         FileSystemErrorCode.InvalidName => "its name cannot be used",
-        FileSystemErrorCode.TooManyChildren => "the folder it is in holds too many items",
+        FileSystemErrorCode.TooManyChildren => Failures.FullFolderWhy,
         FileSystemErrorCode.FreeSpaceExceeded => "there is " + Failures.NoSpace(toDrive),
         _ => null,
     };

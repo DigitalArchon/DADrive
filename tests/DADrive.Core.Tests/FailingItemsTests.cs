@@ -40,6 +40,42 @@ public sealed class FailingItemsTests
         Assert.False(failing.Any());
     }
 
+    /// <summary>
+    /// Proton takes only so many items in one folder. What it refuses for that is a lasting failure, said with why and
+    /// what to do; and with more failing than are kept track of, the count is said to be that or more, not that.
+    /// </summary>
+    [Fact]
+    public void Items_Proton_will_not_take_into_a_full_folder_are_told_of_with_what_to_do_and_counted_as_so_many_or_more()
+    {
+        var failing = new FailingItems(new ManualTime());
+        Assert.True(failing.Record(1, "Scans/page 00001.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true));
+        var one = failing.Describe(1)!;
+        Assert.StartsWith("An item here is not synced: Scans/page 00001.pdf (Proton takes no more items in the folder it is in: it lets one folder hold only so many, and does not say how many.", one, StringComparison.Ordinal);
+        Assert.Contains("Move some of what is in that folder into another folder and the rest goes up; until then it is only on this computer", one, StringComparison.Ordinal);
+
+        for (var i = 2; i <= FailingItems.Kept + 500; i++)
+        {
+            failing.Record(1, $"Scans/page {i:00000}.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true);
+        }
+
+        Assert.StartsWith("1,000 items or more here are not synced, Scans/page 00001.pdf among them (Proton takes no more items", failing.Describe(1), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What the Drive page says of a request that Proton would not have, or did not answer: why, and what to do. (A
+    /// request given up at its time limit read "It did not work (TaskCanceledException)".)
+    /// </summary>
+    [Fact]
+    public void A_full_folder_and_a_request_not_answered_in_time_are_each_said_as_what_they_are()
+    {
+        var full = new FileSystemClientException<string>("TooManyChildren", FileSystemErrorCode.TooManyChildren, "link-1");
+        Assert.Equal(Failures.FullFolderText, Failures.Describe(full));
+        Assert.StartsWith("Proton takes no more items in this folder", Failures.FullFolderText, StringComparison.Ordinal);
+        Assert.Contains("Put it into another folder", Failures.FullFolderText, StringComparison.Ordinal);
+        Assert.Equal("The Drive did not answer in time, so it was not done. Try again in a moment.", Failures.Describe(new TaskCanceledException()));
+        Assert.Equal("The Drive did not answer in time.", Failures.Describe(new TimeoutException()));
+    }
+
     [Fact]
     public void What_passes_by_itself_and_what_DA_Drive_itself_holds_is_not_told_of_here()
     {

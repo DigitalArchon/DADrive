@@ -228,6 +228,17 @@ off the list again), and nothing is synced. Some details:
   on this computer's disk, a file you may not read, a name that cannot be used), or a folder
   in it cannot be read, the folder says "Not all synced" and names what is not, and the
   overview asks for your attention.
+- **Proton takes only so many items in one folder**, and says nowhere how many. Others
+  report that about 30,000 files in one folder is where it stops; that is not confirmed here
+  (on a test account, one folder took more than 32,000 empty folders without a refusal).
+  Whatever the number, DA Drive does not find it out ahead. When Proton refuses an item, the
+  item stays on this computer, the folder says "Not all synced" with how many and why, the
+  overview asks for your attention, and the list of activity shows each one. Nothing is
+  removed for it, and nothing is said to be synced that is not. Move some of what is in that
+  folder into another folder (one made beside it, not in it: a folder that is full has no
+  room for one more item, a folder included), and the rest goes up. The same is said on the
+  Drive page when a new folder, an upload or a move into such a folder is refused, and on an
+  archive's card. Proton's own code says that what of a folder is in the trash still counts.
 - What is left out on purpose is counted on the folder's card ("Left out on purpose, so not
   on your Drive: 2 links or special files and 1 temporary file…"), so that nothing is taken
   for backed up that is not. This does not count against "Up to date".
