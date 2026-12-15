@@ -225,6 +225,20 @@ public sealed class MediaScreenTests
     }
 
     [Fact]
+    public void A_comparison_of_originals_reads_on_its_own_line_and_says_what_it_found()
+    {
+        var comparing = new TransferInfo(4, "Comparing 3 originals", TransferDirection.Other, ActivityStatus.Waiting, 0, null);
+        var row = new TransferItemViewModel(comparing, () => Task.CompletedTask);
+        Assert.Equal("Waiting", row.What);
+        row.Update(comparing with { Status = ActivityStatus.InProgress, Progress = 0.4 });
+        Assert.Equal(("Reading…", 40d, true), (row.What, row.Progress, row.CanCancel));
+        row.Update(row.Info with { Status = ActivityStatus.Done, Progress = 1, Outcome = "The same, byte for byte (SHA-256)" });
+        Assert.Equal(("The same, byte for byte (SHA-256)", false), (row.What, row.CanCancel));
+        row.Update(row.Info with { Outcome = null });
+        Assert.Equal("Done", row.What);
+    }
+
+    [Fact]
     public void Held_encrypted_or_trashed_items_are_never_media_candidates()
     {
         var item = new DriveItemInfo("id", "root", "video.mp4", false, 99, null);

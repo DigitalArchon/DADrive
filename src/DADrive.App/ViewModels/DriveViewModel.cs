@@ -267,7 +267,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
         Info = info;
         What = info.Status switch
         {
-            ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
+            ActivityStatus.Done => info.Outcome ?? info.Direction switch { TransferDirection.Upload => "Uploaded", TransferDirection.Other => "Done", _ => "Downloaded" },
             ActivityStatus.Failed => "Failed: " + info.Error,
             ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
             ActivityStatus.Waiting => "Waiting",
@@ -275,7 +275,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
             _ when info.Pause == PauseState.Paused => $"Paused at {info.Progress:P0}",
             _ when info.Pause == PauseState.Resuming => $"Paused at {info.Progress:P0}: goes on as soon as another transfer ends",
             _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
-            _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
+            _ => info.Direction switch { TransferDirection.Upload => "Uploading…", TransferDirection.Other => "Reading…", _ => "Downloading…" },
         };
         Progress = info.Progress * 100;
         InProgress = info.Status == ActivityStatus.InProgress;

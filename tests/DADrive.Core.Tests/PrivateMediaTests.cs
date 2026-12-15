@@ -34,7 +34,13 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
         var id = items.Single(i => i.Name == "first.jpg").Id;
         Assert.Contains("2024:07:26", await service.ReadExifAsync(id, Ct));
         Assert.Contains("2024:07:26", await service.ReadExifAsync(id, Ct));
-        Assert.False(await service.ComparePhotosAsync(items.Select(i => i.Id).ToArray(), Ct));
+
+        // The originals compared, as a transfer of its own: these two differ; one of them twice is refused.
+        var comparing = service.StartComparePhotos([.. items.Select(i => i.Id)]);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == comparing).Status is ActivityStatus.Done or ActivityStatus.Failed, "the originals compared");
+        var compared = service.GetState().Transfers.Single(t => t.Id == comparing);
+        Assert.Equal((ActivityStatus.Done, DADriveService.OriginalsDiffer, TransferDirection.Other), (compared.Status, compared.Outcome, compared.Direction));
+        Assert.Throws<ServiceException>(() => service.StartComparePhotos([id, id]));
         const string password = "on this computer";
         await service.PrivatePhotosAsync(new("create", password), Ct);
         var saved = await service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct);

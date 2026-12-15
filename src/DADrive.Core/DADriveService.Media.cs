@@ -59,33 +59,90 @@ public sealed partial class DADriveService
         finally { reader.Close(); }
     }, token);
 
-    internal Task<bool> ComparePhotosAsync(string[] ids, CancellationToken token) => Browse(async browser =>
+    /// <summary>What the comparison of originals says when they are the same, and when they are not.</summary>
+    internal const string OriginalsSame = "The same, byte for byte (SHA-256)";
+
+    internal const string OriginalsDiffer = "They differ";
+
+    /// <summary>
+    /// Reads the selected originals whole and compares their SHA-256: started as a transfer, which shows how far it is,
+    /// can be stopped, waits its turn among the others, and says what it found when it ends.
+    /// </summary>
+    /// <remarks>
+    /// It was a request that was answered when all was read. A request is waited for a minute: for anything but a few
+    /// small photos the app then said "did not answer in time", and the reading went on with nobody waiting for it and
+    /// no way to stop it (review of 15 December). Each block is waited for as a download's is: given up when nothing has
+    /// come for <see cref="DownloadStallLimit"/>.
+    /// </remarks>
+    /// <returns>The transfer's number.</returns>
+    internal int StartComparePhotos(string[] ids)
     {
-        if (ids.Length is < 2 or > 20 || ids.Distinct().Count() != ids.Length ||
-            ids.Any(id => !id.StartsWith(PhotosIds.PhotoPrefix, StringComparison.Ordinal)))
+        if (ids is null || ids.Length is < 2 or > 20 || ids.Distinct().Count() != ids.Length ||
+            ids.Any(id => id is null || !id.StartsWith(PhotosIds.PhotoPrefix, StringComparison.Ordinal)))
             throw new ServiceException("Choose 2 to 20 photos to verify.");
-        byte[]? first = null;
-        foreach (var id in ids)
-        {
-            var reader = await MediaBrowser(browser).OriginalAsync(id, token).ConfigureAwait(false);
-            try
+        var browser = Browser();
+        var drive = MediaBrowser(browser);
+        bool? same = null;
+
+        return StartTransfer(
+            $"Comparing {ids.Length:N0} originals",
+            TransferDirection.Other,
+            async (progress, token) =>
             {
-                var size = reader.OpenFile(null, id).Size;
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                for (long offset = 0; offset < size;)
+                var stall = DownloadStallLimit;
+                byte[]? first = null;
+                for (var index = 0; index < ids.Length; index++)
                 {
-                    var block = await reader.ReadAsync(offset, token).ConfigureAwait(false);
-                    hash.AppendData(block.Bytes);
-                    offset += block.Bytes.Length;
+                    var reader = await drive.OriginalAsync(ids[index], token).WaitAsync(stall, token).ConfigureAwait(false);
+                    try
+                    {
+                        var size = reader.OpenFile(null, ids[index]).Size;
+                        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        for (long offset = 0; offset < size;)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (browser != Browser())
+                            {
+                                throw new ServiceException("The account changed while the originals were read.");
+                            }
+
+                            VideoBlock block;
+                            try
+                            {
+                                block = await reader.ReadAsync(offset, token).WaitAsync(stall, token).ConfigureAwait(false);
+                            }
+                            catch (TimeoutException)
+                            {
+                                throw new ServiceException("Nothing came from the Drive for a while, so the comparison was given up.");
+                            }
+
+                            hash.AppendData(block.Bytes);
+                            offset += block.Bytes.Length;
+
+                            // All of them together: each counts the same, whatever its size.
+                            progress.Report((index + (size == 0 ? 1 : (double)offset / size)) / ids.Length);
+                        }
+
+                        var digest = hash.GetHashAndReset();
+                        if (first is not null && !digest.AsSpan().SequenceEqual(first))
+                        {
+                            same = false;
+
+                            return;
+                        }
+
+                        first = digest;
+                    }
+                    finally
+                    {
+                        reader.Close();
+                    }
                 }
-                var digest = hash.GetHashAndReset();
-                if (first is not null && !digest.AsSpan().SequenceEqual(first)) return false;
-                first = digest;
-            }
-            finally { reader.Close(); }
-        }
-        return true;
-    }, token);
+
+                same = true;
+            },
+            outcome: () => same switch { true => OriginalsSame, false => OriginalsDiffer, null => null });
+    }
 
     internal Task<VideoBlock> OpenVideoAsync(string id, CancellationToken token) =>
         VideoAsync((drive, ct) => drive.OpenVideoAsync(id, ct), token);

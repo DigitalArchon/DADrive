@@ -3123,7 +3123,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="canResume">Asked when the transfer was stopped or failed: whether it can be started again from where it got to.</param>
     /// <param name="asItIsNow">Given the line as it is said when the transfer was stopped or failed: the line as it is to read, if what it says has changed since.</param>
     /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false)
+    /// <param name="outcome">Asked when the transfer ended well: what it found, for one started to find something out (<see cref="TransferInfo.Outcome"/>).</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null)
     {
         asItIsNow ??= static line => line;
         int id;
@@ -3236,7 +3237,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
 
                 // Done, also where Stop came as it ended: it did go through.
-                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Done, Progress = 1, Error = null } : t);
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Done, Progress = 1, Error = null, Outcome = outcome?.Invoke() } : t);
                 if (direction == TransferDirection.Upload && _backend is { } used)
                 {
                     // What was put on the Drive from the Drive page shows in how much of it is used.

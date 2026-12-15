@@ -446,7 +446,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.ReadExif:
                 return JsonValue.Create(await service.ReadExifAsync(Params<RemoteIdRequest>().Id, ct));
             case Methods.ComparePhotos:
-                return JsonValue.Create(await service.ComparePhotosAsync(Params<string[]>(), ct));
+                return JsonValue.Create(service.StartComparePhotos(Params<string[]>()));
             case Methods.DrivePreview:
                 return Protocol.ToNode(await service.PreviewAsync(Params<RemoteIdRequest>().Id, ct));
 

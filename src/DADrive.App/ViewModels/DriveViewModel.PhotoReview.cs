@@ -91,10 +91,9 @@ public sealed partial class DriveViewModel
     {
         var photos = Selection.ToList();
         if (photos.Count is < 2 or > 20) { Report("Select 2 to 20 photos to verify."); return; }
-        var same = false;
-        if (await TryAsync(async () => same = await Service.CallAsync<bool>(Methods.ComparePhotos, photos.Select(p => p.Info.Id).ToArray(), ChangeLimit)) &&
-            photos.SequenceEqual(Selection))
-            Report(same ? "The selected originals have identical SHA-256 checksums." : "The selected originals differ.");
+        // A transfer of its own: it shows how far it is, can be stopped, and says what it found when it ends.
+        if (await TryAsync(() => Service.CallAsync<int>(Methods.ComparePhotos, photos.Select(p => p.Info.Id).ToArray(), ChangeLimit)))
+            Report($"Reading the {photos.Count} originals to compare them. Its line among the transfers shows how far it is, and what it found.");
     }
     public IReadOnlyList<DriveItemViewModel>? PhotoTiles => ShowingGallery ? [.. VisibleItems.Skip(_page * PageSize).Take(PageSize)] : null;
     public bool ShowingGallery => _gallery && InPhotoList;

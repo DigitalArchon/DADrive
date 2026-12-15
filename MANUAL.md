@@ -975,7 +975,10 @@ and back finds it where you left it.
   entries or delete anything. Some files lack the metadata. Treat a match as a
   reason to compare the originals before removing a copy. Choose **Select group**
   with one member selected, then **Verify originals** to read 2 to 20 selected
-  files and compare SHA-256 checksums. This uses download bandwidth.
+  files and compare SHA-256 checksums. This uses download bandwidth. It runs as
+  a line of its own among the transfers: the line shows how far it is, **Stop**
+  ends it, and when it is done it says whether the files are the same, byte for
+  byte, or differ.
 - **Private albums…** opens a separate library on this computer. On first use
   select **Create private albums on this computer** and set a separate passphrase.
   Select pictures in Photos before opening the window, enter an album name and

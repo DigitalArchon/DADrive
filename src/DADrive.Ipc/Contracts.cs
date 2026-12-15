@@ -331,7 +331,8 @@ public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, 
 
 /// <summary>A download or upload started from the Drive browser.</summary>
 /// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable);
+/// <param name="Outcome">What a transfer that ended well found, where it was started to find something out (a comparison of originals): said in place of "Downloaded".</param>
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable, string? Outcome = null);
 
 /// <summary>
 /// Where a transfer that can be paused stands. <see cref="Resuming"/>: the user resumed it, and it waits for one of the
