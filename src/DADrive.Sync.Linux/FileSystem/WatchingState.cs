@@ -14,6 +14,8 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// </remarks>
 internal sealed class WatchingState
 {
+    public Func<string, bool, bool, bool>? Exclude { get; init; }
+
     /// <summary>Archive scans must leave even marked placeholders and unfinished downloads untouched.</summary>
     public bool ReadOnly { get; init; }
 

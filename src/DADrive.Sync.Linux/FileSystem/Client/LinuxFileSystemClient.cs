@@ -454,7 +454,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
 
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
             Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
-            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced, onDemand: _onDemand is not null), info.Id) is { } found)
+            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced, onDemand: _onDemand is not null, exclude: _watchingState?.Exclude), info.Id) is { } found)
             {
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive as it is", found);
 

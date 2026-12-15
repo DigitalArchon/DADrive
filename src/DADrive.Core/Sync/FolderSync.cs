@@ -433,7 +433,7 @@ public sealed class FolderSync : IAsyncDisposable
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
-        var watching = new WatchingState { ReadOnly = _folder.Archive is not null };
+        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = FolderRules.Compile(_folder.Exclusions) };
         _skipped = new SkippedEntries(_folder.LocalPath) { ReadOnly = watching.ReadOnly };
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
@@ -586,7 +586,7 @@ public sealed class FolderSync : IAsyncDisposable
             none,
             none,
             new FeatureFlagsOff(),
-            none);
+            none) { Exclude = watching.Exclude };
 
         var mapping = new RemoteToLocalMapping
         {

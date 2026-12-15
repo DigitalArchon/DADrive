@@ -17,6 +17,17 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
     private readonly Guid _session = Guid.NewGuid();
     private readonly Lock _lock = new();
     private bool _reading;
+    private SealedCache? _cache;
+    private string? _identity;
+
+    // Opt in on a dedicated mount reader only. Playback still requires the container check.
+    internal VideoBlock OpenFile(SealedCache? cache, string identity)
+    {
+        _cache = cache;
+        _identity = identity + "/" + Convert.ToHexString(sha1.Span);
+        _format = "data";
+        return new VideoBlock(_session, media.Offsets[^1], _format, 0, []);
+    }
     private string? _format;
     private IncrementalHash? _sequential;
     private long _next;
@@ -63,7 +74,15 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
         {
             var index = Array.BinarySearch(media.Offsets, position);
             if (index < 0) index = ~index - 1;
-            var bytes = await media.ReadBlock(index, token).ConfigureAwait(false);
+            var length = checked((int)(media.Offsets[index + 1] - media.Offsets[index]));
+            var key = $"{_identity}/{index}/{media.Offsets[index]}/{length}";
+            var bytes = _cache?.Read(key, length);
+            if (bytes is null || bytes.Length != length)
+            {
+                bytes = await media.ReadBlock(index, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                _cache?.Write(key, bytes);
+            }
             token.ThrowIfCancellationRequested();
             if ((_format ??= Identify(bytes)) is not { } format)
             {

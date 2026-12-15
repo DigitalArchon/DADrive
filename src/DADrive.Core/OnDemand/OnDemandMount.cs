@@ -470,8 +470,8 @@ public sealed class OnDemandMount : IAsyncDisposable
             if (_videos.TryRemove(handle, out var failed))
             {
                 failed.Dispose();
-                _logger.LogWarning("A video on the mount could not be read: {ExceptionType}", ex.GetType().Name);
-                Failed?.Invoke(failed.Open, "DA Drive could not verify the next part of the video. Playback stopped.");
+                _logger.LogWarning("A file on the mount could not be read: {ExceptionType}", ex.GetType().Name);
+                Failed?.Invoke(failed.Open, "DA Drive could not read and verify the requested part of the file.");
             }
         }
         finally

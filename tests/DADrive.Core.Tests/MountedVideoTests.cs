@@ -15,11 +15,11 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
 
     private int Blobs => Drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal));
 
-    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null)
+    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null, string name = Name)
     {
         Assert.SkipUnless(CanMount, NeedsMount);
         var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
-        var source = Drive.Folder.Combine(Name);
+        var source = Drive.Folder.Combine(name);
         if (content is null)
         {
             content = RandomNumberGenerator.GetBytes(3 * Block + 77);
@@ -29,10 +29,10 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         var transfer = service.StartUpload(source, remote);
         await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "video uploaded");
         var id = Assert.Single(await service.ListDriveAsync(remote, Ct)).Id;
-        var (shown, store) = await ShowAsync(service, remote, Name);
+        var (shown, store) = await ShowAsync(service, remote, name);
         await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "video placeholder synced");
-        var path = Path.Combine(shown, Name);
-        var stored = Path.Combine(store, Name);
+        var path = Path.Combine(shown, name);
+        var stored = Path.Combine(store, name);
         Assert.Equal(0, new FileInfo(stored).Length);
         return new Movie(path, stored, service.GetState().Folders.Single().Id, id, content);
     }
@@ -108,15 +108,34 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         Assert.Equal(0, new FileInfo(movie.Stored).Length);
     }
 
+    [Fact]
+    public async Task Archive_can_start_at_the_end_and_reuse_only_authenticated_blocks()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        await service.UpdateSettingsAsync(service.GetState().Settings with { SealedCache = true }, Ct);
+        var archive = await MountAsync(service, RandomNumberGenerator.GetBytes(4 * Block + 77), "sample.zip");
+        var before = Blobs;
+        for (var pass = 0; pass < 2; pass++)
+        {
+            using var file = File.OpenHandle(archive.Path);
+            var buffer = new byte[132];
+            Assert.Equal(132, await RandomAccess.ReadAsync(file, buffer, archive.Bytes.Length - 132, Ct));
+            Assert.Equal(archive.Bytes[^132..], buffer);
+            Assert.Equal(0, new FileInfo(archive.Stored).Length);
+            Assert.Equal(2, Blobs - before);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Writable_opens_and_mislabeled_files_use_normal_hydration(bool writable)
+    public async Task Writable_opens_hydrate_and_read_only_handles_are_independent_of_the_extension(bool writable)
     {
         await using var service = await Drive.StartServiceAsync();
         var movie = await MountAsync(service, writable ? null : new byte[Block + 7]);
         using var handle = File.OpenHandle(movie.Path, access: writable ? FileAccess.ReadWrite : FileAccess.Read);
-        Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Stored, Ct));
+        if (writable) Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Stored, Ct));
+        else Assert.Equal(0, new FileInfo(movie.Stored).Length);
     }
 
     [Theory]

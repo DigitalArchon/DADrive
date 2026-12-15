@@ -86,8 +86,8 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             {
                 var request = Params<FolderRequest>();
                 return Protocol.ToNode(request.OnDemand
-                    ? await service.AddOnDemandFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct)
-                    : await service.AddFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct));
+                    ? await service.AddOnDemandFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct, request.Exclusions)
+                    : await service.AddFolderAsync(request.LocalPath, request.RemoteFolderId, request.RemoteFolderName, ct, exclusions: request.Exclusions));
             }
 
             case Methods.RemoveFolder:

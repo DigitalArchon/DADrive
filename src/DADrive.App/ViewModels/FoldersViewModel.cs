@@ -228,6 +228,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     // --- A folder with files on demand
 
     /// <summary>A folder with files on demand: the Drive's files are listed in it, and downloaded when opened.</summary>
+    public bool HasExclusions => Info.Exclusions is not null;
     public bool IsOnDemand => Info.OnDemand is not null;
 
     /// <summary>How its mount stands, in words.</summary>
@@ -1029,6 +1030,8 @@ public sealed partial class FoldersViewModel : PageViewModel
     [NotifyPropertyChangedFor(nameof(Step1Hint), nameof(LocalLabel))]
     public partial bool OnDemand { get; set; }
 
+    [ObservableProperty] public partial string Exclusions { get; set; } = "";
+
     /// <summary>What step 1 says of the folder to choose.</summary>
     public string Step1Hint => OnDemand
         ? "Choose an empty folder, or name a new one: your Drive folder is shown there. Nothing is downloaded until you open a file."
@@ -1050,6 +1053,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         NewFolderName = string.Empty;
         Kind = FolderKind.Plain;
         OnDemand = false;
+        Exclusions = "";
         Step = 1;
     }
 
@@ -1156,7 +1160,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand), Methods.AddFolderLimit, adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: Exclusions), Methods.AddFolderLimit, adding.Token),
             };
             var kind = Kind;
             var name = NewFolderName.Trim();

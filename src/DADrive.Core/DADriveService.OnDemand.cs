@@ -570,8 +570,9 @@ public sealed partial class DADriveService
     /// Adds a Drive folder as a folder with files on demand, shown at <paramref name="shownPath"/> (an empty folder, or none
     /// yet). Its store is made new and empty: nothing is compared or adopted, and nothing goes up at first.
     /// </summary>
-    public async Task<FolderInfo> AddOnDemandFolderAsync(string shownPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
+    public async Task<FolderInfo> AddOnDemandFolderAsync(string shownPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, string? exclusions = null)
     {
+        exclusions = FolderRules.Normalize(exclusions);
         ThrowIfOtherAccount();
         if (MountTable.FindFuse3() is null)
         {
@@ -618,7 +619,7 @@ public sealed partial class DADriveService
                 throw new ServiceException(storeProblem);
             }
 
-            var folder = new SyncFolder(id, store, root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, MountPath: shown);
+            var folder = new SyncFolder(id, store, root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, MountPath: shown, Exclusions: exclusions);
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);

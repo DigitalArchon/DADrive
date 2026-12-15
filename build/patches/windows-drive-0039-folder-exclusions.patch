@@ -1,0 +1,72 @@
+# DA Drive: apply user exclusions at the normal ignore boundary on both replicas.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
+@@ -25,6 +25,8 @@
+
+ internal sealed class SyncAgentFactory
+ {
++    public Func<string, bool, bool, bool>? Exclude { get; init; }
++
+     private const string NameClashConflictNamePattern = "{OriginalName} (# Name clash {CurrentDate} {RandomSuffix}C #){.Extension}";
+     private const string DeleteConflictNamePattern = "{OriginalName} (# Delete conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
+     private const string EditConflictNamePattern = "{OriginalName} (# Edit conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
+@@ -145,6 +147,7 @@
+             new EvenIdentitySource(),
+             new FileNameFactory<long>(TempFileNamePattern),
+             specialFolderNames,
++            Exclude,
+             _appConfig.MaxRemoteFileAccessRetryInterval,
+             _appConfig.MaxFileRevisionCreationInterval,
+             minDelayBeforeFileUpload: TimeSpan.Zero,
+@@ -191,6 +194,7 @@
+             new OddIdentitySource(),
+             new FileNameFactory<long>(TempFileNamePattern),
+             specialFolderNames,
++            Exclude,
+             _appConfig.MaxLocalFileAccessRetryInterval,
+             maxFileRevisionCreationInterval: TimeSpan.Zero,
+             _appConfig.MinDelayBeforeFileUpload,
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -88,6 +88,7 @@
+         IIdentitySource<long> contentVersionSource,
+         IFileNameFactory<TId> tempFileNameFactory,
+         IReadOnlyCollection<string> specialFolderNames,
++        Func<string, bool, bool, bool>? exclude,
+         TimeSpan maxFileAccessRetryInterval,
+         TimeSpan maxFileRevisionCreationInterval,
+         TimeSpan minDelayBeforeFileUpload,
+@@ -177,7 +178,7 @@
+                 FileSystemTree),
+             excelTemporaryFileDetectionCounter);
+
+-        var exclusionFilter = new ItemExclusionFilter(specialFolderNames);
++        var exclusionFilter = new ItemExclusionFilter(specialFolderNames, exclude);
+
+         var operationExecutionPreparationStep = new PreparationStep<TId, TAltId>(
+             FileSystemTree,
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+@@ -24,13 +24,17 @@
+
+     private readonly IReadOnlyCollection<string> _specialFolderNames;
+
+-    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames)
++    private readonly Func<string, bool, bool, bool>? _exclude;
++
++    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames, Func<string, bool, bool, bool>? exclude = null)
+     {
++        _exclude = exclude;
+         _specialFolderNames = specialFolderNames;
+     }
+
+     public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot)
+     {
+         return ShouldBeIgnored(name, attributes, placeholderState)
++               || _exclude?.Invoke(name, attributes.HasFlag(FileAttributes.Directory), parentIsSyncRoot) == true
+                || (parentIsSyncRoot && ShouldBeIgnoredOnSyncRoot())
+             ;

@@ -21,6 +21,10 @@ public sealed record AppSettings
     /// <summary>Whether everything is logged in full, for troubleshooting. Off unless the user turns it on: it names files and the account.</summary>
     public bool DetailedLog { get; init; }
 
+    public int UploadKiB { get; init; }
+    public int DownloadKiB { get; init; }
+    public bool SealedCache { get; init; }
+
     public int CacheGiB { get; init; }
 
     public int DamageCheckDays { get; init; } = 30;
@@ -43,6 +47,8 @@ public sealed record AppSettings
 
     public AppSettings Validated() => this with
     {
+        UploadKiB = Math.Clamp(UploadKiB, 0, 1048576),
+        DownloadKiB = Math.Clamp(DownloadKiB, 0, 1048576),
         CacheGiB = Math.Clamp(CacheGiB, 0, 65536),
         DamageCheckDays = Math.Clamp(DamageCheckDays, 1, 365),
         JournalRetentionDays = Math.Clamp(JournalRetentionDays, 1, 3650),
@@ -92,7 +98,7 @@ public sealed record AppSettings
 /// up to date, and then it is stopped (<see cref="Paused"/>), with its engine's records kept, until the user brings it
 /// up to date again. Nothing on this computer is ever changed by it. Null for a sync folder.
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null, SyncArchive? Archive = null)
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null, SyncArchive? Archive = null, string? Exclusions = null)
 {
     public const string RemovingKeeping = "keep";
 

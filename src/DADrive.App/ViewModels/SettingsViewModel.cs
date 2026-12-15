@@ -631,6 +631,18 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial decimal UploadKiB { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial decimal DownloadKiB { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial bool SealedCache { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial decimal DamageCheckDays { get; set; } = 30;
 
     [ObservableProperty]
@@ -694,6 +706,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             WindowMinutes = state.Settings.MassRemovalWindowMinutes;
             DetailedLog = state.Settings.DetailedLog;
             CacheGiB = state.Settings.CacheGiB;
+            SealedCache = state.Settings.SealedCache;
+            UploadKiB = state.Settings.UploadKiB;
+            DownloadKiB = state.Settings.DownloadKiB;
             DamageCheckDays = state.Settings.DamageCheckDays;
             FasterDamageCheck = state.Settings.FasterDamageCheck;
             CheckEditorRoles = state.Settings.CheckEditorRoles;
@@ -717,6 +732,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             WindowMinutes = saved.MassRemovalWindowMinutes;
             DetailedLog = saved.DetailedLog;
             CacheGiB = saved.CacheGiB;
+            SealedCache = saved.SealedCache;
+            UploadKiB = saved.UploadKiB;
+            DownloadKiB = saved.DownloadKiB;
             DamageCheckDays = saved.DamageCheckDays;
             FasterDamageCheck = saved.FasterDamageCheck;
             CheckEditorRoles = saved.CheckEditorRoles;
@@ -751,5 +769,5 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         FasterDamageCheck,
         CheckEditorRoles,
         InvitationNotices,
-        CacheGiB: (int)CacheGiB);
+        CacheGiB: (int)CacheGiB, SealedCache: SealedCache, UploadKiB: (int)UploadKiB, DownloadKiB: (int)DownloadKiB);
 }

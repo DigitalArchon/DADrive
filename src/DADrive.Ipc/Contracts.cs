@@ -130,7 +130,8 @@ public sealed record FolderInfo(
     string? FoundEncryptedId = null,
     OnDemandInfo? OnDemand = null,
     ArchiveInfo? Archive = null,
-    bool ComparingWithDrive = false)
+    bool ComparingWithDrive = false,
+    string? Exclusions = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -271,7 +272,7 @@ public sealed record SettingsInfo(
     bool InvitationNotices = true,
     IReadOnlyList<string>? AllowedPrograms = null,
     IReadOnlyList<string>? BlockedPrograms = null,
-    int CacheGiB = 0)
+    int CacheGiB = 0, bool SealedCache = false, int UploadKiB = 0, int DownloadKiB = 0)
 {
     /// <summary>Equal when every setting is, the lists by what they hold (a state read again holds new lists).</summary>
     public bool Equals(SettingsInfo? other) =>
@@ -282,7 +283,8 @@ public sealed record SettingsInfo(
         && MassRemovalWindowMinutes == other.MassRemovalWindowMinutes
         && DetailedLog == other.DetailedLog
         && DetailedLogPath == other.DetailedLogPath
-        && CacheGiB == other.CacheGiB
+        && CacheGiB == other.CacheGiB && SealedCache == other.SealedCache
+        && UploadKiB == other.UploadKiB && DownloadKiB == other.DownloadKiB
         && DamageCheckDays == other.DamageCheckDays
         && FasterDamageCheck == other.FasterDamageCheck
         && CheckEditorRoles == other.CheckEditorRoles
@@ -1238,7 +1240,7 @@ public sealed record MemoryReport(
 /// A folder with files on demand: <paramref name="LocalPath"/> is then the place it is to be shown, an empty folder or
 /// none yet, and nothing is downloaded until a file is opened.
 /// </param>
-public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName, string? RecoveryHeader = null, bool OnDemand = false);
+public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName, string? RecoveryHeader = null, bool OnDemand = false, string? Exclusions = null);
 
 /// <param name="KeepFetched">
 /// For removing a folder with files on demand: what was downloaded into it stays, as ordinary files at the place it was

@@ -880,7 +880,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal),
                     OnDemand: OnDemandInfoOf(f),
                     Archive: ArchiveInfoOf(f),
-                    ComparingWithDrive: _engines.GetValueOrDefault(f.Id)?.IsComparingWithDrive == true))
+                    ComparingWithDrive: _engines.GetValueOrDefault(f.Id)?.IsComparingWithDrive == true,
+                    Exclusions: f.Exclusions))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -957,7 +958,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.InvitationNotices,
                     _settings.AllowedPrograms,
                     _settings.BlockedPrograms,
-                    _settings.CacheGiB),
+                    _settings.CacheGiB, _settings.SealedCache, _settings.UploadKiB, _settings.DownloadKiB),
                 problem,
                 damaged,
                 heldItems,
@@ -1413,8 +1414,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <param name="archive">For an archive (made by <see cref="ArchiveFolderAsync"/>): what is kept of it beside the folder.</param>
-    public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, SyncArchive? archive = null)
+    public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, SyncArchive? archive = null, string? exclusions = null)
     {
+        exclusions = FolderRules.Normalize(exclusions);
         ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -1453,7 +1455,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Given up meanwhile (Cancel in the wizard): nothing is saved.
             cancellationToken.ThrowIfCancellationRequested();
             var id = FirstUnusedFolderId(_folders.NextId);
-            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Archive: archive);
+            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Archive: archive, Exclusions: exclusions);
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);
@@ -1941,6 +1943,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 MassRemovalWindowMinutes = requested.MassRemovalWindowMinutes,
                 DetailedLog = requested.DetailedLog,
                 CacheGiB = requested.CacheGiB,
+                SealedCache = requested.SealedCache,
+                UploadKiB = requested.UploadKiB,
+                DownloadKiB = requested.DownloadKiB,
                 DamageCheckDays = requested.DamageCheckDays,
                 FasterDamageCheck = requested.FasterDamageCheck,
                 CheckEditorRoles = requested.CheckEditorRoles,
@@ -1958,6 +1963,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_backend is { } signedIn)
             {
                 signedIn.CheckEditorRoles = settings.CheckEditorRoles;
+                if (signedIn is ProtonDriveBackend proton) proton.SetTransferRates(settings.UploadKiB, settings.DownloadKiB);
             }
 
             if (journalWasOn && !settings.JournalEnabled && _journal is not null)
@@ -3381,6 +3387,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.EditorsProven += OnEditorsProven;
         backend.Ended += OnBackendEnded;
         backend.CheckEditorRoles = _settings.CheckEditorRoles;
+        if (backend is ProtonDriveBackend proton) proton.SetTransferRates(_settings.UploadKiB, _settings.DownloadKiB);
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
 

@@ -11,7 +11,7 @@ internal static class NeverSynced
 {
     /// <summary>The words for the refusal; DA Drive shows them as they are.</summary>
     public const string Refusal =
-        "This folder holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, or a temporary file); it stays here until they are moved out";
+        "This folder holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, an excluded item, or a temporary file); it stays here until they are moved out";
 
     /// <summary>What is found of a file changed (or made) here since it was last synced.</summary>
     public const string Changed = "a file changed here since it was last synced";
@@ -34,7 +34,7 @@ internal static class NeverSynced
     /// Whether the folder is in the store of a folder with files on demand: a file whose content is not here is then
     /// synced by what it is (it holds nothing of its own).
     /// </param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false)
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool, bool>? exclude = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -64,6 +64,8 @@ internal static class NeverSynced
             {
                 return "a link or a special file";
             }
+
+            if (exclude?.Invoke(name, entry.Kind == NodeKind.Directory, false) == true) return "an excluded item";
 
             if (IsLeftOutByTheEngine(name, entry.Kind == NodeKind.Directory))
             {
@@ -97,7 +99,7 @@ internal static class NeverSynced
                 }
 
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
-                if (FindIn(inner, device, cancellationToken, asSynced, onDemand) is { } below)
+                if (FindIn(inner, device, cancellationToken, asSynced, onDemand, exclude) is { } below)
                 {
                     return below;
                 }

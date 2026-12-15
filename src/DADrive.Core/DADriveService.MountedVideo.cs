@@ -19,10 +19,7 @@ public sealed partial class DADriveService
 
     private async Task<MountedVideo?> OpenMountedVideoAsync(IDriveBackend session, SyncFolder folder, MountOpen open, ulong inode, CancellationToken token)
     {
-        if (Path.GetExtension(open.Path).ToLowerInvariant() is not (".mp4" or ".m4v" or ".mov" or ".mkv" or ".webm" or ".ts"))
-        {
-            return null;
-        }
+        var videoName = Path.GetExtension(open.Path).ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".mkv" or ".webm" or ".ts";
         if (open.Path.Split('/').Any(part => part is "" or "." or "..")) throw new IOException();
 
         var folderId = folder.Id;
@@ -82,10 +79,12 @@ public sealed partial class DADriveService
 
             if (!Current()) return null;
             reserved = _videoSlots.Wait(0, token);
-            if (!reserved) throw new IOException("Too many videos are open.");
+            if (!reserved) throw new IOException("Too many streamed files are open.");
             reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, token).ConfigureAwait(false);
-            var first = await reader.ProbeAsync(token).ConfigureAwait(false);
-            if (first is null) return null;
+            var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128) : null;
+            var first = reader.OpenFile(cache, $"{item}/{version}");
+            // Other programs can start directly at the end of an archive, without reading its header.
+            if (videoName) first = await reader.ReadAsync(0, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (first.Size != size || !Current()) throw new IOException();
 

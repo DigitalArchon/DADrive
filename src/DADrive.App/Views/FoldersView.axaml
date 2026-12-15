@@ -77,6 +77,12 @@
                      Text="An encrypted folder holds its names and content on your Drive encrypted a second time, with a key Proton never has, even if it had your password. On this computer its files are plain, as in any sync folder. It is always a folder at the top of your Drive, and a sync folder of its own." />
           <TextBlock Classes="small wrap" IsVisible="{Binding !CanEncrypt}"
                      Text="An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code)." />
+          <Expander Header="Exclude files and folders" IsVisible="{Binding IsPlain}" Margin="0,6,0,0">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="small wrap" Text="One name per line, case sensitive. Use *.log for files ending in .log, build/ for folders or /drafts/ at the top level. Matches stay out of sync in both directions. Set these rules when adding the folder." />
+              <TextBox Text="{Binding Exclusions}" AcceptsReturn="True" MaxLength="4096" MinHeight="64" MaxHeight="128" Watermark="*.log" />
+            </StackPanel>
+          </Expander>
           <CheckBox IsChecked="{Binding OnDemand}" IsEnabled="{Binding IsPlain}" Margin="0,6,0,0">
             <TextBlock Classes="wrap" Text="Files on demand: list everything, download a file only when it is opened" />
           </CheckBox>
@@ -216,6 +222,9 @@
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
+                    <Expander Header="Excluded from sync" IsVisible="{Binding HasExclusions}">
+                      <TextBlock Classes="wrap small" Text="{Binding Info.Exclusions, Converter={x:Static services:DisplayText.Converter}}" />
+                    </Expander>
                     <TextBlock Classes="wrap small" Text="{Binding OnDemandText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding IsOnDemand}" />
                     <TextBlock Classes="wrap small" Text="{Binding SpaceText}" IsVisible="{Binding SpaceText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <WrapPanel Orientation="Horizontal" IsVisible="{Binding IsOnDemand}">

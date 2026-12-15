@@ -132,6 +132,8 @@ internal sealed class ProtonApi : IAsyncDisposable
     internal ProtonChangeWatch Changes { get; }
 
 
+    internal TransferRates Rates { get; private init; } = null!;
+
     public IServiceProvider Services => _services;
 
     /// <summary>When each item's name and version were signed, the latest seen (kept across sessions of one account).</summary>
@@ -231,6 +233,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             logger: provider.GetService<ILoggerFactory>()?.CreateLogger<SharedVolumeEventClient>()));
         var commits = new CommitGate();
         var commitNotes = new CommitNotes(vault, loggerFactory.CreateLogger<CommitNotes>());
+        var rates = new TransferRates();
         var reach = new ReachWatch();
         var changes = new ProtonChangeWatch();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
@@ -253,6 +256,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             // Below Proton's own handlers too, so that every answer is seen as it came: signs that Proton changed
             // something this build cannot follow (its encryption model, above all).
             builder.AdditionalHandlers.Add(new ProtonChangeHandler(changes));
+            builder.AdditionalHandlers.Add(new TransferRateHandler(rates));
 
             if (settings.TestNetwork is { } network)
             {
@@ -284,7 +288,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes, AcceptedParts = acceptedParts };
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes, AcceptedParts = acceptedParts, Rates = rates };
     }
 
     public async ValueTask DisposeAsync()

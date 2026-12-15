@@ -293,7 +293,9 @@ public sealed class SecretVault
 
     /// <returns>The item, or null if nothing is stored under that name.</returns>
     /// <exception cref="VaultItemUnreadableException">Something is stored, but it cannot be decrypted.</exception>
-    public byte[]? Read(string name)
+    public byte[]? Read(string name) => ReadLimited(name, int.MaxValue);
+
+    public byte[]? ReadLimited(string name, int maximum)
     {
         var path = PathOf(name);
         if (!File.Exists(path))
@@ -301,7 +303,14 @@ public sealed class SecretVault
             return null;
         }
 
-        var input = File.ReadAllBytes(path);
+        byte[] input;
+        using (var stream = File.OpenRead(path))
+        {
+            var length = stream.Length;
+            if (length > (long)maximum + Magic.Length + NonceSize + TagSize) return null;
+            input = new byte[checked((int)length)];
+            stream.ReadExactly(input);
+        }
         if (input.Length < Magic.Length + NonceSize + TagSize || !input.AsSpan(0, Magic.Length).SequenceEqual(Magic))
         {
             throw new VaultItemUnreadableException("The stored item is not in a known format");

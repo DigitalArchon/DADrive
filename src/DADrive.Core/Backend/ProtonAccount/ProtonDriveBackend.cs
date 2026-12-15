@@ -44,6 +44,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// <summary>The most held items read again in one round.</summary>
     private const int RecheckedAtOnce = 100;
 
+    internal void SetTransferRates(int upload, int download) => _api.Rates.Set(upload, download);
+
     private readonly ProtonApi _api;
     private readonly ProtonAccountRecord _account;
     private readonly IAuthenticationService _authentication;
