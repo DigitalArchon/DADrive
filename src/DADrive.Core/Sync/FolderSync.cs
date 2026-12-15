@@ -432,7 +432,8 @@ public sealed class FolderSync : IAsyncDisposable
         }
 
         var remoteEvents = driveEvents;
-        var exclude = FolderRules.Compile(_folder.Exclusions);
+        var rules = FolderRules.Parse(_folder.Exclusions);
+        Func<string, bool, bool>? exclude = rules is null ? null : (path, isFolder) => rules.Of(path, isFolder) is not null;
         var guardedRemote = new GuardedRemoteFileSystemClientFactory(driveFiles, _gate, _folder.Id) { Exclude = exclude };
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
@@ -535,7 +536,7 @@ public sealed class FolderSync : IAsyncDisposable
                 byContent: Encrypted is not null,
                 unrecorded: _backend.UnrecordedUploads,
                 seenBefore: id => records is not null && records.TryGet(id, out _),
-                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null) { Exclude = exclude };
+                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null) { Exclude = rules };
             late.Matched = (path, size, unchanged) => FileMatched?.Invoke(path, size, unchanged);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 

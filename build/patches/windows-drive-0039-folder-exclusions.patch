@@ -1,18 +1,114 @@
-# DA Drive: apply user exclusions at the normal ignore boundary on both replicas.
+# DA Drive: apply the user's exclusion rules (paths from the sync folder's top, as in a .gitignore) at the normal ignore boundary on both replicas.
 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -88,6 +88,7 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+         IIdentitySource<long> contentVersionSource,
+         IFileNameFactory<TId> tempFileNameFactory,
+         IReadOnlyCollection<string> specialFolderNames,
++        Func<string, bool, bool>? exclude,
+         TimeSpan maxFileAccessRetryInterval,
+         TimeSpan maxFileRevisionCreationInterval,
+         TimeSpan minDelayBeforeFileUpload,
+@@ -177,7 +178,7 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+                 FileSystemTree),
+             excelTemporaryFileDetectionCounter);
+ 
+-        var exclusionFilter = new ItemExclusionFilter(specialFolderNames);
++        var exclusionFilter = new ItemExclusionFilter(specialFolderNames, exclude);
+ 
+         var operationExecutionPreparationStep = new PreparationStep<TId, TAltId>(
+             FileSystemTree,
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+@@ -323,7 +323,19 @@ internal abstract partial class SuccessStep<TId, TAltId>
+             return true;
+         }
+ 
+-        var shouldBeIgnored = _itemExclusionFilter.ShouldBeIgnored(name, attributes, placeholderState, parentNode.IsSyncRoot());
++        var shouldBeIgnored = _itemExclusionFilter.ShouldBeIgnored(name, attributes, placeholderState, parentNode.IsSyncRoot(), PathFromSyncRoot);
++
++        // DA Drive: where the item's folder is below the sync folder's top, by the names the tree has for the folders above it.
++        string PathFromSyncRoot()
++        {
++            var names = new Stack<string>();
++            for (var above = parentNode; above is { IsRoot: false } && !above.IsSyncRoot(); above = above.Parent)
++            {
++                names.Push(above.Name);
++            }
++
++            return string.Join('/', names);
++        }
+ 
+         if (!shouldBeIgnored)
+         {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
+@@ -4,5 +4,5 @@ namespace Proton.Drive.Sdk.Sync.Adapter.UpdateDetection;
+ 
+ internal interface IItemExclusionFilter
+ {
+-    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot);
++    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string>? parentPath = null);
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+@@ -24,17 +24,35 @@ internal sealed class ItemExclusionFilter : IItemExclusionFilter
+ 
+     private readonly IReadOnlyCollection<string> _specialFolderNames;
+ 
+-    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames)
++    private readonly Func<string, bool, bool>? _exclude;
++
++    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames, Func<string, bool, bool>? exclude = null)
+     {
++        _exclude = exclude;
+         _specialFolderNames = specialFolderNames;
+     }
+ 
+-    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot)
++    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string>? parentPath = null)
+     {
+         return ShouldBeIgnored(name, attributes, placeholderState)
++               || IsExcludedByTheUser()
+                || (parentIsSyncRoot && ShouldBeIgnoredOnSyncRoot())
+             ;
+ 
++        // DA Drive: the user's rules are for paths from the sync folder's top (as a .gitignore's are), so the place of the
++        // item's folder is asked for; only where there are rules, as it is found by going up the tree.
++        bool IsExcludedByTheUser()
++        {
++            if (_exclude is null)
++            {
++                return false;
++            }
++
++            var above = parentIsSyncRoot ? string.Empty : parentPath?.Invoke() ?? string.Empty;
++
++            return _exclude(above.Length == 0 ? name : above + "/" + name, attributes.HasFlag(FileAttributes.Directory));
++        }
++
+         bool ShouldBeIgnoredOnSyncRoot()
+         {
+             // Special Proton Drive folders on the replica root are ignored
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
-@@ -25,6 +25,8 @@
-
+@@ -25,6 +25,9 @@ namespace Proton.Drive.Sdk.Sync.Agent;
+ 
  internal sealed class SyncAgentFactory
  {
-+    public Func<string, bool, bool, bool>? Exclude { get; init; }
++    /// <summary>DA Drive: whether the user's own rules leave an item out, by its path from the sync folder's top and whether it is a folder.</summary>
++    public Func<string, bool, bool>? Exclude { get; init; }
 +
      private const string NameClashConflictNamePattern = "{OriginalName} (# Name clash {CurrentDate} {RandomSuffix}C #){.Extension}";
      private const string DeleteConflictNamePattern = "{OriginalName} (# Delete conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
      private const string EditConflictNamePattern = "{OriginalName} (# Edit conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
-@@ -145,6 +147,7 @@
+@@ -145,6 +148,7 @@ internal sealed class SyncAgentFactory
              new EvenIdentitySource(),
              new FileNameFactory<long>(TempFileNamePattern),
              specialFolderNames,
@@ -20,7 +116,7 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs b/sync/
              _appConfig.MaxRemoteFileAccessRetryInterval,
              _appConfig.MaxFileRevisionCreationInterval,
              minDelayBeforeFileUpload: TimeSpan.Zero,
-@@ -191,6 +194,7 @@
+@@ -191,6 +195,7 @@ internal sealed class SyncAgentFactory
              new OddIdentitySource(),
              new FileNameFactory<long>(TempFileNamePattern),
              specialFolderNames,
@@ -28,45 +124,3 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs b/sync/
              _appConfig.MaxLocalFileAccessRetryInterval,
              maxFileRevisionCreationInterval: TimeSpan.Zero,
              _appConfig.MinDelayBeforeFileUpload,
-diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
---- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
-+++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
-@@ -88,6 +88,7 @@
-         IIdentitySource<long> contentVersionSource,
-         IFileNameFactory<TId> tempFileNameFactory,
-         IReadOnlyCollection<string> specialFolderNames,
-+        Func<string, bool, bool, bool>? exclude,
-         TimeSpan maxFileAccessRetryInterval,
-         TimeSpan maxFileRevisionCreationInterval,
-         TimeSpan minDelayBeforeFileUpload,
-@@ -177,7 +178,7 @@
-                 FileSystemTree),
-             excelTemporaryFileDetectionCounter);
-
--        var exclusionFilter = new ItemExclusionFilter(specialFolderNames);
-+        var exclusionFilter = new ItemExclusionFilter(specialFolderNames, exclude);
-
-         var operationExecutionPreparationStep = new PreparationStep<TId, TAltId>(
-             FileSystemTree,
-diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
---- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
-+++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
-@@ -24,13 +24,17 @@
-
-     private readonly IReadOnlyCollection<string> _specialFolderNames;
-
--    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames)
-+    private readonly Func<string, bool, bool, bool>? _exclude;
-+
-+    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames, Func<string, bool, bool, bool>? exclude = null)
-     {
-+        _exclude = exclude;
-         _specialFolderNames = specialFolderNames;
-     }
-
-     public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot)
-     {
-         return ShouldBeIgnored(name, attributes, placeholderState)
-+               || _exclude?.Invoke(name, attributes.HasFlag(FileAttributes.Directory), parentIsSyncRoot) == true
-                || (parentIsSyncRoot && ShouldBeIgnoredOnSyncRoot())
-             ;

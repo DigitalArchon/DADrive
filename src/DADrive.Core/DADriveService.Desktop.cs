@@ -174,12 +174,16 @@ public sealed partial class DADriveService
         }
 
         var entries = answer.Entries;
+        var syncRoot = folder.LocalPath;
+        var relative = Path.GetRelativePath(syncRoot, full);
+        relative = relative == "." ? string.Empty : relative;
         if (paused)
         {
             // Nothing in it is synced while its sync folder is paused: what is left out says why, and the rest says that.
             foreach (var entry in entries)
             {
-                items[entry.Name] = WithAvailability(LeftOutState(entry) ?? new ItemStateInfo(ItemState.NotSynced, "Not synced: its sync folder is paused."), entry, availability);
+                var path = relative.Length == 0 ? entry.Name : relative + "/" + entry.Name;
+                items[entry.Name] = WithAvailability(LeftOutState(entry) ?? ExcludedState(folder, path, entry.IsDirectory) ?? new ItemStateInfo(ItemState.NotSynced, "Not synced: its sync folder is paused."), entry, availability);
             }
 
             return new ItemStatesInfo(folderPath, items);
@@ -196,9 +200,6 @@ public sealed partial class DADriveService
             }
         }
 
-        var syncRoot = folder.LocalPath;
-        var relative = Path.GetRelativePath(syncRoot, full);
-        relative = relative == "." ? string.Empty : relative;
         lock (_lock)
         {
             var heldNames = HeldChangeNamesIn(folder.Id);
@@ -357,6 +358,11 @@ public sealed partial class DADriveService
             return leftOut;
         }
 
+        if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is { } folder && ExcludedState(folder, path, entry.IsDirectory) is { } excluded)
+        {
+            return excluded;
+        }
+
         var full = Path.Combine(syncRoot, path);
         var below = full + "/";
         if (_damaged.Any(d => d.Key.FolderId == folderId && (entry.IsDirectory ? FullPathOf(syncRoot, d.Value.Path).StartsWith(below, StringComparison.Ordinal) : FullPathOf(syncRoot, d.Value.Path) == full)))
@@ -387,6 +393,21 @@ public sealed partial class DADriveService
 
         return synced.TryGetValue(entry.Name, out var isSynced) ? new ItemStateInfo(isSynced ? ItemState.Synced : ItemState.Syncing) : null;
     }
+
+    /// <summary>
+    /// The mark of an item the folder's own rules leave out, naming the rule; null for one they do not. It had no mark at
+    /// all, and its folder said "Up to date" with the item on this computer only (review of 15 December).
+    /// </summary>
+    private ItemStateInfo? ExcludedState(Configuration.SyncFolder folder, string path, bool isFolder) =>
+        RulesOf(folder)?.Excluding(path, isFolder) is { } rule
+            ? new ItemStateInfo(ItemState.NotSynced, $"Not synced: this folder's rule \"{rule}\" leaves it out.")
+            : null;
+
+    /// <summary>The rules of each folder, read once for each way they are written.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, FolderRules?> _rulesRead = new(StringComparer.Ordinal);
+
+    private FolderRules? RulesOf(Configuration.SyncFolder folder) =>
+        folder.Exclusions is { } text ? _rulesRead.GetOrAdd(text, static rules => FolderRules.Parse(rules)) : null;
 
     /// <summary>The mark of an item sync leaves out on purpose, with why; null for one it does not.</summary>
     private static ItemStateInfo? LeftOutState(FolderEntries.Entry entry) => entry.LeftOut is FolderEntries.LeftOut.None ? null

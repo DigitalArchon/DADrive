@@ -273,16 +273,11 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     public Action<string, long, bool>? Matched { get; set; }
 
-    internal Func<string, bool, bool, bool>? Exclude { get; init; }
+    /// <summary>The folder's own rules for what is left out; null if it has none.</summary>
+    internal FolderRules? Exclude { get; init; }
 
-    private bool Excluded(string relativePath)
-    {
-        if (Exclude is null) return false;
-        var components = relativePath.Split('/');
-        for (var i = 0; i < components.Length; i++)
-            if (Exclude(components[i], i + 1 < components.Length, i == 0)) return true;
-        return false;
-    }
+    /// <summary>Whether a file here is left out by the folder's rules, its own or a folder's it is in.</summary>
+    private bool Excluded(string relativePath) => Exclude?.Excluding(relativePath, isFolder: false) is not null;
 
     /// <summary>
     /// How long a new file is kept back at most, written on still or not: then passed on as it is. <see cref="HoldAtMost"/>;

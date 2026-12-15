@@ -79,8 +79,8 @@
                      Text="An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code)." />
           <Expander Header="Exclude files and folders" IsVisible="{Binding IsPlain}" Margin="0,6,0,0">
             <StackPanel Spacing="6">
-              <TextBlock Classes="small wrap" Text="One name per line, case sensitive. Use *.log for files ending in .log, build/ for folders or /drafts/ at the top level. Matches stay out of sync in both directions. Set these rules when adding the folder." />
-              <TextBox Text="{Binding Exclusions}" AcceptsReturn="True" MaxLength="4096" MinHeight="64" MaxHeight="128" Watermark="*.log" />
+              <TextBlock Classes="small wrap" Text="Written as a .gitignore file is: one pattern per line, from the top of this folder. *.log leaves out every file ending in .log, build/ every folder named build, /drafts/ only the one at the top; a line starting with ! takes back what an earlier one left out, and # starts a comment. Names are case sensitive. What is left out is not synced either way, and DA Drive marks it as not synced. Set these rules when adding the folder." />
+              <TextBox Text="{Binding Exclusions}" AcceptsReturn="True" MaxLength="4096" MinHeight="64" MaxHeight="128" Watermark="*.log&#10;build/" />
             </StackPanel>
           </Expander>
           <CheckBox IsChecked="{Binding OnDemand}" IsEnabled="{Binding IsPlain}" Margin="0,6,0,0">
@@ -226,7 +226,7 @@
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
-                    <Expander Header="Excluded from sync" IsVisible="{Binding HasExclusions}">
+                    <Expander Header="Left out of sync (as in a .gitignore)" IsVisible="{Binding HasExclusions}">
                       <TextBlock Classes="wrap small" Text="{Binding ExclusionsText}" />
                     </Expander>
                     <TextBlock Classes="wrap small" Text="{Binding OnDemandText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding IsOnDemand}" />

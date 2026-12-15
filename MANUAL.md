@@ -173,11 +173,28 @@ in again first, then sign out).
 ### Sync folders
 
 **Exclude files and folders** is available when adding an ordinary or on-demand
-folder. Enter one name or pattern per line. Matching is case sensitive. Use
-`*.log` for names ending in .log, `?` for one character, `build/` for a directory
-at any depth and `/drafts/` for a directory immediately under the sync root.
-A name without a trailing slash matches both files and directories. Intermediate
-slashes are unsupported. There is a limit of 100 rules and 4,096 characters.
+folder. The rules are written as a `.gitignore` file is, and read as git reads one:
+
+- One pattern per line. A blank line, or one starting with `#`, says nothing.
+- A pattern without a slash, or with one only at its end, matches a name at any
+  depth: `*.log` leaves out every file ending in .log, `build/` every folder named
+  build.
+- A pattern with a slash at its beginning or in its middle is a path from the top
+  of the sync folder: `/drafts/` is only the folder at the top, `docs/*.pdf` only
+  the PDFs directly in the top folder docs.
+- A pattern ending in `/` is for folders only. `*` is any run of characters within
+  one name, `?` one character, `[a-z]` one of a set; `**/` at the start or
+  `/**/` in the middle stands for any number of folders, and `/**` at the end for
+  all that is inside.
+- A line starting with `!` takes back what an earlier one left out
+  (`*.log` then `!keep.log`). The last pattern that matches decides. What is
+  inside a folder that is left out is left out with it, whatever a later line
+  says, as in git.
+- Names are compared as written: capitals and small letters differ. A backslash
+  takes the next character as it is (`\#notes`).
+
+There is a limit of 100 rules and 4,096 characters. Your file manager marks what
+the rules leave out as not synced, naming the rule.
 
 The same rules apply to both sides of this sync pair. A match is outside sync,
 including everything inside an excluded directory. Moving a synced item outside

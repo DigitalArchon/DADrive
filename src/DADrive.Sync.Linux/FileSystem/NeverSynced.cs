@@ -30,11 +30,13 @@ internal static class NeverSynced
     /// Whether a file is as it was last synced (by its ID, size and time); null where that cannot be said. One that is
     /// not was saved here since (sync-failure review of 6 December, items 58 and 46): <see cref="Changed"/>.
     /// </param>
+    /// <param name="exclude">The folder's own rules (<see cref="WatchingState.Exclude"/>).</param>
+    /// <param name="relative">Where <paramref name="folder"/> is, from the sync folder's top: what the rules go by.</param>
     /// <param name="onDemand">
     /// Whether the folder is in the store of a folder with files on demand: a file whose content is not here is then
     /// synced by what it is (it holds nothing of its own).
     /// </param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool, bool>? exclude = null)
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool>? exclude = null, string relative = "")
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -65,7 +67,11 @@ internal static class NeverSynced
                 return "a link or a special file";
             }
 
-            if (exclude?.Invoke(name, entry.Kind == NodeKind.Directory, false) == true) return "an excluded item";
+            var path = relative.Length == 0 ? name : relative + "/" + name;
+            if (exclude?.Invoke(path, entry.Kind == NodeKind.Directory) == true)
+            {
+                return "an item this folder's rules leave out";
+            }
 
             if (IsLeftOutByTheEngine(name, entry.Kind == NodeKind.Directory))
             {
@@ -99,7 +105,7 @@ internal static class NeverSynced
                 }
 
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
-                if (FindIn(inner, device, cancellationToken, asSynced, onDemand, exclude) is { } below)
+                if (FindIn(inner, device, cancellationToken, asSynced, onDemand, exclude, path) is { } below)
                 {
                     return below;
                 }

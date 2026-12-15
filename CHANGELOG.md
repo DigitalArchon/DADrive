@@ -19,7 +19,8 @@ happens.
   the player needs are fetched, each checked first. Other files are downloaded when
   opened, as before. An optional encrypted cache reuses verified blocks, photo previews
   and metadata.
-- Choose name patterns to exclude when adding sync folders. Limit upload and
+- Choose what a sync folder leaves out when adding it, written as a `.gitignore` file is.
+  What is left out is marked as not synced in your file manager, with the rule. Limit upload and
   download speeds independently in Settings.
 - Register, browse and sync folders under Proton Computers.
 - Scroll the Photos timeline, select RAW and JPEG groups, compare original files
