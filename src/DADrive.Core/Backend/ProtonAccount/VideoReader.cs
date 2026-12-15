@@ -56,11 +56,19 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
         await ReadBlockAsync(position, token).ConfigureAwait(false)
             ?? throw new ServiceException("This format cannot be streamed. Download the file to play it.");
 
+    // Prefetch starts exactly at a verified block boundary. A seek may abandon it without
+    // ending the playback. Authentication failures still close the reader.
+    internal long EndOfBlock(long start) => media.Offsets[Array.BinarySearch(media.Offsets, start) + 1];
+
+    internal async Task<VideoBlock> PrefetchAsync(long start, CancellationToken token) =>
+        await ReadBlockAsync(start, token, speculative: true).ConfigureAwait(false)
+            ?? throw new ServiceException("This format cannot be streamed. Download the file to play it.");
+
     // A genuine, checked first block of an unsupported type may go back through normal hydration.
     // Authentication failures propagate to the caller, including when probing a new handle.
     internal Task<VideoBlock?> ProbeAsync(CancellationToken token) => ReadBlockAsync(0, token);
 
-    private async Task<VideoBlock?> ReadBlockAsync(long position, CancellationToken token)
+    private async Task<VideoBlock?> ReadBlockAsync(long position, CancellationToken token, bool speculative = false)
     {
         lock (_lock)
         {
@@ -116,6 +124,10 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
                 if (_closed) throw new ServiceException("This playback has ended.");
             }
             return new VideoBlock(_session, media.Offsets[^1], format, start, bytes);
+        }
+        catch (OperationCanceledException) when (speculative && token.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

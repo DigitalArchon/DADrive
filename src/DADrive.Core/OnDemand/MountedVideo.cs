@@ -37,7 +37,8 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
     private readonly Lock _gate = new();
     private VideoBlock _recent = first;
     private VideoBlock? _previous;
-    private Task<VideoBlock>? _ahead;
+    private sealed record Ahead(long Start, long End, CancellationTokenSource Stop, Task<VideoBlock> Read);
+    private Ahead? _ahead;
     private long _next = -1;
     private long _sequential;
     private bool _reading;
@@ -96,7 +97,9 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
             if (offset == _next && end >= boundary - lead && boundary < Size && _ahead is null
                 && !Contains(_previous, boundary))
             {
-                _ahead = PrefetchAsync(boundary);
+                var stop = CancellationTokenSource.CreateLinkedTokenSource(_end.Token);
+                stop.CancelAfter(_limit);
+                _ahead = new Ahead(boundary, reader.EndOfBlock(boundary), stop, reader.PrefetchAsync(boundary, stop.Token));
             }
             _next = end;
             return result;
@@ -123,12 +126,37 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
     {
         while (true)
         {
-            if (_ahead is { IsFaulted: true } or { IsCanceled: true } || (!Contains(_recent, offset) && !Contains(_previous, offset)))
+            if (_ahead?.Read.IsFaulted == true || (!Contains(_recent, offset) && !Contains(_previous, offset)))
             {
-                var block = _ahead is { } pending
-                    ? await pending.WaitAsync(token).ConfigureAwait(false)
-                    : await reader.ReadAsync(offset, token).ConfigureAwait(false);
-                _ahead = null;
+                VideoBlock block;
+                if (_ahead is { } pending)
+                {
+                    // The SDK reader is serial. Cancel an unrelated fetch and let it unwind
+                    // before reusing the manifest. Never suppress a verification error.
+                    var seek = offset < pending.Start || offset >= pending.End;
+                    if (seek && !pending.Read.IsCompleted)
+                        await pending.Stop.CancelAsync().WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        block = await pending.Read.WaitAsync(token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (seek && pending.Read.IsCanceled && !token.IsCancellationRequested)
+                    {
+                        continue;
+                    }
+                    finally
+                    {
+                        if (pending.Read.IsCompleted)
+                        {
+                            _ahead = null;
+                            pending.Stop.Dispose();
+                        }
+                    }
+                }
+                else
+                {
+                    block = await reader.ReadAsync(offset, token).ConfigureAwait(false);
+                }
                 _previous = _recent;
                 _recent = block;
             }
@@ -139,13 +167,6 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
                 return _recent;
             }
         }
-    }
-
-    private async Task<VideoBlock> PrefetchAsync(long offset)
-    {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_end.Token);
-        limit.CancelAfter(_limit);
-        return await reader.ReadAsync(offset, limit.Token).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -161,10 +182,13 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
 
     private void Release(Task cancelling)
     {
-        if (_ahead is not null)
+        if (_ahead is { } pending)
         {
-            _ = _ahead.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            _ = Task.WhenAll(cancelling, pending.Read).ContinueWith(task =>
+            {
+                _ = task.Exception;
+                pending.Stop.Dispose();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
         // Disposing the source before CancelAsync has run can discard the linked prefetch's callback.
         _ = cancelling.ContinueWith(task =>

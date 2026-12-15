@@ -55,6 +55,32 @@ public sealed class VideoRangeTests
     }
 
     [Fact]
+    public async Task Seeking_past_a_slow_read_ahead_cancels_it_and_reuses_the_verified_reader()
+    {
+        var requests = new List<int>();
+        var cancelled = false;
+        var media = new ProtonDriveClient.VerifiedMedia([0, 12, 24, 36], async (index, token) =>
+        {
+            requests.Add(index);
+            if (index == 1 && !cancelled)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(15), token); }
+                catch (OperationCanceledException) { cancelled = true; throw; }
+            }
+            return Header;
+        });
+        var reader = new VideoReader(media, SHA1.HashData([.. Header, .. Header, .. Header]));
+        using var stream = new MountedVideo(Open, reader, await reader.ReadAsync(0, Ct), () => true, () => { });
+        await stream.ReadAsync(0, 4, Ct);
+        await stream.ReadAsync(4, 4, Ct);
+        Assert.Equal([0, 1], requests);
+        Assert.Equal(Header[1..4], (await stream.ReadAsync(25, 3, Ct).WaitAsync(TimeSpan.FromSeconds(2), Ct)).ToArray());
+        Assert.True(cancelled);
+        Assert.Equal(Header, (await stream.ReadAsync(12, 12, Ct)).ToArray());
+        Assert.Equal([0, 1, 2, 1], requests);
+    }
+
+    [Fact]
     public async Task Closing_cancels_the_speculative_read_and_releases_the_slot_once()
     {
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
