@@ -243,6 +243,11 @@ internal sealed partial class FakeDrive
 
         var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
 
+        if (parts is ["drive", "devices"]) return Computers(method, json);
+        if (parts is ["drive", "shares", ComputerShare, ..] && parts.Length > 3) parts[2] = ShareId;
+        if (parts is ["drive", "volumes", VolumeId, "links", ComputerRoot, "context"])
+            return Ok(new JsonObject { ["ContextShareID"] = ComputerShare });
+
         if ((PhotosAnswer(method, parts, query, json) ?? FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json) ?? DocsAnswer(method, parts)) is { } sharing)
         {
             return sharing;
@@ -441,7 +446,7 @@ internal sealed partial class FakeDrive
             ["Locked"] = false,
             ["CreateTime"] = now,
             ["ModifyTime"] = now,
-            ["LinkID"] = RootId,
+            ["LinkID"] = shareId == ComputerShare ? ComputerRoot : RootId,
             ["LinkType"] = 1,
             ["Key"] = share.Key,
             ["Passphrase"] = share.Passphrase,
@@ -463,6 +468,38 @@ internal sealed partial class FakeDrive
                 ["Unlockable"] = true,
             }),
         };
+    }
+
+    private const string ComputerShare = "computer-share";
+    private const string ComputerRoot = "computer-root";
+    private HttpResponseMessage Computers(string method, JsonObject? json)
+    {
+        if (method == "GET")
+        {
+            var devices = new JsonArray();
+            if (_nodes.ContainsKey(ComputerRoot)) devices.Add(new JsonObject
+            {
+                ["Device"] = new JsonObject { ["DeviceID"] = "pc", ["VolumeID"] = VolumeId, ["Type"] = 3, ["CreateTime"] = Now() },
+                ["Share"] = new JsonObject { ["ShareID"] = ComputerShare, ["LinkID"] = ComputerRoot },
+            });
+            return Ok(new JsonObject { ["Devices"] = devices });
+        }
+        var share = json!["Share"]!.AsObject();
+        var link = json["Link"]!.AsObject();
+        if (json["Device"]!["Type"]!.GetValue<int>() != 3) throw new InvalidOperationException();
+        OtherShares[ComputerShare] = new ShareRecord
+        {
+            Key = Text(share, "Key")!, Passphrase = Text(share, "Passphrase")!, PassphraseSignature = Text(share, "PassphraseSignature")!,
+            AddressId = Text(share, "AddressID")!, AddressKeyId = Text(share, "AddressKeyID")!, CreatorEmail = _ownerEmail(),
+        };
+        Add(new Node
+        {
+            Id = ComputerRoot, ParentId = null, Type = LinkType.Folder, State = LinkState.Active, SharedAs = ComputerShare,
+            Name = Text(link, "Name")!, NodeKey = Text(link, "NodeKey")!, NodePassphrase = Text(link, "NodePassphrase")!,
+            NodePassphraseSignature = Text(link, "NodePassphraseSignature"), NodeHashKey = Text(link, "NodeHashKey"),
+            SignatureEmail = _ownerEmail(), NameSignatureEmail = _ownerEmail(),
+        });
+        return Ok(new JsonObject { ["Device"] = new JsonObject { ["DeviceID"] = "pc", ["ShareID"] = ComputerShare, ["LinkID"] = ComputerRoot } });
     }
 
     private HttpResponseMessage MyFiles()

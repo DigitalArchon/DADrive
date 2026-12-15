@@ -2039,6 +2039,7 @@ public sealed partial class DADriveService
 
     /// <summary>A Drive client with no records layer: the record files themselves are not recorded.</summary>
     private static IFileSystemClient<string> RawClient(IDriveBackend backend) =>
+        backend is Backend.ProtonAccount.ProtonDriveBackend proton ? proton.RoutedClient() :
         backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, backend.ShareId));
 
     private static string FileNameOf(Guid computer, RecordsFileKind kind) =>

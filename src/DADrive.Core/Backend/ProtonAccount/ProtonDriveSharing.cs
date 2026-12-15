@@ -1284,7 +1284,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         return await Client().GetVerifiedThumbnailAsync(uid, cancellationToken).ConfigureAwait(false);
     }
 
-    private ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
+    internal ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
 
     private static string KeyPackets(PgpSessionKey sessionKey, PgpPublicKey key)
     {

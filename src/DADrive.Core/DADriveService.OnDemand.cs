@@ -572,6 +572,7 @@ public sealed partial class DADriveService
     /// </summary>
     public async Task<FolderInfo> AddOnDemandFolderAsync(string shownPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, string? exclusions = null)
     {
+        if (remoteFolderId == Methods.Computers) throw new ServiceException("Choose a folder inside a computer.");
         exclusions = FolderRules.Normalize(exclusions);
         ThrowIfOtherAccount();
         if (MountTable.FindFuse3() is null)
@@ -619,7 +620,7 @@ public sealed partial class DADriveService
                 throw new ServiceException(storeProblem);
             }
 
-            var folder = new SyncFolder(id, store, root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, MountPath: shown, Exclusions: exclusions);
+            var folder = new SyncFolder(id, store, root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, MountPath: shown, Exclusions: exclusions, ComputerShare: ComputerShare(remoteFolderId), ComputerRoot: ComputerRoot(remoteFolderId));
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);

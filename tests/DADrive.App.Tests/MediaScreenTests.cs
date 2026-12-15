@@ -11,6 +11,28 @@ namespace DADrive.App.Tests;
 public sealed class MediaScreenTests
 {
     [Fact]
+    public Task Search_opens_the_containing_folder_and_computers_go_back_to_my_files() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var drive = new DriveViewModel(service, _ => { });
+        var item = new DriveItemInfo("id", "place", "notes.txt", false, 4, null);
+        service.Drive["root"] = [];
+        service.Drive["place"] = [item];
+        service.Drive["search"] = [item with { SearchPath = [new("root", "My files"), new("place", "Here")] }];
+        service.Drive[Methods.Computers] = [new("pc", Methods.Computers, "Desk", true, null, null)];
+        await drive.ShownAsync();
+        drive.SearchName = "notes";
+        await drive.SearchCommand.ExecuteAsync(null);
+        await drive.LocateCommand.ExecuteAsync(Assert.Single(drive.Results));
+        Assert.Equal("notes.txt", drive.Selected?.Name);
+        await drive.ShowComputersCommand.ExecuteAsync(null);
+        Assert.True(drive.AtComputers);
+        Assert.False(drive.CanWriteHere);
+        await drive.ShowMyFilesCommand.ExecuteAsync(null);
+        Assert.Equal("place", drive.CurrentId);
+    });
+
+    [Fact]
     public Task Gallery_pages_and_filters_never_leave_hidden_targets_selected() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

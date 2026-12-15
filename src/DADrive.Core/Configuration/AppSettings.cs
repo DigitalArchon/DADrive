@@ -98,7 +98,7 @@ public sealed record AppSettings
 /// up to date, and then it is stopped (<see cref="Paused"/>), with its engine's records kept, until the user brings it
 /// up to date again. Nothing on this computer is ever changed by it. Null for a sync folder.
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null, SyncArchive? Archive = null, string? Exclusions = null)
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null, string? MountPath = null, string? Removing = null, SyncArchive? Archive = null, string? Exclusions = null, string? ComputerShare = null, string? ComputerRoot = null)
 {
     public const string RemovingKeeping = "keep";
 

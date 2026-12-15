@@ -97,6 +97,10 @@
             <TextBox Text="{Binding NewFolderName}" Watermark="Name of the new folder" />
           </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding PicksDriveFolder}">
+          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsPlain}">
+            <Button Content="My files" Command="{Binding Picker.MyFilesCommand}" />
+            <Button Content="Computers" Command="{Binding Picker.ComputersCommand}" />
+          </StackPanel>
           <ItemsControl ItemsSource="{Binding Picker.Path}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>

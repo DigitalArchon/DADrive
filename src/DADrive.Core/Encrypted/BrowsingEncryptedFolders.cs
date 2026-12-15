@@ -62,6 +62,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
 
     private readonly IFileSystemClient<string> _drive;
     private readonly string _driveRootId;
+    internal Func<string, bool>? ComputerRoot { get; init; }
     private readonly Func<string, EncryptedFolder?> _keptHere;
     private readonly Func<DADriveCode?> _code;
     private readonly Func<string, string?>? _insideHere;
@@ -374,6 +375,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
                 return Found(found);
             }
 
+            if (info.ParentId is null or "" && ComputerRoot?.Invoke(current) == true) return null;
             if (atTop)
             {
                 // No header seen: plain only where this computer knows so for good. A server that hid the header of an

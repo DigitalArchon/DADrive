@@ -72,7 +72,9 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
         var sharing = new ProtonDriveSharing(api, account.VolumeId);
-        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, sharing, new ProtonDocsReader(api, account.VolumeId), photos: new ProtonPhotos(api));
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, sharing, new ProtonDocsReader(api, account.VolumeId), photos: new ProtonPhotos(api),
+            computerClient: share => FileSystemClients.CreateClient(new FileSystemClientParameters(account.VolumeId, share)),
+            myShare: account.ShareId, myRoot: account.RootLinkId);
 
         // An item signed by someone not proven an editor of one of the user's shares has the shares looked through first.
         if (api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() is TrustedAddressKeys keys)
@@ -551,13 +553,16 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return new ReleaseResult(asked, tried, gone, cutShort) { Passed = passed };
     }
 
+    internal IFileSystemClient<string> RoutedClient() => ((ProtonDriveBrowser)Browser).Route(
+        FileSystemClients.CreateClient(new FileSystemClientParameters(_account.VolumeId, _account.ShareId)));
+
     private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)
     {
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
 
         lock (_browserLock)
         {
-            return _browserClient ??= _browserLayer(FileSystemClients.CreateClient(new FileSystemClientParameters(_account.VolumeId, _account.ShareId)));
+            return _browserClient ??= _browserLayer(RoutedClient());
         }
     }
 

@@ -75,6 +75,9 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
         }
     }
 
+    [RelayCommand] private Task ComputersAsync() => StartAsync(new Crumb(Methods.Computers, "Computers"));
+    [RelayCommand] private Task MyFilesAsync() => StartAsync();
+
     [RelayCommand]
     private async Task OpenAsync(DriveItemInfo folder)
     {

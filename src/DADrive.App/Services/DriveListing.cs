@@ -19,6 +19,9 @@ public static class DriveListing
     public static Task<string?> ReadAsync(IServiceClient service, string folderId, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
         ReadAsync(service, () => service.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(folderId)), onItems, cancellationToken);
 
+    public static Task<string?> SearchAsync(IServiceClient service, string query, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken token) =>
+        ReadAsync(service, () => service.CallAsync<int>(Methods.StartSearch, new RemoteIdRequest(query), cancellationToken: token), onItems, token);
+
     /// <summary>Reads the Drive's trash the same way: the items that were moved there, as they come.</summary>
     public static Task<string?> ReadTrashAsync(IServiceClient service, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
         ReadAsync(service, () => service.CallAsync<int>(Methods.StartTrashListing), onItems, cancellationToken);
@@ -33,7 +36,7 @@ public static class DriveListing
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var page = await service.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, from))
+                var page = await service.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, from), cancellationToken: cancellationToken)
                     ?? throw new ServiceException("The listing was not understood");
 
                 if (page.Items.Count > 0)

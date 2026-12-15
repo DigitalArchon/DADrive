@@ -625,7 +625,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// An encrypted folder whose key this computer does not have (its header does not open with the DA Drive code here):
 /// what is in it is held. One with a code of its own (an archive's) is opened with <see cref="Methods.UnlockDriveFolder"/>.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false, string? PhotoMatch = null);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false, string? PhotoMatch = null, DrivePlaceInfo[]? SearchPath = null);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -701,6 +701,9 @@ public static class Methods
     public const string Ping = "ping";
 
     /// <summary>Starts reading a Drive folder (<see cref="RemoteIdRequest"/>); answers with the listing's number at once.</summary>
+    public const string Computers = "computers:root";
+    public const string RegisterComputer = "registerComputer";
+    public const string StartSearch = "startSearch";
     public const string StartListing = "startListing";
 
     /// <summary>What a listing has read since a given item (<see cref="ListingPageRequest"/>): a <see cref="ListingPage"/>.</summary>

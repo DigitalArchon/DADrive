@@ -39,6 +39,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(MemoryUse.Report(asked.Compact, asked.Trim));
             }
 
+            case Methods.StartSearch:
+                return Protocol.ToNode(service.StartSearch(Params<RemoteIdRequest>().Id));
+            case Methods.RegisterComputer:
+                return Protocol.ToNode(await service.RegisterComputerAsync(Params<RemoteIdRequest>().Id, ct));
             case Methods.StartListing:
                 return Protocol.ToNode(service.StartListing(Params<RemoteIdRequest>().Id));
 

@@ -519,7 +519,7 @@ public sealed class FolderSync : IAsyncDisposable
         {
             var records = _contentWitness as Integrity.ContentRecords;
             var late = new LateAdoption(
-                () => guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
+                () => guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _folder.ComputerShare ?? _backend.ShareId)),
                 _folder.RemoteFolderId,
                 _folder.LocalPath,
                 (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
@@ -598,7 +598,7 @@ public sealed class FolderSync : IAsyncDisposable
             Remote =
             {
                 VolumeId = _backend.VolumeId,
-                ShareId = _backend.ShareId,
+                ShareId = _folder.ComputerShare ?? _backend.ShareId,
                 RootLinkId = _folder.RemoteFolderId,
                 RootItemName = _folder.RemoteFolderName,
                 InternalVolumeId = RemoteVolumeId,
@@ -978,7 +978,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         // Only looked at, not shown to the engine (see RecordsGate.OnlyLooking).
         using var looking = Records.RecordsGate.OnlyLooking();
-        var client = remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId));
+        var client = remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _folder.ComputerShare ?? _backend.ShareId));
         await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(_folder.RemoteFolderId), cancellationToken).ConfigureAwait(false))
         {
             if (child.Name == DADrive.Encryption.FolderHeader.FileName && !child.Attributes.HasFlag(FileAttributes.Directory))
@@ -1462,7 +1462,7 @@ public sealed class FolderSync : IAsyncDisposable
                         localFiles.CreateClassicClient(),
                         _folder.LocalPath,
                         _folder.LocalFolderId,
-                        remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
+                        remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _folder.ComputerShare ?? _backend.ShareId)),
                         _folder.RemoteFolderId,
                         _stateDirectory,
                         _contentWitness,

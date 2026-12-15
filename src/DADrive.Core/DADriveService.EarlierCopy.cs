@@ -345,7 +345,7 @@ public sealed partial class DADriveService
             }
 
             Directory.CreateDirectory(comparison, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            IFileSystemClient<string>? onDrive = taken.Encrypted ? null : backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, backend.ShareId));
+            IFileSystemClient<string>? onDrive = taken.Encrypted ? null : backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, taken.ComputerShare ?? backend.ShareId));
             var adoption = onDrive is null
                 ? null
                 : await Adoption.CompareAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, comparison, null, null, stop.Token).ConfigureAwait(false);

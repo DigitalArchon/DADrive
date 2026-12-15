@@ -129,6 +129,7 @@ internal sealed class FakeService : IServiceClient
             Methods.DriveRoot => "root",
             Methods.DriveThumbnail => Thumbnails.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
+            Methods.StartSearch => StartListing("search"),
             Methods.StartListing => StartListing(((RemoteIdRequest)parameters!).Id),
             Methods.StartTrashListing => StartTrashListing(),
             Methods.RestoreFromTrash or Methods.DeleteFromTrash => OutOfTrash((RemoteIdsRequest)parameters!),

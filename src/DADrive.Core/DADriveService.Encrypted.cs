@@ -1990,7 +1990,10 @@ public sealed partial class DADriveService
             () => _code,
             id => _insideOf.TryGetValue(id, out var root) && root.Length > 0 ? root : null,
             topKnown: TopFolderKnown,
-            headerAtTop: id => TopAnswers.Set(id, encrypted: true, "header"));
+            headerAtTop: id => TopAnswers.Set(id, encrypted: true, "header"))
+        {
+            ComputerRoot = id => backend.Browser is Backend.ProtonAccount.ProtonDriveBrowser browser && browser.ComputerRoot(id) == id,
+        };
         lock (_lock)
         {
             _browsing = browsing;

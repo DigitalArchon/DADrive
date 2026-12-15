@@ -1100,6 +1100,12 @@ public sealed partial class FoldersViewModel : PageViewModel
         }
         else if (Step == 2)
         {
+            if (Kind == FolderKind.Plain && Picker.Path.FirstOrDefault()?.Id == Methods.Computers &&
+                (Picker.Path.Count == 1 || Picker.Path.Count == 2 && Picker.Selected is null))
+            {
+                Report("Open a computer and choose or create a folder inside it.");
+                return;
+            }
             Step = 3;
             KeptCode = false;
             AsksKeptCode = Kind == FolderKind.NewEncrypted && !Folders.Any(folder => folder.IsEncrypted);
@@ -1109,7 +1115,7 @@ public sealed partial class FoldersViewModel : PageViewModel
                 // Nothing to compare: the place is empty, and the service says so when it is not.
                 PreviewProblem = null;
                 PreviewText = $"Everything in \"{DisplayText.Name(ChosenLabel)}\" is listed in this folder, with its size and date, and nothing is downloaded yet. "
-                    + "Opening a file usually downloads and checks it in full. Large videos can play directly from your Drive. Choose Keep on this computer to watch offline. What you save or change here goes up as in any sync folder.\n\n"
+                    + "Reading a large file can fetch just the verified blocks you need. Changing it downloads the full file. Choose Keep on this computer to watch offline. What you save or change here goes up as in any sync folder.\n\n"
                     + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
                     + "Showing the folder needs your distribution's fuse3 package.";
                 CanAdd = true;

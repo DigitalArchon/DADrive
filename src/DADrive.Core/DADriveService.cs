@@ -1416,6 +1416,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="archive">For an archive (made by <see cref="ArchiveFolderAsync"/>): what is kept of it beside the folder.</param>
     public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, SyncArchive? archive = null, string? exclusions = null)
     {
+        if (remoteFolderId == Methods.Computers) throw new ServiceException("Choose a folder inside a computer.");
         exclusions = FolderRules.Normalize(exclusions);
         ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1455,7 +1456,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Given up meanwhile (Cancel in the wizard): nothing is saved.
             cancellationToken.ThrowIfCancellationRequested();
             var id = FirstUnusedFolderId(_folders.NextId);
-            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Archive: archive, Exclusions: exclusions);
+            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Archive: archive, Exclusions: exclusions, ComputerShare: ComputerShare(remoteFolderId), ComputerRoot: ComputerRoot(remoteFolderId));
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);
@@ -3389,6 +3390,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.CheckEditorRoles = _settings.CheckEditorRoles;
         if (backend is ProtonDriveBackend proton) proton.SetTransferRates(_settings.UploadKiB, _settings.DownloadKiB);
 
+        if (backend.Browser is ProtonDriveBrowser devices && _folders.AccountId == backend.AccountId)
+            foreach (var folder in _folders.Folders) devices.RememberComputer(folder.RemoteFolderId, folder.ComputerShare, folder.ComputerRoot);
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
 
         try

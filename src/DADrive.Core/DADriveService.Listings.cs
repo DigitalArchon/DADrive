@@ -107,7 +107,7 @@ public sealed partial class DADriveService
         item.TrashedUtc,
         item.Location,
         item.Held || Backend.ProtonAccount.ProtonPhotos.Owns(item.Id) ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder), item.SharedEditor, item.Favourite,
-        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain, item.PhotoMatch);
+        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain, item.PhotoMatch, item.SearchPath);
 
     public ListingPage ListingPage(int listingId, int from)
     {
@@ -126,7 +126,7 @@ public sealed partial class DADriveService
             while (count < ListingPageSize && start + count < listing.Items.Count)
             {
                 var item = listing.Items[start + count];
-                chars += item.Id.Length + item.ParentId.Length + item.Name.Length;
+                chars += item.Id.Length + item.ParentId.Length + item.Name.Length + (item.SearchPath?.Sum(p => p.Name.Length + p.Id.Length + 32) ?? 0);
                 if (count > 0 && chars > ListingPageChars)
                 {
                     break;

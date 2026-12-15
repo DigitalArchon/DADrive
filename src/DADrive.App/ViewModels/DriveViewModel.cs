@@ -388,7 +388,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(DateColumn), nameof(CanPlay), nameof(CanViewPicture), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
+            foreach (var name in (string[])[nameof(AtComputers), nameof(InComputers), nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(DateColumn), nameof(CanPlay), nameof(CanViewPicture), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
             {
                 OnPropertyChanged(name);
             }
@@ -668,7 +668,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool InSharedTop => InShared && Path.Count == 1;
 
     /// <summary>A folder of the user's own Drive is shown: everything can be done in it.</summary>
-    public bool InOwnFolder => !InTrash && !InShared && !InSharedByMe && !InPhotos;
+    public bool InOwnFolder => !InTrash && !InShared && !InSharedByMe && !InPhotos && !AtComputers;
 
     /// <summary>What stands for "Shared by me" at the start of the path: no item of a Drive has this ID.</summary>
     internal const string SharedByMeRoot = "shared-by-me";
@@ -677,10 +677,10 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool InSharedByMe => Path.Count > 0 && Path[0].Id == SharedByMeRoot;
 
     /// <summary>"Shared with me" or "Shared by me" is shown: "My files" leads back.</summary>
-    public bool AwayFromMyFiles => InShared || InSharedByMe || InPhotos;
+    public bool AwayFromMyFiles => InShared || InSharedByMe || InPhotos || InComputers;
 
     /// <summary>Share… is offered: in a folder of the user's own, and in "Shared by me".</summary>
-    public bool CanShareHere => InOwnFolder || InSharedByMe;
+    public bool CanShareHere => InOwnFolder && !InComputers || InSharedByMe;
 
     /// <summary>The IDs of what the user shares, as last read: what the list marks as shared.</summary>
     private HashSet<string> _sharedIds = new(StringComparer.Ordinal);
@@ -1618,7 +1618,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedIsFile => !InTrash && Selection.Any(item => !item.IsFolder);
 
     /// <summary>There is something to download in what is selected: a file, or a folder that can be read here.</summary>
-    public bool CanDownload => !InTrash && Selection.Any(item => item.CanBeDownloaded);
+    public bool CanDownload => !AtComputers && !InTrash && Selection.Any(item => item.CanBeDownloaded);
 
     /// <summary>The one item selected is a Proton Doc or Sheet: it can be opened in the browser.</summary>
     public bool SelectedIsDocument => !InTrash && Selected is { IsDocument: true, IsHeld: false };
@@ -2041,7 +2041,7 @@ public sealed partial class DriveViewModel : PageViewModel
     }
 
     /// <summary>Anything but an item with one of the user's own names and something else under it: that one stays where it is.</summary>
-    public bool SelectedCanMove => Selection.Count > 0 && Selection.All(item => !item.IsContentNotOurs);
+    public bool SelectedCanMove => !InComputers && Selection.Count > 0 && Selection.All(item => !item.IsContentNotOurs);
 
     public bool IsConfirmingEncrypt => Mode == "encrypt";
 
@@ -2219,6 +2219,9 @@ public sealed partial class DriveViewModel : PageViewModel
 
         if (!state.Account.SignedIn)
         {
+            CloseSearch();
+            ComputerName = "";
+            _ownPath.Clear();
             StopVideo();
             SignedOut?.Invoke();
             ResetPhotoView();

@@ -18,7 +18,7 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <param name="clientAsync">Gives the client once there is a started session to use it with.</param>
 /// <param name="hasNameAsync">Asks whether a folder holds something of a name, without reading the folder.</param>
 /// <param name="versions">Lists and fetches the versions the Drive keeps of a file.</param>
-internal sealed class ProtonDriveBrowser(
+internal sealed partial class ProtonDriveBrowser(
     Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync,
     Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null,
     IDriveVersions? versions = null,
@@ -26,7 +26,9 @@ internal sealed class ProtonDriveBrowser(
     Func<string, CancellationToken, Task<string?>>? documentKindAsync = null,
     ProtonDriveSharing? sharing = null,
     ProtonDocsReader? docs = null,
-    ProtonPhotos? photos = null) : IDriveBrowser
+    ProtonPhotos? photos = null,
+    Func<string, IFileSystemClient<string>>? computerClient = null,
+    string? myShare = null, string? myRoot = null) : IDriveBrowser
 {
     /// <summary>Proton Photos, for the IDs that are its (see <see cref="ProtonPhotos.Owns"/>).</summary>
     internal ProtonPhotos Photos => photos ?? throw new NotSupportedException("This Drive has no Photos");
@@ -589,6 +591,12 @@ internal sealed class ProtonDriveBrowser(
     public async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (folderId == Methods.Computers)
+        {
+            await foreach (var device in DevicesAsync(cancellationToken).ConfigureAwait(false)) yield return device;
+            yield break;
+        }
+
         if (ProtonPhotos.Owns(folderId))
         {
             await foreach (var photo in Photos.EnumerateAsync(folderId, cancellationToken).ConfigureAwait(false))
