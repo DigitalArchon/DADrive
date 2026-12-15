@@ -48,8 +48,9 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
     private const string Printed = Check + "exec \"$@\"";
     private const string ThenPrinted = Check + "\"$@\" && exec cat /tmp/thumbnail.png";
 
-    internal static bool IsVideo(string extension) => extension is ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
-    internal static bool IsImage(string extension) => extension is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".avif" or ".heic";
+    internal static bool IsVideo(string extension) => extension is ".ts" or ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
+    internal static bool IsImage(string extension) => extension is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".avif" or ".heic"
+        or ".dng" or ".arw" or ".cr2" or ".cr3" or ".nef" or ".orf" or ".raf" or ".rw2" or ".heif";
 
     public async Task<ReadOnlyMemory<byte>?> TryGenerateThumbnailAsync(string filePath, int pixels, int maxBytes, CancellationToken cancellationToken)
     {

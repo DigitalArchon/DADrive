@@ -21,6 +21,8 @@ public sealed record AppSettings
     /// <summary>Whether everything is logged in full, for troubleshooting. Off unless the user turns it on: it names files and the account.</summary>
     public bool DetailedLog { get; init; }
 
+    public int CacheGiB { get; init; }
+
     public int DamageCheckDays { get; init; } = 30;
     public bool FasterDamageCheck { get; init; }
 
@@ -41,6 +43,7 @@ public sealed record AppSettings
 
     public AppSettings Validated() => this with
     {
+        CacheGiB = Math.Clamp(CacheGiB, 0, 65536),
         DamageCheckDays = Math.Clamp(DamageCheckDays, 1, 365),
         JournalRetentionDays = Math.Clamp(JournalRetentionDays, 1, 3650),
         MassRemovalThreshold = Math.Clamp(MassRemovalThreshold, 1, 1_000_000),

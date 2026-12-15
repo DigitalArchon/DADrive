@@ -280,7 +280,13 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
         }
 
         var stat = LinuxFs.Describe(file);
-        store.ContentWitness?.Saw(id, stat.Size, stat.LastWriteTimeUtc, hashes);
+        var witness = store.ContentWitness;
+        witness?.Saw(id, stat.Size, stat.LastWriteTimeUtc, hashes);
+        if (store.LimitDownloads?.Invoke() == true &&
+            witness?.RecordedContent(id, stat.Size, stat.LastWriteTimeUtc) is { } record && record.Sha256 == hashes.Sha256)
+        {
+            DownloadCache.NoteDownload(file, record.RecordedTicks);
+        }
         logger.LogInformation("A file of a folder with files on demand was fetched ({Size} bytes)", size);
     }
 

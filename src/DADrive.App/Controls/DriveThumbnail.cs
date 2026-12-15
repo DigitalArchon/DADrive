@@ -34,13 +34,14 @@ public sealed class DriveThumbnail : Image
     {
         Clear();
         if (DataContext is not DriveItemViewModel { MayHaveThumbnail: true } item ||
-            this.FindAncestorOfType<DriveView>()?.DataContext is not DriveViewModel drive) return;
+            (this.FindAncestorOfType<DriveView>()?.DataContext ?? this.FindAncestorOfType<PhotoViewer>()?.Drive) is not DriveViewModel drive) return;
         using var request = new CancellationTokenSource();
         _request = request;
         try
         {
             if (await drive.ReadThumbnailAsync(item, request.Token) is not { } bytes) return;
-            var bitmap = await Task.Run(() => Decode(bytes), request.Token);
+            var width = Width > 32 ? 128 : 64;
+            var bitmap = await Task.Run(() => Decode(bytes, width), request.Token);
             if (request.IsCancellationRequested) bitmap?.Dispose();
             else Source = _bitmap = bitmap;
         }
@@ -48,12 +49,14 @@ public sealed class DriveThumbnail : Image
         finally { if (ReferenceEquals(_request, request)) _request = null; }
     }
 
-    private static Bitmap? Decode(byte[] bytes)
+    internal static Bitmap? Decode(byte[] bytes, int width = 0)
     {
         using var data = SKData.CreateCopy(bytes);
         using var codec = SKCodec.Create(data);
         if (codec is null || codec.Info.Width is <= 0 or > 2048 || codec.Info.Height is <= 0 or > 2048 ||
             codec.EncodedFormat is not (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png or SKEncodedImageFormat.Webp)) return null;
-        return Bitmap.DecodeToWidth(new MemoryStream(bytes, writable: false), 64);
+        using var stream = new MemoryStream(bytes, writable: false);
+        if (width == 0 || Math.Max(codec.Info.Width, codec.Info.Height) <= width) return new Bitmap(stream);
+        return codec.Info.Width > codec.Info.Height ? Bitmap.DecodeToWidth(stream, width) : Bitmap.DecodeToHeight(stream, width);
     }
 }

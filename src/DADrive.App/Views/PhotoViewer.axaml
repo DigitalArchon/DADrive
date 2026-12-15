@@ -1,0 +1,45 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:DADrive.App.Controls"
+        xmlns:vm="using:DADrive.App.ViewModels"
+        xmlns:services="using:DADrive.App.Services"
+        x:Class="DADrive.App.Views.PhotoViewer"
+        Title="Photo previews · DA Drive" Width="980" Height="740" MinWidth="560" MinHeight="380"
+        WindowStartupLocation="CenterOwner" Background="#111316" Foreground="#F6F6F6">
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="18,12" RowSpacing="10">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock Name="Caption" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock Name="Details" Foreground="#C3C7CF" FontSize="13" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+      <Button Grid.Column="1" Content="Close" Click="CloseViewer" />
+    </Grid>
+    <Panel Grid.Row="1">
+      <Image Name="Picture" Stretch="Uniform" />
+      <TextBlock Name="Message" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
+    </Panel>
+    <StackPanel Grid.Row="2" HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
+      <Button Name="Previous" Content="← Previous" Click="GoBack" />
+      <Button Name="Slide" Content="Slideshow" Click="Toggle" />
+      <Button Name="Next" Content="Next →" Click="GoForward" />
+    </StackPanel>
+    <ListBox Grid.Row="3" Name="Strip" Background="Transparent" Height="90"
+             ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+      <ListBox.ItemsPanel>
+        <ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+      </ListBox.ItemsPanel>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:DriveItemViewModel">
+          <Border Width="90" Height="60" Background="#262930" CornerRadius="3" ClipToBounds="True"
+                  ToolTip.Tip="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}">
+            <Panel>
+              <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" FontSize="11"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#C3C7CF" />
+              <controls:DriveThumbnail Width="90" Height="60" Stretch="UniformToFill" />
+            </Panel>
+          </Border>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </Grid>
+</Window>

@@ -107,7 +107,7 @@ public sealed partial class DADriveService
         item.TrashedUtc,
         item.Location,
         item.Held || Backend.ProtonAccount.ProtonPhotos.Owns(item.Id) ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder), item.SharedEditor, item.Favourite,
-        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id));
+        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain);
 
     public ListingPage ListingPage(int listingId, int from)
     {

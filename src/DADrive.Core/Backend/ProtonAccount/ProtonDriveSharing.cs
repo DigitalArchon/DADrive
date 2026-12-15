@@ -1259,6 +1259,23 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         return await Client().GetNodeSharingSecretsAsync(uid, cancellationToken).ConfigureAwait(false);
     }
 
+    internal NodeUid OwnUid(string id) => NodeUid.Parse($"{volumeId}~{id}");
+
+    internal async Task<byte[]?> PreviewAsync(NodeUid uid, CancellationToken token) =>
+        await Client().GetVerifiedPreviewAsync(uid, token).ConfigureAwait(false);
+
+    internal async Task<VideoReader> VideoAsync(NodeUid uid, string? revision, CancellationToken token)
+    {
+        var client = Client();
+        if (await client.GetNodeAsync(uid, token).ConfigureAwait(false) is not FileNode file || revision is null ||
+            file.ActiveRevision.Uid.ToString() != revision)
+        {
+            throw new ServiceException("The video has changed. Refresh the list and try again.");
+        }
+
+        return await VideoReader.OpenAsync(client, file, token).ConfigureAwait(false);
+    }
+
     public async Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken)
     {
         var foreign = ProtonDriveBrowser.IsSharedWithMe(id);

@@ -90,6 +90,15 @@ public sealed partial class DriveView : UserControl
         {
             model.OpenCommand.Execute(folder);
         }
+        else if (Model is { CanViewPicture: true }) ViewPictures(sender, e);
+        else if (Model is { CanPlay: true } video) video.PlayVideoCommand.Execute(null);
+    }
+
+    private async void ViewPictures(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanViewPicture: true, Selected: { } item } drive || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var photos = drive.Items.Where(i => i.IsPicture).ToList();
+        if (photos.Contains(item)) await new PhotoViewer(drive, photos, item).ShowDialog(owner);
     }
 
     private void OpenMoveFolder(object? sender, RoutedEventArgs e)

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using DADrive.Ipc;
+using Proton.Drive.Sdk;
+using Proton.Drive.Sdk.Nodes;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>
+/// A playback belongs to one signed-in browser, never to a path. A seek never resolves a name or switches
+/// revisions. Only the player gets these blocks. The store, change records and downloads still require whole files.
+/// </summary>
+internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnlyMemory<byte> sha1)
+{
+    private readonly Guid _session = Guid.NewGuid();
+    private readonly Lock _lock = new();
+    private bool _reading;
+    private string? _format;
+    private IncrementalHash? _sequential;
+    private long _next;
+    private bool _closed;
+
+    public Guid Session => _session;
+
+    public static async Task<VideoReader> OpenAsync(ProtonDriveClient client, FileNode file, CancellationToken token)
+    {
+        var media = await client.OpenVerifiedMediaAsync(file, token).ConfigureAwait(false);
+        return new VideoReader(media, file.ActiveRevision.ClaimedDigests.Sha1!.Value);
+    }
+
+    public void Close()
+    {
+        lock (_lock)
+        {
+            _closed = true;
+            if (!_reading) _sequential?.Dispose();
+        }
+    }
+
+    public async Task<VideoBlock> ReadAsync(long position, CancellationToken token)
+    {
+        lock (_lock)
+        {
+            if (_closed) throw new ServiceException("This playback has ended.");
+            if (_reading || position < 0 || position >= media.Offsets[^1] || (_format is null && position != 0))
+            {
+                throw new ServiceException("That video position is unavailable.");
+            }
+            _reading = true;
+        }
+
+        try
+        {
+            var index = Array.BinarySearch(media.Offsets, position);
+            if (index < 0) index = ~index - 1;
+            var bytes = await media.ReadBlock(index, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            _format ??= Identify(bytes) ?? throw new ServiceException("This format cannot be streamed. Download the file to play it.");
+
+            // Keep the additional whole-file check for a sequential pass. Seeks rely on the signed block list.
+            var start = media.Offsets[index];
+            if (start == 0)
+            {
+                _sequential?.Dispose();
+                _sequential = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+                _next = 0;
+            }
+
+            if (_sequential is not null && start == _next)
+            {
+                _sequential.AppendData(bytes);
+                _next += bytes.Length;
+                if (_next == media.Offsets[^1] && !_sequential.GetCurrentHash().AsSpan().SequenceEqual(sha1.Span))
+                {
+                    throw new ServiceException("The whole video did not match its signed checksum. Playback has stopped.");
+                }
+            }
+
+            lock (_lock)
+            {
+                if (_closed) throw new ServiceException("This playback has ended.");
+            }
+            return new VideoBlock(_session, media.Offsets[^1], _format, start, bytes);
+        }
+        catch
+        {
+            Close();
+            throw;
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _reading = false;
+                if (_closed) _sequential?.Dispose();
+            }
+        }
+    }
+
+    // Only container families for which we can force a specific demuxer. No playlist or URL detection.
+    internal static string? Identify(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 12 && bytes[4..8].SequenceEqual("ftyp"u8) &&
+            BinaryPrimitives.ReadUInt32BigEndian(bytes) is >= 12 and <= 4096) return "mov";
+        if (bytes.Length >= 4 && BinaryPrimitives.ReadUInt32BigEndian(bytes) == 0x1a45dfa3)
+        {
+            var header = bytes[..Math.Min(bytes.Length, 4096)];
+            if (header.IndexOf("matroska"u8) >= 0 || header.IndexOf("webm"u8) >= 0) return "matroska";
+        }
+
+        return bytes.Length > 376 && bytes[0] == 0x47 && bytes[188] == 0x47 && bytes[376] == 0x47 ? "mpegts" : null;
+    }
+}

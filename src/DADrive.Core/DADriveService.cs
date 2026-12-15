@@ -549,6 +549,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = Task.Run(() => FolderDownloadRecord.ForgetGone(_paths.FolderDownloadsDirectory), CancellationToken.None);
         var (settings, settingsAside, _) = await ReadOwnFileAsync<AppSettings>(_paths.SettingsFile, _ => true, cancellationToken).ConfigureAwait(false);
         _settings = (settings ?? new AppSettings()).Validated();
+        _ = Task.Run(() => MonitorDownloadCachesAsync(_stopping.Token));
         _detailedLog?.Set(_settings.DetailedLog);
         var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(
             _paths.FoldersFile, list => list.Folders is not null && list.Folders.All(f => f is { OnDemand: false }), cancellationToken).ConfigureAwait(false);
@@ -954,7 +955,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.CheckEditorRoles,
                     _settings.InvitationNotices,
                     _settings.AllowedPrograms,
-                    _settings.BlockedPrograms),
+                    _settings.BlockedPrograms,
+                    _settings.CacheGiB),
                 problem,
                 damaged,
                 heldItems,
@@ -1937,6 +1939,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 MassRemovalThreshold = requested.MassRemovalThreshold,
                 MassRemovalWindowMinutes = requested.MassRemovalWindowMinutes,
                 DetailedLog = requested.DetailedLog,
+                CacheGiB = requested.CacheGiB,
                 DamageCheckDays = requested.DamageCheckDays,
                 FasterDamageCheck = requested.FasterDamageCheck,
                 CheckEditorRoles = requested.CheckEditorRoles,
@@ -2390,7 +2393,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = DownloadStallLimit;
         stalled.CancelAfter(limit);
-        var watch = new StallWatch(stalled, limit, DownloadFinishLimit, progress.Report);
+        var watch = new StallWatch(stalled, limit, DownloadFinishLimit, progress.Report, progress as IFileProgress);
         try
         {
             // Not waited for beyond the limit: a write to a share that has gone never returns, and takes no notice of
@@ -3117,18 +3120,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         OnChanged();
 
-        var progress = new Progress<double>(value =>
+        var progress = new FileTransferProgress((value, file) =>
         {
             // The Drive page's uploads wait in the same queue of Proton's library as a put-back's (see UploadMoved). For a
             // transfer that brings a file down first and then puts it up, the part coming down counts too: no harm, it
             // only keeps an upload waiting behind it from being given up meanwhile.
-            if (direction == TransferDirection.Upload && value > 0)
+            if (direction == TransferDirection.Upload && value > 0 && file?.Checking != true)
             {
                 UploadMoved();
             }
 
-            UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value } : t);
-        });
+            UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value, File = file } : t);
+        }, TimeProvider.System);
         _ = Task.Run(async () =>
         {
             var hasSlot = false;
@@ -6057,8 +6060,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Passes progress on, and puts off the limit each time some comes.</summary>
-    private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, TimeSpan finishLimit, Action<double> report) : IProgress<double>
+    private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, TimeSpan finishLimit, Action<double> report, IFileProgress? file = null) : IFileProgress
     {
+        public void StartFile(long size, bool checking = false) => file?.StartFile(size, checking);
+
         /// <summary>All of the content has come: what is left is the disk's part (see <see cref="DownloadFinishLimit"/>).</summary>
         public bool AllCame { get; private set; }
 

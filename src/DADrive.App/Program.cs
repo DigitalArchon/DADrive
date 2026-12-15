@@ -5,6 +5,11 @@ using Avalonia;
 using DADrive.App;
 using DADrive.App.Services;
 
+if (args is [VideoPlayer.Command, var format, var size, ..])
+{
+    return ProcessProtection.DisableCoreDumps() ? VideoHost.Run(format, size, args is [_, _, _, "--headless"]) : 1;
+}
+
 // This helper lets the desktop identify it before protecting itself and reading the URL from a pipe.
 if (args is [BrowserPortal.Command])
 {

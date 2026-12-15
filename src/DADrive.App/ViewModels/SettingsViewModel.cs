@@ -627,6 +627,10 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial decimal CacheGiB { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial decimal DamageCheckDays { get; set; } = 30;
 
     [ObservableProperty]
@@ -689,6 +693,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = state.Settings.MassRemovalThreshold;
             WindowMinutes = state.Settings.MassRemovalWindowMinutes;
             DetailedLog = state.Settings.DetailedLog;
+            CacheGiB = state.Settings.CacheGiB;
             DamageCheckDays = state.Settings.DamageCheckDays;
             FasterDamageCheck = state.Settings.FasterDamageCheck;
             CheckEditorRoles = state.Settings.CheckEditorRoles;
@@ -711,6 +716,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = saved.MassRemovalThreshold;
             WindowMinutes = saved.MassRemovalWindowMinutes;
             DetailedLog = saved.DetailedLog;
+            CacheGiB = saved.CacheGiB;
             DamageCheckDays = saved.DamageCheckDays;
             FasterDamageCheck = saved.FasterDamageCheck;
             CheckEditorRoles = saved.CheckEditorRoles;
@@ -744,5 +750,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         (int)DamageCheckDays,
         FasterDamageCheck,
         CheckEditorRoles,
-        InvitationNotices);
+        InvitationNotices,
+        CacheGiB: (int)CacheGiB);
 }

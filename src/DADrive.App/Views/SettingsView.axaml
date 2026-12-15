@@ -105,6 +105,15 @@
           </StackPanel>
         </Border>
 
+        <TextBlock Classes="section" Text="FILES ON DEMAND" />
+        <Border Classes="card">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="h3" Text="Download cache per folder (GiB)" />
+            <NumericUpDown Value="{Binding CacheGiB}" Minimum="0" Maximum="65536" Increment="1" FormatString="0" Width="150" HorizontalAlignment="Left" />
+            <TextBlock Classes="desc" Text="Zero keeps downloads until you free them. With a limit, DA Drive can free older downloads made while this setting is on. To keep a file offline, choose Keep on this computer. Open files and local changes stay here. The limit is a target, checked while the folder is up to date." />
+          </StackPanel>
+        </Border>
+
         <TextBlock Classes="section" Text="LOCAL DAMAGE CHECK" />
         <Border Classes="card">
           <StackPanel Spacing="8">

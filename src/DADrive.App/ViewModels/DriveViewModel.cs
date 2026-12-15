@@ -15,9 +15,16 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public bool InTrash { get; } = inTrash;
 
-    public bool MayHaveThumbnail => !InTrash && !IsFolder && !IsHeld && !IsEncrypted && !IsNotOurs &&
+    public bool MayHaveThumbnail => !InTrash && !IsFolder && !IsHeld && !IsEncrypted && !IsNotOurs && !Info.InsideEncrypted &&
         System.IO.Path.GetExtension(Name).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" or ".tiff" or ".tif" or ".avif" or ".heic"
-            or ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
+            or ".dng" or ".arw" or ".cr2" or ".cr3" or ".nef" or ".orf" or ".raf" or ".rw2" or ".heif"
+            or ".ts" or ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
+
+    public bool IsVideo => MayHaveThumbnail && System.IO.Path.GetExtension(Name).ToLowerInvariant() is
+        ".mp4" or ".m4v" or ".mov" or ".mkv" or ".webm" or ".ts";
+
+    public bool IsPicture => MayHaveThumbnail && !IsVideo &&
+        System.IO.Path.GetExtension(Name).ToLowerInvariant() is not (".avi" or ".mpeg" or ".mpg" or ".ogv");
 
     internal bool MissingThumbnail { get; set; }
     internal WeakReference<byte[]>? CachedThumbnail { get; set; }
@@ -206,6 +213,19 @@ public sealed partial class TransferItemViewModel : ObservableObject
     [ObservableProperty]
     public partial bool CanResume { get; private set; }
 
+    private static string DescribeFile(TransferInfo info, FileProgress file)
+    {
+        var uploading = info.Direction == TransferDirection.Upload;
+        if (info.Progress >= 1 && !file.Checking) return uploading ? "Finishing upload…" : "Saving to disk…";
+        var action = file.Checking ? "Checking" : uploading ? "Uploading" : "Downloading";
+        var done = (long)(info.Progress * file.TotalBytes);
+        var status = $"{action} {Desktop.Bytes(done)} of {Desktop.Bytes(file.TotalBytes)}";
+        if (file.BytesPerSecond <= 0) return status;
+        var seconds = (file.TotalBytes - done) / file.BytesPerSecond;
+        var left = seconds >= 3600 ? $"{seconds / 3600} h {seconds / 60 % 60} min" : seconds >= 60 ? $"{seconds / 60} min" : $"{seconds} s";
+        return $"{status} · {Desktop.Bytes(file.BytesPerSecond)}/s" + (seconds > 0 ? $" · ~{left} left" : "");
+    }
+
     /// <summary>Takes in what the service says of the transfer now.</summary>
     internal void Update(TransferInfo info)
     {
@@ -221,6 +241,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
             ActivityStatus.Failed => "Failed: " + info.Error,
             ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
             ActivityStatus.Waiting => "Waiting",
+            _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
             _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
         };
         Progress = info.Progress * 100;
@@ -335,7 +356,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
+            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(DateColumn), nameof(CanPlay), nameof(CanViewPicture), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
             {
                 OnPropertyChanged(name);
             }
@@ -376,6 +397,8 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>Photos are shown (the timeline, favourites or an album), not the list of albums.</summary>
     public bool InPhotoList => InPhotos && !InAlbums;
+
+    public string DateColumn => InPhotoList ? "Taken" : "Modified";
 
     /// <summary>Photos can be imported here: into the timeline, or into the album shown.</summary>
     public bool CanImportPhotos => InPhotoList && CurrentId != PhotosIds.Favourites;
@@ -967,6 +990,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked), nameof(CanCopyAsItWas))]
+    [NotifyPropertyChangedFor(nameof(CanPlay), nameof(CanViewPicture))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -2163,6 +2187,8 @@ public sealed partial class DriveViewModel : PageViewModel
 
         if (!state.Account.SignedIn)
         {
+            StopVideo();
+            SignedOut?.Invoke();
             // Signed out: nothing of the account before is left for the next, a question half asked included.
             _loading?.Cancel();
             _deleting?.Cancel();

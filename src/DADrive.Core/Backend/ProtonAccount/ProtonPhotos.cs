@@ -373,6 +373,9 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
     // --- One photo.
 
+    internal async Task<string?> VideoRevisionAsync(NodeUid uid, CancellationToken token) =>
+        (await Client().GetNodeAsync(uid, token).ConfigureAwait(false) as FileNode)?.ActiveRevision.Uid.ToString();
+
     public async Task<NodeUid> PhotoUidAsync(string id, CancellationToken cancellationToken) =>
         Uid(await VolumeAsync(cancellationToken).ConfigureAwait(false) ?? throw new ServiceException("You have no photos yet."), LinkOf(id, PhotoPrefix));
 
@@ -417,6 +420,7 @@ internal sealed class ProtonPhotos(ProtonApi api)
                 created = true;
                 var room = DiskRoom.For(temporary);
                 Sha1WriteStream.ThrowIfNoRoomFor(size, room);
+                (progress as IFileProgress)?.StartFile(size);
                 using var written = new Sha1WriteStream(destination, Sha1WriteStream.AtMostFor(size), room);
                 await using (var controller = downloader.DownloadToStream(written, (done, total) => progress?.Report(total is > 0 ? Math.Clamp((double)done / total.Value, 0, 0.999) : 0), cancellationToken))
                 {
@@ -434,6 +438,7 @@ internal sealed class ProtonPhotos(ProtonApi api)
                     throw new ServiceException("The content that came is not what was signed for this photo, so it was not kept.");
                 }
 
+                progress?.Report(1); // The signed content is here. Allow the disk time to finish a large video.
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
                 destination.Flush(flushToDisk: true);
             }

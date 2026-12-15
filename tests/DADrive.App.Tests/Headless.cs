@@ -103,7 +103,7 @@ public static class Headless
         }
     }
 
-    public static string Screenshot(MainWindow window, string name)
+    public static string Screenshot(Avalonia.Controls.Window window, string name)
     {
         Settle();
         Directory.CreateDirectory(ScreenshotDirectory);

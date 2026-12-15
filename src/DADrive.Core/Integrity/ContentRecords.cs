@@ -215,6 +215,10 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
         TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc;
 
+    public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
+        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
+            ? (record.RecordedUtc.Ticks, record.Sha256) : null;
+
     public bool TryGet(long fileId, out ContentRecord record)
     {
         lock (_lock)

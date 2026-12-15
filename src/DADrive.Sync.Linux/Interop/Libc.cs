@@ -271,6 +271,7 @@ internal static unsafe partial class Libc
         [FieldOffset(40)] public ulong Size;
         [FieldOffset(48)] public ulong Blocks;
         [FieldOffset(56)] public ulong AttributesMask;
+        [FieldOffset(64)] public long AccessTimeSeconds;
         [FieldOffset(96)] public long StatusChangeTimeSeconds;
         [FieldOffset(104)] public uint StatusChangeTimeNanoseconds;
         [FieldOffset(112)] public long ModificationTimeSeconds;

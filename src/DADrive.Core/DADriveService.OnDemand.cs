@@ -122,7 +122,10 @@ public sealed partial class DADriveService
         {
             if (!_stores.TryGetValue(folder.Id, out var store))
             {
-                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id));
+                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id))
+                {
+                    LimitDownloads = () => _settings.CacheGiB > 0,
+                };
                 _stores[folder.Id] = store;
             }
             else if (content is not null)

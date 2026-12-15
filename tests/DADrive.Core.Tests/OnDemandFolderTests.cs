@@ -246,6 +246,28 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal(["left.txt", "opened.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).ToArray());
     }
 
+    [Fact]
+    public async Task A_cache_limit_respects_open_handles_and_the_next_open_downloads_the_original_again()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        await service.UpdateSettingsAsync(service.GetState().Settings with { CacheGiB = 1 }, Ct);
+        var (shown, id) = await SetUpWithOneFileReadAsync(service);
+        var path = Path.Combine(shown, "read.txt");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        using (var held = File.OpenRead(path))
+        {
+            Assert.Equal(0, service.TrimDownloadCache(id, () => 1, Ct));
+            Assert.Equal("read once".Length, held.Length);
+        }
+
+        await _drive.WaitUntilAsync(() => service.TrimDownloadCache(id, () => 1, Ct) > 0, "the download freed after close");
+        Assert.Equal("read once".Length, new FileInfo(path).Length);
+        Assert.Equal(0, new FileInfo(Path.Combine(_drive.Paths.OnDemandStoreOf(id), "read.txt")).Length);
+        Assert.Equal("read once", await File.ReadAllTextAsync(path, Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
     /// <summary>A folder with files on demand holding one file that was read (so it is here) and one that never was.</summary>
     private async Task<(string Shown, int Id)> SetUpWithOneFileReadAsync(DADriveService service)
     {

@@ -16,6 +16,9 @@ public interface IContentWitness
 {
     void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes);
 
+    /// <summary>The saved version of this file, if it is still known with this size and time.</summary>
+    (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) => null;
+
     /// <summary>
     /// Whether a file is as it was when its content last passed through the file layer (same ID, size and time):
     /// as synced. Null where that cannot be said. Asked before a folder removed on the Drive goes to the Trash: a file

@@ -19,6 +19,28 @@ public sealed class OnDemandTests
     private static readonly DateTime SomeTime = new(2025, 6, 1, 8, 15, 30, DateTimeKind.Utc);
 
     [Fact]
+    public async Task Freeing_a_cached_download_leaves_a_fetchable_placeholder_and_does_not_change_the_Drive()
+    {
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "the content", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt") && h.Status == SyncStatus.Idle, "the placeholder");
+        await using var records = DADrive.Core.Integrity.ContentRecords.Open(null, 1, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var store = h.OnDemand!;
+        store.ContentWitness = records;
+        store.LimitDownloads = () => true;
+        var token = TestContext.Current.CancellationToken;
+        await store.FetchAsync("a.txt", IdOf(h, "a.txt"), null, token);
+        await h.SettleAsync();
+        Assert.Equal("the content".Length, DownloadCache.Trim(store, FileIdOf(h, "."), 1, () => true, token));
+        await h.SettleAsync();
+        Assert.True(IsPlaceholder(h, "a.txt"));
+        Assert.Equal(("the content".Length, SomeTime), DriveSizeAndTime(h, "a.txt"));
+        await store.FetchAsync("a.txt", IdOf(h, "a.txt"), null, token);
+        Assert.Equal("the content", File.ReadAllText(h.Local("a.txt")));
+        Assert.Equal(1, h.Drive.RevisionCountOf("a.txt"));
+        Assert.DoesNotContain(h.Drive.EngineActions, a => a.StartsWith("upload", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task What_is_on_the_Drive_arrives_as_placeholders_and_nothing_goes_up()
     {
         await using var h = await EngineHarness.StartAsync(prepare: harness =>

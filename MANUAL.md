@@ -343,12 +343,21 @@ on this computer, stays the default.
   download (the signatures, each block, the size), and only then lets the program read it. The
   program waits meanwhile, as long as the download takes. A program you close or end while it
   waits gives the download up; if nothing arrives for a minute, the open fails.
-- **A file you opened stays here.** **Keep on this computer** downloads a file, or a whole folder,
+- **By default a file you opened stays here.** **Keep on this computer** downloads a file, or a whole folder,
   and keeps what arrives in the folder later; **Free up space** lets go of what was downloaded:
   the file stays listed, and is downloaded again when it is opened. Both are on the folder's
   card (for the whole folder), in your file manager's DA Drive menu, and on the command line.
-  A file a program has open is not freed, nor one changed here and not yet synced. Nothing is
-  ever freed by itself.
+  Open files and local changes stay here.
+- **Download cache per folder (GiB)** in Settings sets an optional target for each folder
+  with files on demand. Zero turns it off. To keep a file available offline regardless of
+  the target, choose **Keep on this computer**. A file larger than the target may need
+  downloading again the next time you open it.
+  Every five minutes DA Drive checks mounted folders that are up to date. It considers
+  downloads made while the limit was on, starting with older ones. A small mark on the
+  downloaded file records when its checksum was saved. The checksum stays in the vault.
+  Before freeing space DA Drive reads the file again, compares its SHA-256 with that
+  record and checks that the file stayed unchanged. Open, pinned, changed and hard-linked
+  files and those without a matching record stay put. Disk use can exceed the target.
 - **What you do there goes to your Drive** as in any sync folder: new files and edits go up,
   renames and deletions are made on the Drive too (deletions to your Drive's trash, and many at
   once are held for your answer, as always). A file replaced whole (as a shell's `>` does) is
@@ -394,7 +403,8 @@ on this computer, stays the default.
   of empty files.
 
 Encrypted folders and folders shared with you are not offered with files on demand, and will
-not be. Not yet: video that plays while it is still downloading (a file opens once it is whole).
+not be. To watch a video without waiting for the whole download, use **Play video** on the
+Drive or Photos page. An ordinary file open still waits for the complete, checked file.
 
 ### The Drive page
 
@@ -423,6 +433,11 @@ but not into another sync folder (an encrypted one only to the top of your Drive
 Something that is not in a sync folder can be moved anywhere, into one too: it then comes
 down to this computer. Nothing is moved into a folder that is in the trash, or below one:
 a folder in the trash is deleted for good with all that is in it.
+
+**Large transfers.** When uploading a large file from the Drive page, **Checking** shows
+the first read for its checksum. **Uploading** starts a separate count. Single files with
+a known size show the amount transferred and, as more arrives, the average speed and
+estimated time left for that step. **Saving to disk** can take a while on a slow disk.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
@@ -498,6 +513,27 @@ through bubblewrap when those tools are available: for pictures GDK-Pixbuf's
 (`glycin-thumbnailer`); for videos `ffmpegthumbnailer`. Two thumbnails are made at a time, and
 each has eight seconds from when its turn comes. An encrypted folder always keeps its
 pictures and videos inside its second layer of encryption. A missing preview leaves the file icon.
+
+**View photos** opens a strip of pictures in the current list. Select a picture or
+double-click it to open the viewer. Use the left and right arrows to move, Space for a
+five-second slideshow, F11 for full screen and Escape to close. DA Drive asks for a
+verified larger preview and falls back to the thumbnail if one is available. The viewer
+can show previews of RAW photos too. For the full resolution use **Download…**.
+
+**Play video** opens a separate player. You can also double-click a video. Jump to a
+different point in the video to fetch just the blocks needed there. Close the player
+or choose **Stop playback** in DA Drive to stop. Playback uses the computer's
+`libmpv.so.2`, when available. It supports MP4, M4V and MOV with a file type header,
+Matroska, WebM and MPEG transport streams with 188-byte packets, subject to the codecs
+on this computer. Download the file if the player or the signed details are unavailable.
+
+DA Drive checks the signed list of blocks for one revision before playback, then checks
+each requested block against it before giving the bytes to the player. A video with its
+index at the end can start without fetching the middle. Seeking can skip parts of the
+video, so the extra whole-file checksum can only be checked on a complete sequential
+pass. Playback keeps a small number of blocks in memory and leaves the files-on-demand
+store alone. Both media actions are for your own Drive and Photos, outside DA Drive's
+additional layer of encryption.
 
 **Sharing.** With one item of your own selected, **Share…** opens its share box. Items in an
 [encrypted folder](#encrypted-folders) are not shared: whoever you share them with would get
@@ -2582,7 +2618,7 @@ in numbers. It names no files, no folders and not your account.
   31. saying a new version apart from a new file, for the activity list;
   32. decoding a page of the Drive's change feed once for all the sync folders that read it.
 
-  Thirteen patches go to Proton's SDK:
+  Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;
   2. checking each upload block in full;
   3. refusing a downloaded block larger than any block can be, before it fills the memory;
@@ -2597,6 +2633,9 @@ in numbers. It names no files, no folders and not your account.
   11. to 13. three fixes taken from later versions of Proton's SDK: buffers released when a
       transfer fails, times read as UTC whatever this computer's zone, and the original error
       kept when one is passed on.
+  14. fetching thumbnails by revision.
+  15. verifying larger photo previews and the signed list of blocks before random access
+      to one video revision.
 
   One patch to Proton's cryptography library binds the signature details (their times) its
   native code already gives.

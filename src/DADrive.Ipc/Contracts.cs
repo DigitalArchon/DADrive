@@ -270,7 +270,8 @@ public sealed record SettingsInfo(
     bool CheckEditorRoles = false,
     bool InvitationNotices = true,
     IReadOnlyList<string>? AllowedPrograms = null,
-    IReadOnlyList<string>? BlockedPrograms = null)
+    IReadOnlyList<string>? BlockedPrograms = null,
+    int CacheGiB = 0)
 {
     /// <summary>Equal when every setting is, the lists by what they hold (a state read again holds new lists).</summary>
     public bool Equals(SettingsInfo? other) =>
@@ -281,6 +282,7 @@ public sealed record SettingsInfo(
         && MassRemovalWindowMinutes == other.MassRemovalWindowMinutes
         && DetailedLog == other.DetailedLog
         && DetailedLogPath == other.DetailedLogPath
+        && CacheGiB == other.CacheGiB
         && DamageCheckDays == other.DamageCheckDays
         && FasterDamageCheck == other.FasterDamageCheck
         && CheckEditorRoles == other.CheckEditorRoles
@@ -327,7 +329,10 @@ public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, 
 
 /// <summary>A download or upload started from the Drive browser.</summary>
 /// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false);
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null);
+
+/// <summary>One file during an upload check, upload or download. Speed is the average for this pass.</summary>
+public sealed record FileProgress(long TotalBytes, bool Checking, long BytesPerSecond);
 
 /// <summary>Everything the app shows, sent whenever it changes.</summary>
 /// <param name="Problem">Something that stops the service from working properly, in words for the user.</param>
@@ -616,7 +621,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// An encrypted folder whose key this computer does not have (its header does not open with the DA Drive code here):
 /// what is in it is held. One with a code of its own (an archive's) is opened with <see cref="Methods.UnlockDriveFolder"/>.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -1061,6 +1066,10 @@ public static class Methods
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
     public const string DriveThumbnail = "driveThumbnail";
+    public const string DrivePreview = "drivePreview";
+    public const string VideoOpen = "videoOpen";
+    public const string VideoRead = "videoRead";
+    public const string VideoClose = "videoClose";
     public const string DriveRoot = "driveRoot";
     public const string CreateDriveFolder = "createDriveFolder";
     public const string RenameDriveItem = "renameDriveItem";
@@ -1495,3 +1504,7 @@ public sealed record ItemsChangedInfo(IReadOnlyList<string> Folders, IReadOnlyLi
 /// <param name="FolderId">The Drive folder to open: the one the item is in, or the folder itself for a sync folder.</param>
 /// <param name="ItemId">The item to select in it; null where the folder itself was asked for.</param>
 public sealed record DriveItemOfPathInfo(string FolderId, string? ItemId);
+
+/// <summary>One verified video block. All reads name the same playback, even after a seek.</summary>
+public sealed record VideoBlock(Guid Session, long Size, string Format, long Offset, byte[] Bytes);
+public sealed record VideoRead(Guid Session, long Position);

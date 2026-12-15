@@ -1,0 +1,204 @@
+# DA Drive: seekable, authenticated media blocks and larger verified previews. Never hands out an
+# unverified prefix, even when the playback ends without downloading the rest of the revision.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+@@ -318,6 +318,7 @@
+         var activeRevision = new Revision
+         {
+             Uid = new RevisionUid(uid, activeRevisionDto.Id),
++            Manifest = activeRevisionDto.ManifestSignature?.Unarmored,
+             State = RevisionState.Active,
+             CreationTime = activeRevisionDto.CreationTime,
+             StorageSize = activeRevisionDto.StorageQuotaConsumption,
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Revision.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Revision.cs
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Revision.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Revision.cs
+@@ -14,4 +14,5 @@
+     public required IReadOnlyList<ThumbnailHeader> Thumbnails { get; init; }
+     public required IReadOnlyList<AdditionalMetadataProperty>? ClaimedAdditionalMetadata { get; init; }
+     public Result<Author, SignatureVerificationError>? ContentAuthor { get; init; }
++    internal ReadOnlyMemory<byte>? Manifest { get; init; }
+ }
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedMedia.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedMedia.cs
+new file mode 100644
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedMedia.cs
+@@ -0,0 +1,127 @@
++using Proton.Cryptography.Pgp;
++using Proton.Drive.Sdk.Api.Files;
++using Proton.Drive.Sdk.Nodes;
++using Proton.Drive.Sdk.Nodes.Download;
++using ApiThumbnailType = Proton.Drive.Sdk.Api.Files.ThumbnailType;
++
++namespace Proton.Drive.Sdk;
++
++public sealed partial class ProtonDriveClient
++{
++    /// <summary>Verify the complete manifest up front, including the thumbnail/content boundary.</summary>
++    public async Task<VerifiedMedia> OpenVerifiedMediaAsync(FileNode file, CancellationToken cancellationToken)
++    {
++        var active = file.ActiveRevision;
++        var revision = active.Uid;
++        var uid = file.Uid;
++        var state = await RevisionOperations.CreateDownloadStateAsync(this, revision, 0, cancellationToken).ConfigureAwait(false);
++        await using var release = state.ConfigureAwait(false);
++        var first = state.RevisionDto;
++        if (first.Id != revision.RevisionId || active.Manifest is not { } expected ||
++            first.ManifestSignature is not { } signature || !signature.Unarmored.Span.SequenceEqual(expected.Span) ||
++            state.SignedDetails is not { Size: > 0, BlockSizes: { Count: > 0 and <= 262144 } sizes } details ||
++            details.Size != active.ClaimedSize || details.Digests?.Sha1 is not { Length: 20 } digest ||
++            active.ClaimedDigests.Sha1 is not { } claimed || !digest.Span.SequenceEqual(claimed.Span))
++        {
++            throw new DataIntegrityException("No matching signed revision details");
++        }
++
++        var thumbnails = first.Thumbnails ?? [];
++        if (thumbnails.Count > 2 || thumbnails.Select(t => t.Type).Distinct().Count() != thumbnails.Count ||
++            thumbnails.Any(t => t.Type is not (ApiThumbnailType.Thumbnail or ApiThumbnailType.Preview) || t.HashDigest.Length != 32))
++        {
++            throw new DataIntegrityException("Invalid thumbnails in the manifest");
++        }
++
++        var offsets = new long[sizes.Count + 1];
++        var hashes = new byte[(sizes.Count + thumbnails.Count) * 32];
++        using var manifest = new MemoryStream(hashes);
++        foreach (var thumbnail in thumbnails.OrderBy(t => t.Type))
++        {
++            manifest.Write(thumbnail.HashDigest.Span);
++        }
++
++        var count = 0;
++        var page = first;
++        while (true)
++        {
++            if (page.Id != revision.RevisionId || page.Blocks.Count == 0)
++            {
++                throw new DataIntegrityException("Incomplete media manifest");
++            }
++
++            foreach (var block in page.Blocks)
++            {
++                if (count >= sizes.Count || block.Index != count + 1 || block.HashDigest.Length != 32 ||
++                    sizes[count] is <= 0 or > 4194304)
++                {
++                    throw new DataIntegrityException("Invalid media block");
++                }
++
++                offsets[count + 1] = offsets[count] + sizes[count];
++                manifest.Write(block.HashDigest.Span);
++                ++count;
++            }
++
++            if (count == sizes.Count)
++            {
++                break;
++            }
++
++            page = await PageAsync(count, cancellationToken).ConfigureAwait(false);
++        }
++
++        manifest.Position = 0;
++        if (offsets[^1] != details.Size ||
++            await new RevisionReader(this, state).VerifyManifestAsync(manifest, cancellationToken).ConfigureAwait(false) != PgpVerificationStatus.Ok)
++        {
++            throw new DataIntegrityException("Invalid media manifest");
++        }
++
++        // DownloadState owns the whole-file hash, not the content key. Keep no mutable download state across seeks.
++        var key = state.ContentKey;
++        page = first;
++        state.SetIsCompleted();
++        return new VerifiedMedia(offsets, ReadAsync);
++
++        async Task<BlockListingRevisionDto> PageAsync(int index, CancellationToken token)
++        {
++            var response = await Api.Files.GetRevisionAsync(
++                uid.VolumeId, uid.LinkId, revision.RevisionId, index + 1, 150, withoutBlockUrls: false, token).ConfigureAwait(false);
++            return response.Revision;
++        }
++
++        async Task<byte[]> ReadAsync(int index, CancellationToken token)
++        {
++            ArgumentOutOfRangeException.ThrowIfNegative(index);
++            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, sizes.Count);
++            var target = page.Blocks.FirstOrDefault(b => b.Index == index + 1);
++            var location = target is null
++                ? await RefreshAsync(token).ConfigureAwait(false) ?? throw new DataIntegrityException("Missing block")
++                : (target.BareUrl, target.Token);
++            using var plain = new MemoryStream(sizes[index]);
++            var actual = await BlockDownloader.DownloadAsync(
++                revision, index + 1, location.BareUrl, location.Token, key, new AtMost(plain, sizes[index]), RefreshAsync, token).ConfigureAwait(false);
++            if (plain.Length != sizes[index] || !actual.Span.SequenceEqual(hashes.AsSpan((index + thumbnails.Count) * 32, 32)))
++            {
++                throw new DataIntegrityException("Media block does not match the manifest");
++            }
++
++            return plain.GetBuffer();
++
++            async ValueTask<(string BareUrl, string Token)?> RefreshAsync(CancellationToken ct)
++            {
++                page = await PageAsync(index, ct).ConfigureAwait(false);
++                return page.Id == revision.RevisionId && page.Blocks.FirstOrDefault() is { } block && block.Index == index + 1
++                    ? (block.BareUrl, block.Token)
++                    : null;
++            }
++        }
++    }
++
++    /// <summary>
++    /// A seekable view of one revision. Offsets and hashes are fixed before the first read.
++    /// Use one reader at a time. Only one page of short-lived download URLs is kept.
++    /// </summary>
++    public sealed record VerifiedMedia(long[] Offsets, Func<int, CancellationToken, Task<byte[]>> ReadBlock);
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+@@ -57,7 +57,23 @@
+         return found;
+     }
+
+-    private async ValueTask<byte[]?> ReadVerifiedThumbnailAsync(FileNode file, RevisionUid revision, CancellationToken cancellationToken)
++    /// <summary>Verifies the larger preview, when present, with the same checks as a thumbnail.</summary>
++    public async ValueTask<byte[]?> GetVerifiedPreviewAsync(NodeUid uid, CancellationToken cancellationToken)
++    {
++        if (await GetNodeAsync(uid, cancellationToken).ConfigureAwait(false) is FileNode file &&
++            file.ActiveRevision.Thumbnails.Any(t => t.Type == ThumbnailType.Preview))
++        {
++            return await ReadVerifiedThumbnailAsync(file, file.ActiveRevision.Uid, cancellationToken, ApiThumbnailType.Preview).ConfigureAwait(false);
++        }
++
++        return null;
++    }
++
++    private async ValueTask<byte[]?> ReadVerifiedThumbnailAsync(
++        FileNode file,
++        RevisionUid revision,
++        CancellationToken cancellationToken,
++        ApiThumbnailType type = ApiThumbnailType.Thumbnail)
+     {
+         var uid = file.Uid;
+         var state = await RevisionOperations.CreateDownloadStateAsync(this, revision, 0, cancellationToken).ConfigureAwait(false);
+@@ -73,9 +89,9 @@
+             return null;
+         }
+
+-        var chosen = thumbnails.SingleOrDefault(t => t.Type == ApiThumbnailType.Thumbnail);
++        var chosen = thumbnails.SingleOrDefault(t => t.Type == type);
+         if (chosen is null || chosen.SizeOnCloudStorage is <= 0 or > MostThumbnailBytes ||
+-            !file.ActiveRevision.Thumbnails.Contains(new ThumbnailHeader(chosen.Id, ThumbnailType.Thumbnail)))
++            !file.ActiveRevision.Thumbnails.Contains(new ThumbnailHeader(chosen.Id, (ThumbnailType)type)))
+         {
+             return null;
+         }
+@@ -132,7 +148,7 @@
+
+         // By the revision and the thumbnail's type, the request Proton's API keeps (the one by thumbnail ID is deprecated).
+         var revisionId = revision.RevisionId.ToString();
+-        var response = await Api.Files.GetRevisionThumbnailBlocksAsync(uid.VolumeId, [revisionId], ApiThumbnailType.Thumbnail, cancellationToken)
++        var response = await Api.Files.GetRevisionThumbnailBlocksAsync(uid.VolumeId, [revisionId], type, cancellationToken)
+             .ConfigureAwait(false);
+         if (response.Blocks is not { Count: 1 } || response.Blocks[0].RevisionId != revisionId)
+         {

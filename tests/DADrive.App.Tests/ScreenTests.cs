@@ -1233,6 +1233,7 @@ public sealed class ScreenTests
         Assert.False(model.Settings.IsChanged);
         model.Settings.JournalEnabled = true;
         model.Settings.Threshold = 250;
+        model.Settings.CacheGiB = 24;
         model.Settings.DetailedLog = true;
         model.Settings.CheckEditorRoles = true;
         Assert.True(model.Settings.InvitationNotices);
@@ -1247,7 +1248,7 @@ public sealed class ScreenTests
         Headless.Screenshot(window, "12b-settings-detailed-log");
 
         await model.Settings.SaveCommand.ExecuteAsync(null);
-        var saved = new SettingsInfo(true, 90, 250, 10, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log", CheckEditorRoles: true, InvitationNotices: false);
+        var saved = new SettingsInfo(true, 90, 250, 10, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log", CheckEditorRoles: true, InvitationNotices: false, CacheGiB: 24);
         Assert.Equal((Methods.UpdateSettings, (object?)saved), service.Calls[^1]);
 
         service.Set(FakeService.Busy() with { Settings = saved });

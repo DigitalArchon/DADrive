@@ -436,6 +436,19 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.WipeJournalAsync(ct);
                 return null;
 
+            case Methods.DrivePreview:
+                return Protocol.ToNode(await service.PreviewAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.VideoOpen:
+                return Protocol.ToNode(await service.OpenVideoAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.VideoRead:
+                return Protocol.ToNode(await service.ReadVideoAsync(Params<VideoRead>(), ct));
+
+            case Methods.VideoClose:
+                service.CloseVideo(Params<Guid>());
+                return null;
+
             case Methods.DriveThumbnail:
                 return await service.GetThumbnailAsync(Params<RemoteIdRequest>().Id, ct) is { } thumb
                     ? JsonValue.Create(Convert.ToBase64String(thumb)) : null;

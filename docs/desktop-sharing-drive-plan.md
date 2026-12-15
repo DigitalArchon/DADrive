@@ -464,23 +464,16 @@ and the helper stays small enough to read in one sitting.
   checked whole (the signed digest, the blocks, the size limits, as for any download today);
   only then does it take the placeholder's place, and the open returns. A file that fails is
   held as today and the reader gets an error.
-- **Video is the one exception** (the owner, 2026-12-04): a video in a format that can be
-  played while it is incomplete is handed to the reader as it arrives, so it starts playing
-  at once.
-  - *Which files:* told from the start of the file, not from its name or the type the server
-    gives: Matroska and WebM, MPEG transport streams, and MP4 or MOV whose index is at the
-    front. An MP4 with its index at the end cannot be played before it is whole, and waits
-    like any other file.
-  - *What is checked before a byte is handed over:* Proton's code checks the signed list of
-    block hashes only at the end of a download. The Drive's listing gives each block's hash
-    beforehand, so the list can be checked against its signature first and each block
-    against the list as it arrives. If the trial bears that out, an early byte is as good as
-    a late one in everything but the whole-file digest. If it does not, this exception is
-    brought back to the owner before it is built.
-  - *When the whole-file check fails at the end:* the file is held and taken out of the
-    store, every later read fails, and DA Drive says that a program was given data from a
-    file that did not pass.
-  - Seeking ahead of what has arrived waits for it; the download is in order.
+- **Video playback** (updated 15 December 2026). The exception applies to **Play video**
+  in Drive and Photos. The mount continues to require a complete download. The SDK
+  checks the signed revision details and the ordered block manifest before supplying
+  any bytes. A seek fetches the block at the requested offset, including a final MP4
+  index. A mismatched block ends the session. A complete sequential pass also checks
+  the signed whole-file SHA-1. No partial content enters the store.
+- **Optional space target.** At zero all downloads stay until the user frees them.
+  With a limit, the service can return an unchanged download to a placeholder. It
+  checks the checksum recorded on fetch, the file identity and the mount's open-file
+  lock. A pin always wins. The limit applies independently to each up-to-date folder.
 - **Never waiting without a limit:** an open waits while data arrives. When nothing has
   arrived for a set time it fails with an error. A reader that gives up ends its download,
   unless another reader waits for the same file. Quitting DA Drive unmounts, and ends even if
@@ -753,9 +746,9 @@ release):
   on); encrypted folders (`EncryptedFolderTests`: not offered with files on demand); and
   the tests that run no engine (the removal gate's rules, the journal's own, the engine's rules,
   a traversal's scheduler).
-- *Video that plays while it is still downloading* (decision 3's exception): a file opens once
-  it is whole. The check that each block can be held against the signed list before the end,
-  which the exception depends on, has not been tried.
+- *Video playback* has been tried against the stand-in Drive and Photos. Tests cover
+  a reordered manifest and substituted blocks. The player has also been tried with
+  generated clips using libmpv without a desktop. A live account remains to be tried.
 - *Size:* the mount was measured over 500,000 placeholders (above, "Measured on a large
   store"), on its own; a Drive of 500,000 items synced by the engine in on-demand mode, through
   the service, has not been.
@@ -779,7 +772,7 @@ Answered by the owner on 2026-12-04, unless marked as assumed.
    played while incomplete.** The owner's answer. How the exception is kept as safe as it can
    be is under "How A would work".
 4. **The helper is a small Rust program**, needing the distribution's `fuse3`. Assumed.
-5. **Nothing is freed automatically at first:** Free up space by hand. Assumed.
+5. **Free up space by hand by default.** The optional cache limit starts at zero.
 6. **Sharing is written in C# in DA Drive, links before people.** Assumed.
 7. **No sharing from inside an encrypted folder.** Agreed.
 8. **File managers: Nemo, then Dolphin with menus and status icons in the first round;**

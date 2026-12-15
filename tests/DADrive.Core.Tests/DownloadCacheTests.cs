@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using DADrive.Core.Configuration;
+using DADrive.Core.Integrity;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
+using DADrive.Sync.Linux.Interop;
+using DADrive.Sync.Linux.Tests;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.Core.Tests;
+
+public sealed class DownloadCacheTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Only_a_closed_verified_download_can_be_freed()
+    {
+        using var root = new TestFolder();
+        await using var records = ContentRecords.Open(null, 1, NullLogger.Instance);
+        var store = new OnDemandStore(root.Path, NullLogger.Instance, records);
+        var directory = Directory.CreateDirectory(root.Combine("in")).FullName;
+        var ready = Make("clean");
+        var pinned = Make("kept", pin: true);
+        var local = Make("local", receipt: false);
+        var same = Make("same size and time");
+        var when = File.GetLastWriteTimeUtc(same);
+        File.WriteAllBytes(same, new byte[32]);
+        File.SetLastWriteTimeUtc(same, when);
+        var changed = Make("edit");
+        File.AppendAllText(changed, "new");
+        var stale = Make("newer record");
+        var later = File.ReadAllBytes(stale);
+        records.Saw(TestFolder.IdOf(stale), later.Length, File.GetLastWriteTimeUtc(stale), new(SHA256.HashData(later), SHA1.HashData(later)));
+        var raced = Make("changed after recheck");
+        store.BeforeLettingGo = fileId =>
+        {
+            if (fileId != TestFolder.IdOf(raced)) return;
+            var old = File.GetLastWriteTimeUtc(raced);
+            File.WriteAllBytes(raced, new byte[32]);
+            File.SetLastWriteTimeUtc(raced, old);
+        };
+        var opened = Make("open");
+        using var reading = LinuxFs.Open(Libc.AT_FDCWD, opened, Libc.O_RDONLY, "open");
+        Assert.Equal(0, Libc.Flock(reading.Value, Libc.LOCK_SH | Libc.LOCK_NB));
+        var linked = Make("linked");
+        TestFolder.HardLink(linked, root.Combine("alias"));
+        Directory.CreateSymbolicLink(root.Combine("loop"), directory);
+        var id = TestFolder.IdOf(root.Path);
+        long Trim(long budget, bool active = true) => DownloadCache.Trim(store, id, budget, () => active, Ct);
+        Assert.Equal(0, Trim(0));
+        Assert.Equal(0, Trim(1, active: false));
+        Assert.Equal(0, Trim(512));
+        Assert.Equal(0, DownloadCache.Trim(store, id + 1, 1, () => true, Ct));
+        Assert.Equal(32, Trim(1));
+        Assert.Equal(0, new FileInfo(ready).Length);
+        using var emptied = LinuxFs.Open(Libc.AT_FDCWD, ready, Libc.O_RDONLY, "open");
+        Assert.True(OnDemandState.TryRead(emptied.Value, out var state));
+        Assert.Equal(32, state.DriveSize);
+        Assert.True(state.IsInSyncAt(32, state.DriveTimeUtc));
+        foreach (var path in new[] { pinned, local, same, opened, linked, stale, raced }) Assert.Equal(32, new FileInfo(path).Length);
+        Assert.Equal(35, new FileInfo(changed).Length);
+        Assert.Equal(0, Libc.Flock(reading.Value, Libc.LOCK_UN));
+        Assert.Equal(32, Trim(1));
+        Assert.Equal(0, new FileInfo(opened).Length);
+
+        string Make(string name, bool pin = false, bool receipt = true)
+        {
+            var path = Path.Combine(directory, name);
+            var data = RandomNumberGenerator.GetBytes(32);
+            File.WriteAllBytes(path, data);
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDWR, "open");
+            var stat = LinuxFs.Describe(fd);
+            new OnDemandState(Keep: pin).InSyncAt(stat.Size, stat.LastWriteTimeUtc).Write(fd, stat.Id);
+            var hashes = new ContentHashes(SHA256.HashData(data), SHA1.HashData(data));
+            records.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
+            if (receipt)
+            {
+                Assert.True(records.TryGet(stat.Id, out var record));
+                DownloadCache.NoteDownload(fd, record.RecordedUtc.Ticks);
+            }
+            return path;
+        }
+    }
+
+    [Fact]
+    public async Task Budget_is_opt_in_and_survives_restart()
+    {
+        using var drive = new ProtonDriveHarness();
+        await using (var service = await drive.StartServiceAsync())
+        {
+            var before = service.GetState().Settings;
+            Assert.Equal(0, before.CacheGiB);
+            await service.UpdateSettingsAsync(before with { CacheGiB = 12 }, Ct);
+        }
+
+        await using var again = await drive.StartServiceAsync(signIn: false);
+        Assert.Equal(12, again.GetState().Settings.CacheGiB);
+        Assert.Equal(0, new AppSettings { CacheGiB = -1 }.Validated().CacheGiB);
+    }
+}

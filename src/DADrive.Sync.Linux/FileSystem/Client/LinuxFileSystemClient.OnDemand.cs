@@ -320,10 +320,7 @@ internal sealed partial class LinuxFileSystemClient
                     }
 
                     // The state first: from that moment the mount takes the file for one on the Drive only, and waits for it.
-                    var away = (state with { Free = false }).Placeholder(seen.Size, seen.LastWriteTimeUtc).InSyncAt(seen.Size, seen.LastWriteTimeUtc);
-                    away.Write(file, id);
-                    OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
-                    SetTime(file, seen.LastWriteTimeUtc, id);
+                    ReturnToPlaceholder(file, state, seen);
                 }
 
                 OnDemandStore.Check(Libc.FSync(file.Value), "fsync", id);
@@ -349,6 +346,16 @@ internal sealed partial class LinuxFileSystemClient
                 now.Write(file, id);
             }
         }
+    }
+
+    // Called with the exclusive file lock and the store state lock. Mark it away before dropping any bytes.
+    internal static void ReturnToPlaceholder(SafeFd file, OnDemandState state, NodeStat seen)
+    {
+        var away = (state with { Free = false }).Placeholder(seen.Size, seen.LastWriteTimeUtc).InSyncAt(seen.Size, seen.LastWriteTimeUtc);
+        away.Write(file, seen.Id);
+        DownloadCache.NoteDownload(file, null);
+        OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", seen.Id);
+        SetTime(file, seen.LastWriteTimeUtc, seen.Id);
     }
 
     private static unsafe void SetTime(SafeFd file, DateTime time, long id)

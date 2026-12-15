@@ -13,7 +13,20 @@ wait, and an encrypted folder's header is kept on the Drive. The manual has a se
 **Ransomware and other harmful programs**, which also says what no sync client can do, and what to do if it
 happens.
 
+### Added
+
+- **Play video** in Drive and Photos starts playback without saving the whole file.
+  You can seek ahead, including in an MP4 with its index at the end. Playback needs
+  `libmpv.so.2` on this computer.
+- **View photos** opens a filmstrip with larger verified previews, a full-screen view
+  and a slideshow. Arrow keys move between pictures.
+- **Download cache per folder** lets you set a space target for files on demand.
+  It is off by default. **Keep on this computer** keeps a file available offline.
+
 ### Changed
+
+- Large single-file transfers show how much has been checked or transferred, the average
+  speed and estimated time left. Photos downloads give slow disks time to finish writing.
 
 - **DA Drive deletes for good only what has been in your Drive's trash for three days.** Deleting from the
   trash is the one thing DA Drive does that cannot be undone, and the sync service takes that request from any

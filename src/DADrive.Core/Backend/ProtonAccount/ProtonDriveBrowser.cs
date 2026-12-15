@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers;
+using DADrive.Ipc;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
@@ -450,7 +452,7 @@ internal sealed class ProtonDriveBrowser(
             throw new DADrive.Ipc.ServiceException(IDriveBrowser.ChangedSince);
         }
         var file = new FileInfo(localFilePath);
-        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
+        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, progress as IFileProgress, cancellationToken).ConfigureAwait(false) };
         await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
         var plain = new PlainFile(file, content);
 
@@ -471,6 +473,66 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
 
         return made.RevisionId is { Length: > 0 } id ? id : null;
+    }
+
+    private readonly Lock _videoLock = new();
+    private readonly List<VideoReader> _videos = [];
+
+    internal async Task<byte[]?> PreviewAsync(string id, CancellationToken token)
+    {
+        await clientAsync(token).ConfigureAwait(false);
+        if (IsSharedWithMe(id)) return null;
+        var uid = ProtonPhotos.Owns(id) ? await Photos.PhotoUidAsync(id, token).ConfigureAwait(false) : Sharing().OwnUid(id);
+        return await Sharing().PreviewAsync(uid, token).ConfigureAwait(false);
+    }
+
+    internal async Task<VideoBlock> OpenVideoAsync(string id, CancellationToken token)
+    {
+        var client = await clientAsync(token).ConfigureAwait(false);
+        if (IsSharedWithMe(id)) throw new ServiceException("Download shared videos to play them.");
+        var photo = ProtonPhotos.Owns(id);
+        var uid = photo ? await Photos.PhotoUidAsync(id, token).ConfigureAwait(false) : Sharing().OwnUid(id);
+        var version = photo ? await Photos.VideoRevisionAsync(uid, token).ConfigureAwait(false)
+            : $"{uid}~{(await CurrentAsync(client, id, token).ConfigureAwait(false)).RevisionId}";
+        var video = await Sharing().VideoAsync(uid, version, token).ConfigureAwait(false);
+        try
+        {
+            var first = await video.ReadAsync(0, token).ConfigureAwait(false);
+            lock (_videoLock)
+            {
+                token.ThrowIfCancellationRequested();
+                // One from Drive and one from Photos. Discard the oldest abandoned session first.
+                if (_videos.Count >= 2)
+                {
+                    _videos[0].Close();
+                    _videos.RemoveAt(0);
+                }
+                _videos.Add(video);
+            }
+            return first;
+        }
+        catch
+        {
+            video.Close();
+            throw;
+        }
+    }
+
+    internal Task<VideoBlock> ReadVideoAsync(VideoRead read, CancellationToken token)
+    {
+        VideoReader? video;
+        lock (_videoLock) video = _videos.Find(v => v.Session == read.Session);
+        return (video ?? throw new ServiceException("This playback has ended.")).ReadAsync(read.Position, token);
+    }
+
+    internal void CloseVideo(Guid id)
+    {
+        lock (_videoLock)
+        {
+            if (_videos.Find(v => v.Session == id) is not { } video) return;
+            _videos.Remove(video);
+            video.Close();
+        }
     }
 
     public async Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken)
@@ -663,7 +725,7 @@ internal sealed class ProtonDriveBrowser(
 
         // The SHA-1 lets Proton's client check that what reached the Drive is what was read here. If the file
         // changes in the meantime, the check fails and the upload with it, rather than storing a mix.
-        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
+        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, progress as IFileProgress, cancellationToken).ConfigureAwait(false) };
 
         var info = NodeInfo<string>.File()
             .WithParentId(parentId)
@@ -741,6 +803,7 @@ internal sealed class ProtonDriveBrowser(
                 var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
                 var room = DiskRoom.For(temporary);
                 Sha1WriteStream.ThrowIfNoRoomFor(source.Size, room);
+                (progress as IFileProgress)?.StartFile(source.Size);
                 using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size), room);
                 await source.CopyContentToAsync(written, cancellationToken).ConfigureAwait(false);
 
@@ -803,14 +866,41 @@ internal sealed class ProtonDriveBrowser(
             RevisionId: isFolder ? null : info.RevisionId);
     }
 
-    private static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, CancellationToken cancellationToken)
+    internal static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, IFileProgress? progress, CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var size = stream.Length;
+        const int bufferSize = 256 * 1024;
+        // SHA-1 is the checksum Proton's upload checks again against the bytes actually sent.
+        if (size < bufferSize)
+        {
+            return await SHA1.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
 
-        // SHA-1 because that is the checksum Proton's Drive keeps; it guards against corruption, not tampering.
-#pragma warning disable CA5350
-        return await SHA1.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-#pragma warning restore CA5350
+        progress?.StartFile(size, checking: true);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        try
+        {
+            long done = 0;
+            while (done < size)
+            {
+                var wanted = (int)Math.Min(size - done, bufferSize);
+                var read = await stream.ReadAsync(buffer.AsMemory(0, wanted), cancellationToken).ConfigureAwait(false);
+                if (read == 0) throw new IOException("The file shrank while it was being checked.");
+                hash.AppendData(buffer, 0, read);
+                done += read;
+                progress?.Report((double)done / size);
+            }
+
+            if (stream.Length != size) throw new IOException("The file changed size while it was being checked.");
+            progress?.StartFile(size);
+            return hash.GetHashAndReset();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
     }
 
     /// <summary>

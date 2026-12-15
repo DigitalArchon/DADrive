@@ -81,6 +81,8 @@ public sealed class OnDemandStore
         set => _contentWitness = value;
     }
 
+    internal Func<bool>? LimitDownloads { get; set; }
+
     internal TimeSpan NoProgressLimit { get; }
 
     internal TimeSpan NotReadyLimit { get; }

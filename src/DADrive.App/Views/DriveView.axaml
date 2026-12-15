@@ -106,6 +106,10 @@
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
+        <Button Margin="0,0,8,6" Content="View photos" Click="ViewPictures" IsVisible="{Binding CanViewPicture}"
+                ToolTip.Tip="Browse verified previews and start a slideshow" />
+        <Button Margin="0,0,8,6" Content="Play video" Command="{Binding PlayVideoCommand}" IsVisible="{Binding CanPlay}"
+                ToolTip.Tip="Stream verified blocks without downloading a local copy. Requires libmpv." />
         <Button Margin="0,0,8,6" Content="Open with its code…" Command="{Binding StartUnlockFolderCommand}" IsVisible="{Binding SelectedIsLocked}"
                 ToolTip.Tip="An encrypted folder with a code of its own (an archive's): open it here with that code" />
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
@@ -122,6 +126,10 @@
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
       </WrapPanel>
+      <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsPlaying}">
+        <TextBlock Text="{Binding PlayingText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420" />
+        <Button Classes="quiet" Content="Stop playback" Command="{Binding StopVideoCommand}" />
+      </StackPanel>
       <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
 
       <!-- A folder at the top of the Drive this computer cannot place: plain, or one of the user's encrypted folders? -->
@@ -534,7 +542,7 @@
         <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding !IsEmpty}">
           <TextBlock Grid.Column="1" Classes="small muted" FontWeight="SemiBold" Text="Name" />
           <TextBlock Grid.Column="2" Classes="small muted" FontWeight="SemiBold" Text="Size" TextAlignment="Right" Margin="0,0,16,0" />
-          <TextBlock Grid.Column="3" Classes="small muted" FontWeight="SemiBold" Text="Modified" IsVisible="{Binding !InTrash}" />
+          <TextBlock Grid.Column="3" Classes="small muted" FontWeight="SemiBold" Text="{Binding DateColumn}" IsVisible="{Binding !InTrash}" />
         </Grid>
         <Border DockPanel.Dock="Top" Classes="divider" Margin="0" IsVisible="{Binding !IsEmpty}" />
         <Panel>

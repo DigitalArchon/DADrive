@@ -88,7 +88,8 @@ public sealed class SignedContentTests : IDisposable
         // Uploaded with a thumbnail, as Proton's own apps upload pictures: through Proton's SDK.
         var content = RandomNumberGenerator.GetBytes((5 * 1024 * 1024) + 7);
         var expected = RandomNumberGenerator.GetBytes(3000);
-        var extras = new Extras(expected);
+        var large = RandomNumberGenerator.GetBytes(30_000);
+        var extras = new Extras(expected, large);
         var client = backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, backend.ShareId));
         var info = NodeInfo<string>.File().WithParentId(folder).WithName("photo.jpg").WithSize(content.Length).WithLastWriteTimeUtc(extras.LastWriteTimeUtc);
         await using (var upload = await client.CreateFileAsync(info, null, extras, extras, null, Ct))
@@ -100,6 +101,8 @@ public sealed class SignedContentTests : IDisposable
         var item = Assert.Single(await browser.ListAsync(folder, Ct));
         var stored = _drive.Proton.Drive.Find(item.Id)!.Active!;
         Assert.NotEmpty(stored.Thumbnails);
+        var media = Assert.IsType<Backend.ProtonAccount.ProtonDriveBrowser>(browser);
+        Assert.Equal(large, await media.PreviewAsync(item.Id, Ct));
         var copy = _drive.Folder.Combine("copy.jpg");
         await browser.DownloadAsync(item.Id, copy, null, Ct);
         Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
@@ -108,6 +111,7 @@ public sealed class SignedContentTests : IDisposable
         // As a thumbnail, the 4 MiB block is refused once more than a thumbnail can be is decrypted.
         _drive.Proton.Drive.ThumbnailsAsBlocks = true;
         Assert.Null(await browser.ThumbnailAsync(item.Id, Ct));
+        Assert.Null(await media.PreviewAsync(item.Id, Ct));
         var tampered = _drive.Folder.Combine("tampered.jpg");
         var refused = await Assert.ThrowsAnyAsync<Exception>(() => browser.DownloadAsync(item.Id, tampered, null, Ct));
         Assert.False(File.Exists(tampered), "a download refused leaves nothing: " + refused);
@@ -122,14 +126,14 @@ public sealed class SignedContentTests : IDisposable
         Assert.Equal(expected, await browser.ThumbnailAsync(item.Id, Ct));
     }
 
-    internal sealed class Extras(byte[] thumbnail) : IThumbnailProvider, IFileMetadataProvider
+    internal sealed class Extras(byte[] thumbnail, byte[]? preview = null) : IThumbnailProvider, IFileMetadataProvider
     {
         public DateTime CreationTimeUtc { get; } = DateTime.UtcNow.AddMinutes(-1);
 
         public DateTime LastWriteTimeUtc => CreationTimeUtc;
 
         public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
-            Task.FromResult<ReadOnlyMemory<byte>?>(thumbnail);
+            Task.FromResult<ReadOnlyMemory<byte>?>(numberOfPixelsOnLargestSide == IThumbnailProvider.MaxHdPreviewNumberOfPixelsOnLargestSide ? preview ?? thumbnail : thumbnail);
 
         public Task<FileMetadata?> GetMetadataAsync() => Task.FromResult<FileMetadata?>(new FileMetadata());
 
