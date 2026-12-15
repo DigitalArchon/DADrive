@@ -817,6 +817,9 @@ public sealed partial class DADriveService
                     await browser.DownloadVersionAsync(file.Id, version!.Id, local, progress, cancellationToken, (sha1, size) => named(sha1, size, version.Id, note), version.CreatedUtc).ConfigureAwait(false);
                     break;
 
+                case VersionAsItWas.Tied:
+                    throw new FolderDownload.NotToBeHadException($"it was changed after then, and more than one of its versions was made in the same second ({Shown(oldestUtc!.Value)}), so which of them it had then cannot be told. Its versions are under Versions… on the Drive page, where each can be downloaded");
+
                 case VersionAsItWas.NotTold:
                     throw new FolderDownload.NotToBeHadException("it was changed after then, and Proton's list of its versions is not whole or gives no time for some of them, so which version it had then cannot be told. Its versions are under Versions… on the Drive page");
 

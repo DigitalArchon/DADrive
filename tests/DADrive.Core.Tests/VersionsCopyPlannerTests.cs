@@ -182,6 +182,36 @@ public sealed class VersionsCopyPlannerTests
     }
 
     /// <summary>
+    /// Review of 15 December: Proton gives a version's time in whole seconds. Of two made in the same second, the one
+    /// the list happened to give first was taken as "the file as it was", with nothing said. Which was the later cannot
+    /// be told: nothing is taken, and the second they share is said. Two that share a second further back change nothing.
+    /// </summary>
+    [Fact]
+    public void Of_two_versions_made_in_the_same_second_neither_is_taken_for_the_one_the_file_had_then()
+    {
+        var tied = Versions(true, ("now", After), ("one", Before), ("other", Before), ("older", Before.AddDays(-3)));
+        Assert.Equal((VersionAsItWas.Tied, null, Before), VersionsCopyPlanner.Choose(tied, Moment, oldestIfGone: false));
+        Assert.Equal((VersionAsItWas.Tied, null, Before), VersionsCopyPlanner.Choose(tied, Moment, oldestIfGone: true));
+
+        // The same whichever the list gives first.
+        var turned = Versions(true, ("now", After), ("other", Before), ("one", Before), ("older", Before.AddDays(-3)));
+        Assert.Equal(VersionAsItWas.Tied, VersionsCopyPlanner.Choose(turned, Moment, oldestIfGone: false).Choice);
+
+        // Two that share a second further back than the newest from before: that one is the file as it was.
+        var earlier = Versions(true, ("now", After), ("then", Before), ("one", Before.AddDays(-3)), ("other", Before.AddDays(-3)));
+        Assert.Equal((VersionAsItWas.Then, "then"), (VersionsCopyPlanner.Choose(earlier, Moment, oldestIfGone: false).Choice, VersionsCopyPlanner.Choose(earlier, Moment, oldestIfGone: false).Version!.Id));
+
+        // One version listed twice is one version.
+        var twice = Versions(true, ("now", After), ("then", Before), ("then", Before));
+        Assert.Equal((VersionAsItWas.Then, "then"), (VersionsCopyPlanner.Choose(twice, Moment, oldestIfGone: false).Choice, VersionsCopyPlanner.Choose(twice, Moment, oldestIfGone: false).Version!.Id));
+
+        // And the oldest kept, asked for on the user's word, is not one of two either.
+        var oldest = Versions(true, ("now", After.AddDays(1)), ("one", After), ("other", After));
+        Assert.Equal((VersionAsItWas.Tied, null, After), VersionsCopyPlanner.Choose(oldest, Moment, oldestIfGone: true));
+        Assert.Equal((VersionAsItWas.Gone, null, After), VersionsCopyPlanner.Choose(oldest, Moment, oldestIfGone: false));
+    }
+
+    /// <summary>
     /// From a list that is short of a version, or has one with no time, an older version than the file had could be
     /// taken for the one from then, and nothing would show it: nothing is taken, the user's word for the oldest or not.
     /// </summary>

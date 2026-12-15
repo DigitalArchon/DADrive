@@ -67,6 +67,12 @@ internal enum VersionAsItWas
 
     /// <summary>The list is not all the Drive keeps, or gives no time for some: which version the file had then cannot be told.</summary>
     NotTold,
+
+    /// <summary>
+    /// Two or more versions were made in the second the choice falls on: Proton gives a version's time in whole seconds,
+    /// and which of them was the later cannot be told from the list (the order it comes in is not known to say).
+    /// </summary>
+    Tied,
 }
 
 /// <summary>
@@ -260,6 +266,10 @@ internal static class VersionsCopyPlanner
     /// an older version than the file had could be taken for it, and nothing would show that.
     /// </summary>
     /// <param name="oldestIfGone">The user's word that a file with no version from before is given the oldest kept.</param>
+    /// <returns>
+    /// The choice; the version, where one is chosen; and a time: of the oldest version kept, where none is from before,
+    /// or the second that two or more versions share, where the choice is tied.
+    /// </returns>
     public static (VersionAsItWas Choice, DriveVersion? Version, DateTime? OldestUtc) Choose(DriveVersionList? versions, DateTime momentUtc, bool oldestIfGone)
     {
         if (versions is not { Count: > 0 })
@@ -272,14 +282,25 @@ internal static class VersionsCopyPlanner
             return (VersionAsItWas.NotTold, null, null);
         }
 
-        var then = versions.Where(v => v.CreatedUtc <= momentUtc).MaxBy(v => v.CreatedUtc);
-        if (then is not null)
+        // The one version made at the time chosen, or none of them: taken as the list happened to give them, one of two
+        // made in the same second was copied as "the file as it was" with nothing said (review of 15 December).
+        var distinct = versions.DistinctBy(v => v.Id, StringComparer.Ordinal).ToList();
+        var before = distinct.Where(v => v.CreatedUtc <= momentUtc).ToList();
+        if (before.Count > 0)
         {
-            return (VersionAsItWas.Then, then, null);
+            var newest = before.Max(v => v.CreatedUtc);
+            var then = before.Where(v => v.CreatedUtc == newest).ToList();
+
+            return then.Count == 1 ? (VersionAsItWas.Then, then[0], null) : (VersionAsItWas.Tied, null, newest);
         }
 
-        var oldest = versions.MinBy(v => v.CreatedUtc)!;
+        var first = distinct.Min(v => v.CreatedUtc);
+        var oldest = distinct.Where(v => v.CreatedUtc == first).ToList();
+        if (!oldestIfGone)
+        {
+            return (VersionAsItWas.Gone, null, first);
+        }
 
-        return oldestIfGone ? (VersionAsItWas.Oldest, oldest, oldest.CreatedUtc) : (VersionAsItWas.Gone, null, oldest.CreatedUtc);
+        return oldest.Count == 1 ? (VersionAsItWas.Oldest, oldest[0], first) : (VersionAsItWas.Tied, null, first);
     }
 }
