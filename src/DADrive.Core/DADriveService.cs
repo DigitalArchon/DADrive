@@ -223,7 +223,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private readonly Dictionary<int, CancellationTokenSource> _transferCancels = [];
 
     /// <summary>How many transfers from the Drive page run at once; the rest wait.</summary>
-    private readonly SemaphoreSlim _transferSlots = new(3, 3);
+    private readonly TransferSlots _transferSlots = new(3);
     private readonly SemaphoreSlim _changes = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
 
@@ -3155,14 +3155,56 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value, File = file } : t);
         }, TimeProvider.System) { Pause = pause };
+        // Its place among the running transfers: held while it runs, given up while it is paused, and given back once
+        // when it ends, whichever of the two it is doing then.
+        var place = new Lock();
+        var hasSlot = false;
+        var ended = false;
+        if (pause is not null)
+        {
+            pause.Parked = () =>
+            {
+                lock (place)
+                {
+                    if (!hasSlot)
+                    {
+                        return;
+                    }
+
+                    hasSlot = false;
+                }
+
+                _transferSlots.Release();
+            };
+            pause.Unparked = async token =>
+            {
+                await _transferSlots.WaitAsync(token, first: true).ConfigureAwait(false);
+                bool late;
+                lock (place)
+                {
+                    // Ended (stopped, and let go of) as the place came: given straight back.
+                    late = ended;
+                    hasSlot = !late;
+                }
+
+                if (late)
+                {
+                    _transferSlots.Release();
+                }
+            };
+        }
+
         _ = Task.Run(async () =>
         {
-            var hasSlot = false;
             var ran = false;
             try
             {
                 await _transferSlots.WaitAsync(cancel.Token).ConfigureAwait(false);
-                hasSlot = true;
+                lock (place)
+                {
+                    hasSlot = true;
+                }
+
                 UpdateTransfer(id, t => t.Status == ActivityStatus.Waiting ? t with { Status = ActivityStatus.InProgress } : t);
 
                 // On a thread of its own, and not waited for past a cancel: the file may be on a share that no longer
@@ -3220,7 +3262,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             finally
             {
-                if (hasSlot)
+                bool held;
+                lock (place)
+                {
+                    held = hasSlot;
+                    hasSlot = false;
+                    ended = true;
+                }
+
+                if (held)
                 {
                     _transferSlots.Release();
                 }

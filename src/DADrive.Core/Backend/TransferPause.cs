@@ -27,6 +27,14 @@ internal sealed class TransferPause(Action<PauseState> changed, TimeProvider clo
     // Used by the download stall watch only after the SDK has finished the outstanding disk write.
     public Action<bool>? Watch { private get; set; }
 
+    /// <summary>
+    /// Called once the transfer has stopped for a pause: it gives up its place among the running transfers
+    /// (<see cref="TransferSlots"/>). And what is waited for before it goes on after the pause: a place again.
+    /// </summary>
+    public Action? Parked { private get; set; }
+
+    public Func<CancellationToken, Task>? Unparked { private get; set; }
+
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public void Progress()
@@ -98,13 +106,28 @@ internal sealed class TransferPause(Action<PauseState> changed, TimeProvider clo
                 try
                 {
                     lock (_lock) Set(PauseState.Paused);
-                    await _continue.Task.WaitAsync(TimeSpan.FromHours(1), token).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    Expired = true;
-                    // Exit the SDK's retry loop too. The transfer line explains why it stopped.
-                    throw new OperationCanceledException();
+
+                    // Paused, it holds no place: the transfers waiting their turn go on meanwhile.
+                    Parked?.Invoke();
+                    try
+                    {
+                        await _continue.Task.WaitAsync(TimeSpan.FromHours(1), token).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        Expired = true;
+                        // Exit the SDK's retry loop too. The transfer line explains why it stopped.
+                        throw new OperationCanceledException();
+                    }
+
+                    // Resumed: it takes a place again before it goes on, ahead of those that wait. Still counted as
+                    // paused meanwhile (the stall watch too): nothing of it moves.
+                    token.ThrowIfCancellationRequested();
+                    if (Unparked is { } unparked)
+                    {
+                        lock (_lock) Set(PauseState.Resuming);
+                        await unparked(token).ConfigureAwait(false);
+                    }
                 }
                 finally
                 {

@@ -273,6 +273,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
             ActivityStatus.Waiting => "Waiting",
             _ when info.Pause == PauseState.Pausing => "Pausing…",
             _ when info.Pause == PauseState.Paused => $"Paused at {info.Progress:P0}",
+            _ when info.Pause == PauseState.Resuming => $"Paused at {info.Progress:P0}: goes on as soon as another transfer ends",
             _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
             _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
         };

@@ -491,8 +491,10 @@ estimated time left for that step. **Saving to disk** can take a while on a slow
 **Pause** appears once a supported single-file upload or download over 4 MiB has made
 progress. This includes downloads from Photos. Wait for **Paused**, then choose
 **Resume** within an hour to continue the same transfer. Paused time is left out of
-the speed estimate. The transfer keeps its place in the queue and the file open.
-Cancelling, signing out or stopping the service ends it. To transfer that single file
+the speed estimate. Three transfers run at a time and the rest wait their turn: a
+paused transfer gives its place up, so those waiting go on, and when you resume it, it
+is the next to run (its line says so while it waits for one of the three to end). It
+keeps the file open meanwhile. Cancelling, signing out or stopping the service ends it. To transfer that single file
 afterwards, start again. Folder downloads have their own Resume option below.
 
 **Download…** asks where to save the selected file and under what name, offering the file's

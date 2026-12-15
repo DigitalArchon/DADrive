@@ -333,7 +333,11 @@ public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, 
 /// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
 public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable);
 
-public enum PauseState { Unavailable, Running, Pausing, Paused }
+/// <summary>
+/// Where a transfer that can be paused stands. <see cref="Resuming"/>: the user resumed it, and it waits for one of the
+/// places transfers run in, which it gave up when it was paused; it is the first to get one.
+/// </summary>
+public enum PauseState { Unavailable, Running, Pausing, Paused, Resuming }
 
 /// <summary>One file during an upload check, upload or download. Speed is the average for this pass.</summary>
 public sealed record FileProgress(long TotalBytes, bool Checking, long BytesPerSecond);
