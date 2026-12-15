@@ -681,12 +681,15 @@ rather than show a trash that looks whole.
   asking; among others, or when the trash is emptied, the question is about the rest and
   says how many stay. This is not a setting, and there is no way round it in DA Drive:
   whatever the app could do at once, any program running as you could ask of the sync
-  service too. So nothing is destroyed through DA Drive until three days after it left your
+  service too (see
+  [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs)). So
+  nothing is destroyed through DA Drive until three days after it left your
   Drive: days in which it is missing from the Drive and from your sync folders, to be
   noticed and restored. To free the space sooner, delete the item in Proton's web app. An
-  item put back and moved to the trash again has been there since the second time. While
-  this computer's clock is too far from Proton's (see
-  [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
+  item put back and moved to the trash again has been there since the second time. An
+  item that cannot be read here waits like any other; should Proton give no time for one,
+  DA Drive does not delete it at all. While this computer's clock is too far from Proton's
+  (see [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
@@ -1224,6 +1227,86 @@ DA Drive's first rule is not to lose your files.
   folder is missing (nothing is removed from the Drive then, but sync goes on asking). Should that record itself be unreadable, it is set aside and every removal waits
   for you until you answer, as what was held before cannot be known. Signing out keeps it
   with the sync folders, and forgets it if you have them taken off the list too.
+
+### Ransomware and other harmful programs
+
+Ransomware scrambles your files, or replaces them with scrambled copies and deletes the
+originals, and asks for money to undo it. A sync folder carries that to your Drive like any
+other change, and from there to your other computers. This is what stands in its way, what
+does not, and what to do.
+
+**What DA Drive does.**
+
+- **Many files at once are held.** More than 100 files removed or replaced within ten
+  minutes in a sync folder, or 1,000 within a day, and the rest wait for your answer (see
+  **Many removals or replacements are held**, above). That holds on the computer that is hit,
+  as its changes go up, and again on each of your other computers, as they come down, each by
+  its own settings.
+- **What does go through is not destroyed.** A file replaced on the Drive keeps its earlier
+  versions there, for as long as Proton keeps them; a file removed goes to your Drive's
+  trash. On your other computers, what sync replaces or removes goes to the desktop Trash.
+- **Nothing is deleted for good through DA Drive until it has been in the Drive's trash for
+  three days**, whichever program asks: see **The trash** under
+  [the Drive page](#the-drive-page). Nor does sync ever delete anything for good.
+- **An encrypted folder's header stays on the Drive.** Without it your code opens nothing.
+  DA Drive refuses to remove it, puts it back whenever it is gone, and does not delete its
+  last copy for good (see **The key** under [Encrypted folders](#encrypted-folders)).
+- **With the [Drive history](#the-drive-history) on, a whole folder can be put back as it
+  was** at a moment you choose, or copied as it was into another folder.
+- **A file from the Drive is never made executable** here, so a harmful program does not
+  arrive ready to run through sync.
+
+**What it cannot do.**
+
+- **A program running as you can do what you can.** It can read what the keyring keeps for
+  you, and with that use your session with Proton directly, without DA Drive: empty the
+  Drive's trash at once, or delete anything. It can also change DA Drive's own settings and
+  files, or put another program in its place. The three days, and the refusals above, hold
+  for what is asked of DA Drive as you installed it. They do not hold against a program
+  that goes round it, and no sync client can make them. Only a backup that the computer
+  cannot change protects against that.
+- **A slow attack stays under the limit.** A hundred files every ten minutes, up to a
+  thousand a day, in each sync folder, go through unasked. Their earlier versions and the
+  trash are then what you have.
+- **Proton keeps only so many versions, for so long**, by your plan. The calendar under
+  **Put back as it was…** says how many and how long for your account. Damage found later
+  than that cannot be undone from the Drive. A file written over many times loses its oldest
+  versions sooner: the sync engine leaves up to eight minutes between two versions of one
+  file, which slows that down and does not stop it.
+- **A second computer is not a backup.** It receives the damage, held above the limit, with
+  what was replaced in its Trash.
+- **Without the Drive history, files are put back one at a time** (**Versions…** on the
+  Drive page, and **Restore** in the trash). The history is off unless you turn it on, and
+  is kept on the computer that records it: if that is the computer that was hit, do not
+  count on it.
+
+**Before anything happens.**
+
+- Keep a backup that DA Drive and your computers cannot change: a disk you unplug, or a
+  backup service that keeps versions and delays deletion by itself. Try restoring from it.
+- Turn the Drive history on (Settings), on a computer other than the one you use most if you
+  have one.
+- Keep your DA Drive code and the recovery sheet away from your computers, and save the sheet
+  again after each new encrypted folder.
+- Leave **Many removals at once** at its default, or lower. When DA Drive asks about removals
+  you did not make, do not answer **Go ahead**.
+
+**If it happens.**
+
+1. Take the computer that was hit off the network. On your other computers, pause the sync
+   folders (Folders page), and answer **Keep them** to anything DA Drive asks about. Answer
+   **Go ahead** nowhere.
+2. Empty nothing: not the Drive's trash, and not the desktop Trash on any computer.
+3. From a computer or phone that was not hit, change your Proton password and end every other
+   session in Proton's account settings. That ends a session the program may have taken.
+4. Put the files back from a computer that was not hit. With the Drive history:
+   [put the folder back as it was](#putting-a-folder-back-as-it-was), or
+   [make a copy of it as it was](#a-copy-of-a-folder-as-it-was-in-another-folder) and look at
+   the copy first. Without it: **Versions…** for each file on the Drive page, **Restore** in
+   the trash, and the desktop Trash of your other computers. Do it soon: the versions are
+   kept only as long as your plan says.
+5. Check what you got back before anything syncs again. Set the computer that was hit up
+   afresh before DA Drive runs on it again.
 
 ### Time zones and clocks
 
@@ -2220,7 +2303,9 @@ subvolume rolled back or swapped) offers the choice described under Sync folders
   the time, which it could do anyway. A signature dated ahead of the clock is not remembered as
   seen. Keep your computer's clock set automatically.
 - **Your own computer.** DA Drive cannot protect files from someone who controls your
-  computer or your user account.
+  computer or your user account. What it still does when a harmful program runs as you, and
+  where that ends, is under
+  [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs).
 - **DA Drive itself.** You are trusting this app. It is open source, its build is
   reproducible, and its changes to Proton's code are kept as separate, explained patches, so
   what it does can be checked.

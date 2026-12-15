@@ -8,6 +8,40 @@ then is listed under it.
 
 ## [Unreleased]
 
+Hardening against ransomware and other harmful programs running as you: what cannot be undone is made to
+wait, and an encrypted folder's header is kept on the Drive. The manual has a section of its own on it,
+**Ransomware and other harmful programs**, which also says what no sync client can do, and what to do if it
+happens.
+
+### Changed
+
+- **DA Drive deletes for good only what has been in your Drive's trash for three days.** Deleting from the
+  trash is the one thing DA Drive does that cannot be undone, and the sync service takes that request from any
+  program running as you, not only from the app. Now nothing is destroyed through DA Drive until three days
+  after it left your Drive: days in which it is missing from the Drive and from your sync folders, to be
+  noticed and restored. The time is Proton's word of when the item went to the trash; an item put back and
+  trashed again has been there since the second time. The trash page says the rule, asks only about what a
+  yes deletes, says how many items stay, and where nothing can be deleted yet says from when instead of
+  asking. This is not a setting, and there is no way round it in DA Drive. **To free space sooner, delete
+  the item in Proton's web app.** While this computer's clock is too far from Proton's, nothing is deleted
+  for good.
+- **An encrypted folder's header that is gone from the Drive is put back every time.** DA Drive used to stop
+  after putting a header back three times since it started, whether the header had been changed or was gone.
+  One that is gone is now always put back (five minutes later if it goes again at once, then ten, up to six
+  hours), and the folder's card says how many times. The limit of three stays for a header that keeps being
+  *changed*, which is what two computers with different codes do to each other.
+
+### Added
+
+- After a new encrypted folder is made, DA Drive says to **save the recovery sheet again**: the sheet holds a
+  folder's header only from when the folder is made, so a sheet saved before does not open it.
+
+### Fixed
+
+- An encrypted folder's header that was in the Drive's trash (removed in Proton's web app) could be deleted
+  for good from DA Drive's trash page, leaving the folder with no header on the Drive. It is now deleted only
+  once the folder has a header in place again; until then it can only be restored.
+
 ## [1.2.0-beta.1] - 2026-12-14
 
 The first beta of 1.2: archives, a folder of this computer copied to your Drive and updated when you say, plain or

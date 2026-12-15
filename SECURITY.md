@@ -4,7 +4,9 @@ What DA Drive protects and what it cannot (what the server sees, what leaves you
 what is kept on it) is in [MANUAL.md](MANUAL.md): see
 [Assuming a compromised server](MANUAL.md#assuming-a-compromised-server),
 [How far it goes](MANUAL.md#how-far-it-goes),
-[What no client can fix](MANUAL.md#what-no-client-can-fix) and [Privacy](MANUAL.md#privacy).
+[What no client can fix](MANUAL.md#what-no-client-can-fix),
+[Ransomware and other harmful programs](MANUAL.md#ransomware-and-other-harmful-programs) and
+[Privacy](MANUAL.md#privacy).
 
 ## Reporting a vulnerability
 
@@ -50,6 +52,10 @@ Anything that breaks one of DA Drive's promises, for example:
   request than the manual says;
 - another user of the computer, or a web page, reaching the sync service, its socket or the
   files DA Drive keeps;
+- a request to the sync service, from the app or from any other program running as you,
+  that deletes something for good which has been in the Drive's trash for less than three
+  days, removes an encrypted folder's header from its folder, or deletes for good the last
+  copy of that header on the Drive (for a folder whose key is on the computer);
 - a crafted file, folder name, Drive listing, record file or settings file doing more than
   it should when it is read, or making DA Drive freeze or use up the disk or memory;
 - the AppImage not building byte for byte from its source, or containing something its
@@ -60,7 +66,13 @@ Anything that breaks one of DA Drive's promises, for example:
 
 Not in scope, because no client can fix them (the manual says so): what Proton's servers can
 see of your Drive, the sign-in page Proton serves, a server that withholds or deletes what it
-stores, and someone who already controls your computer or your user account.
+stores, and someone who already controls your computer or your user account. That last one
+includes a program running as you that goes round DA Drive: one that takes the session from
+the keyring and talks to Proton itself, or changes DA Drive's own files or settings. The
+service's socket takes requests from any program running as you, and that is by design (the
+command line and the file managers' menus use it). What such a request can lower or reveal
+without asking is also out of scope for now (the limits on removals, the Drive history, the
+code shown), apart from the item above.
 
 Weaknesses in upstream projects (Proton's Drive SDK and sync engine, Proton's servers and
 web apps, .NET, Avalonia, libsecret and so on) should go to those projects, though a heads-up
