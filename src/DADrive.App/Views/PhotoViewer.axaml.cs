@@ -66,6 +66,7 @@ public sealed partial class PhotoViewer : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            _metadata?.Cancel();
             StopDrag();
             drive.SignedOut -= Close;
             _timer.Stop();
@@ -158,6 +159,29 @@ public sealed partial class PhotoViewer : Window
         else _timer.Stop();
     }
 
+    private CancellationTokenSource? _metadata;
+    private void ToggleDetails(object? sender, RoutedEventArgs e)
+    {
+        Metadata.IsVisible = !Metadata.IsVisible;
+        if (Strip.SelectedItem is DriveItemViewModel item) ShowDetails(item);
+    }
+
+    private async void ShowDetails(DriveItemViewModel item)
+    {
+        _metadata?.Cancel();
+        Fields.Text = "";
+        if (!Metadata.IsVisible) return;
+        using var request = _metadata = new CancellationTokenSource();
+        Fields.Text = "Reading verified metadata…";
+        try
+        {
+            var text = await Drive.ExifAsync(item, request.Token);
+            if (!request.IsCancellationRequested) Fields.Text = DisplayText.Safe(text ?? "No metadata.");
+        }
+        catch (Exception) { if (!request.IsCancellationRequested) Fields.Text = "Unable to verify or read this photo’s metadata."; }
+        finally { if (_metadata == request) _metadata = null; }
+    }
+
     private async void ShowSelection()
     {
         if (_closed || Strip.SelectedItem is not DriveItemViewModel item) return;
@@ -170,6 +194,7 @@ public sealed partial class PhotoViewer : Window
         StopDrag();
         _zoom = 1;
         UpdateZoom();
+        ShowDetails(item);
         Caption.Text = DisplayText.Safe(item.Name);
         Details.Text = $"{Strip.SelectedIndex + 1:N0} / {Strip.ItemCount:N0}    ·    {item.ModifiedText}    ·    {item.SizeText}";
         Message.Text = "Loading preview…";

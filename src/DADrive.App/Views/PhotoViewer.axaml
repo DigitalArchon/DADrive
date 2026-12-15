@@ -13,6 +13,7 @@
         <TextBlock Name="Details" Foreground="#C3C7CF" FontSize="13" TextTrimming="CharacterEllipsis" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+        <Button Name="InfoButton" Content="EXIF" Click="ToggleDetails" />
         <Button Name="Smaller" Content="−" Click="ZoomOut" ToolTip.Tip="Zoom out (−)" AutomationProperties.Name="Zoom out" />
         <Button Name="Fit" Content="Fit" Click="FitPreview" MinWidth="58" HorizontalContentAlignment="Center"
                 ToolTip.Tip="Fit preview to window (0)" />
@@ -24,6 +25,9 @@
       <Image Name="Picture" Stretch="Uniform" RenderTransformOrigin="50%,50%" />
       <TextBlock Name="Message" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
     </Panel>
+    <Border Grid.Row="1" Name="Metadata" IsVisible="False" VerticalAlignment="Top" HorizontalAlignment="Right" MaxWidth="310" CornerRadius="8" Background="#EE20242B" Padding="14">
+      <ScrollViewer><TextBlock Name="Fields" Foreground="White" TextWrapping="Wrap" /></ScrollViewer>
+    </Border>
     <StackPanel Grid.Row="2" HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
       <Button Name="Previous" Content="← Previous" Click="GoBack" />
       <Button Name="Slide" Content="Slideshow" Click="Toggle" />

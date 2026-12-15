@@ -52,11 +52,13 @@ internal static class PhotoCaptureTime
     }
 
     /// <summary>The capture time in the start of a file; null if it says none that can be read.</summary>
-    public static DateTime? Parse(ReadOnlySpan<byte> data)
+    public static DateTime? Parse(ReadOnlySpan<byte> data) => FromTiff(Exif(data));
+
+    private static ReadOnlySpan<byte> Exif(ReadOnlySpan<byte> data)
     {
         if (IsTiff(data))
         {
-            return FromTiff(data);
+            return data;
         }
 
         if (data.Length > 4 && data[0] == 0xFF && data[1] == 0xD8)
@@ -80,13 +82,13 @@ internal static class PhotoCaptureTime
                 var segment = data.Slice(at + 4, length - 2);
                 if (marker == 0xE1 && segment.Length > 6 && segment[..6].SequenceEqual("Exif\0\0"u8))
                 {
-                    return FromTiff(segment[6..]);
+                    return segment[6..];
                 }
 
                 at += 2 + length;
             }
 
-            return null;
+            return default;
         }
 
         if (data.Length > 8 && data[..8].SequenceEqual((ReadOnlySpan<byte>)[0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A]))
@@ -102,14 +104,57 @@ internal static class PhotoCaptureTime
 
                 if (data.Slice(at + 4, 4).SequenceEqual("eXIf"u8))
                 {
-                    return FromTiff(data.Slice(at + 8, (int)length));
+                    return data.Slice(at + 8, (int)length);
                 }
 
                 at += 12 + (int)length;
             }
         }
 
-        return null;
+        return default;
+    }
+
+    internal static string Describe(ReadOnlySpan<byte> data)
+    {
+        var tiff = Exif(data[..Math.Min(data.Length, ReadAtMost)]);
+        const string none = "No readable EXIF fields in the first megabyte.";
+        if (!IsTiff(tiff)) return none;
+        var little = tiff[0] == (byte)'I';
+        var first = UInt32(tiff, 4, little);
+        var exif = Entry(tiff, first, ExifIfdPointer, little) is { } pointer ? UInt32(tiff, pointer + 8, little) : 0;
+        var details = new List<string>();
+        AddText("Camera", Text(tiff, first, 0x010f, little));
+        AddText("Model", Text(tiff, first, 0x0110, little));
+        AddText("Lens", Text(tiff, exif, 0xa434, little));
+        AddText("Taken", Text(tiff, exif, DateTimeOriginal, little));
+        AddText("UTC offset", Text(tiff, exif, OffsetTimeOriginal, little));
+        if (Number(tiff, exif, 0xa002, little) is { } w && Number(tiff, exif, 0xa003, little) is { } h) details.Add($"{w} × {h} px");
+        if (Number(tiff, exif, 0x8827, little) is { } iso) details.Add($"ISO {iso}");
+        if (Number(tiff, exif, 0x829d, little) is > 0 and var aperture) details.Add($"Aperture  f/{aperture:0.##}");
+        if (Number(tiff, exif, 0x829a, little) is > 0 and var seconds)
+            details.Add(seconds < 0.25 ? $"Exposure  1/{1 / seconds:0.##} s" : $"Exposure  {seconds:0.###} s");
+        if (Number(tiff, exif, 0x920a, little) is { } focal) details.Add($"Focal length  {focal:0.##} mm");
+        if (Number(tiff, first, 0x0112, little) is { } orientation) details.Add($"Orientation  {orientation}");
+        return details.Count > 0 ? string.Join('\n', details) : none;
+
+        void AddText(string label, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl)) details.Add($"{label}  {value}");
+        }
+    }
+
+    private static double? Number(ReadOnlySpan<byte> data, uint ifd, ushort tag, bool little)
+    {
+        if (Entry(data, ifd, tag, little) is not { } entry || UInt32(data, entry + 4, little) != 1) return null;
+        var value = UInt32(data, entry + 8, little);
+        return UInt16(data, entry + 2, little) switch
+        {
+            3 => UInt16(data, entry + 8, little),
+            4 => value,
+            5 when value + 8L <= data.Length && UInt32(data, value + 4, little) is > 0 and var denominator =>
+                UInt32(data, value, little) / (double)denominator,
+            _ => null,
+        };
     }
 
     private static bool IsTiff(ReadOnlySpan<byte> data) =>

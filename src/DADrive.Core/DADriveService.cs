@@ -1958,7 +1958,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             JsonFile.Write(_paths.SettingsFile, settings);
             _settingsNotice = null;
             var journalWasOn = _settings.JournalEnabled;
+            var clearCache = _settings.SealedCache && !settings.SealedCache;
             _settings = settings;
+            if (clearCache)
+            {
+                try { _vault?.DeleteAll(SealedCache.Prefix); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _settingsNotice = "The encrypted cache is off, but some old cache files could not be removed.";
+                }
+            }
             Gate.SetBrakeOptions(BrakeOptions(settings));
             _detailedLog?.Set(settings.DetailedLog);
             if (_backend is { } signedIn)

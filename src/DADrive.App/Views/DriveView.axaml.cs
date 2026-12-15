@@ -46,7 +46,7 @@ public sealed partial class DriveView : UserControl
 
     private void SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (sender != ActiveList) return;
+        if (sender != ActiveList || Model?.ShowingTimeline == true) return;
         if (!_selectingFromModel && Model is { } model && ActiveList.SelectedItems is { } selected)
         {
             model.SetSelection([.. selected.OfType<DriveItemViewModel>()]);
@@ -56,6 +56,11 @@ public sealed partial class DriveView : UserControl
     /// <summary>And the other way: an item the page selects itself (it was opened at that item) shows as selected in the list.</summary>
     private void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (Model?.ShowingTimeline == true)
+        {
+            if (e.PropertyName == nameof(DriveViewModel.Rows) && TimelineList.ItemCount > 0) TimelineList.ScrollIntoView(0);
+            return;
+        }
         if (e.PropertyName == nameof(DriveViewModel.PhotoTiles) && Model?.ShowingGallery == true)
         {
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -92,6 +97,12 @@ public sealed partial class DriveView : UserControl
         {
             _selectingFromModel = false;
         }
+    }
+
+    private void PickTimeline(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DriveItemViewModel item } || Model is not { ShowingTimeline: true } model) return;
+        model.SetSelection(item.Picked ? [.. model.Selection.Where(i => i != item)] : [.. model.Selection, item]);
     }
 
     private void OpenItem(object? sender, RoutedEventArgs e)

@@ -443,6 +443,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.WipeJournalAsync(ct);
                 return null;
 
+            case Methods.ReadExif:
+                return JsonValue.Create(await service.ReadExifAsync(Params<RemoteIdRequest>().Id, ct));
+            case Methods.ComparePhotos:
+                return JsonValue.Create(await service.ComparePhotosAsync(Params<string[]>(), ct));
             case Methods.DrivePreview:
                 return Protocol.ToNode(await service.PreviewAsync(Params<RemoteIdRequest>().Id, ct));
 

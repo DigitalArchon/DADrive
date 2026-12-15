@@ -60,10 +60,18 @@ public sealed class MediaScreenTests
             drive.NextPhotoPageCommand.Execute(null);
             Assert.Equal(7, grid.ItemCount);
             Assert.False(drive.HasSelection);
+            drive.TimelineCommand.Execute(null);
+            Headless.Settle();
+            Assert.Equal(31, drive.Rows.Sum(row => row.Photos.Length));
+            Assert.True(view.FindControl<ListBox>("TimelineList")!.IsVisible);
+            Headless.Screenshot(window, "continuous");
+            drive.ToggleGalleryCommand.Execute(null);
             drive.PhotoView = 4;
             await Refresh();
             Assert.Equal(["bay.jpg", "BAY.NEF"], drive.VisibleItems.Select(i => i.Name));
             grid.SelectedIndex = 0;
+            drive.SelectGroupCommand.Execute(null);
+            Assert.Equal(2, drive.Selection.Count);
             drive.PhotoView = 5;
             drive.PhotoSearch = "other name";
             await Refresh();

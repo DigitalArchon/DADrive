@@ -501,7 +501,7 @@ internal sealed partial class ProtonDriveBrowser(
         return await Sharing().VideoAsync(uid, $"{uid}~{revision}", token).ConfigureAwait(false);
     }
 
-    internal async Task<VideoBlock> OpenVideoAsync(string id, CancellationToken token)
+    internal async Task<VideoReader> OriginalAsync(string id, CancellationToken token)
     {
         var client = await clientAsync(token).ConfigureAwait(false);
         if (IsSharedWithMe(id)) throw new ServiceException("Download shared videos to play them.");
@@ -509,7 +509,12 @@ internal sealed partial class ProtonDriveBrowser(
         var uid = photo ? await Photos.PhotoUidAsync(id, token).ConfigureAwait(false) : Sharing().OwnUid(id);
         var version = photo ? await Photos.VideoRevisionAsync(uid, token).ConfigureAwait(false)
             : $"{uid}~{(await CurrentAsync(client, id, token).ConfigureAwait(false)).RevisionId}";
-        var video = await Sharing().VideoAsync(uid, version, token).ConfigureAwait(false);
+        return await Sharing().VideoAsync(uid, version, token).ConfigureAwait(false);
+    }
+
+    internal async Task<VideoBlock> OpenVideoAsync(string id, CancellationToken token)
+    {
+        var video = await OriginalAsync(id, token).ConfigureAwait(false);
         try
         {
             var first = await video.ReadAsync(0, token).ConfigureAwait(false);

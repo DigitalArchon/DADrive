@@ -29,6 +29,7 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
     public bool IsRaw => IsPicture && System.IO.Path.GetExtension(Name).ToLowerInvariant() is
         ".dng" or ".arw" or ".cr2" or ".cr3" or ".nef" or ".orf" or ".raf" or ".rw2";
 
+    [ObservableProperty] public partial bool Picked { get; set; }
     public string? ReviewGroup { get; init; }
     public string TileInfo => ReviewGroup ?? (IsHeld ? "Unreadable" : System.IO.Path.GetExtension(Name).TrimStart('.').ToUpperInvariant());
 
@@ -1044,6 +1045,8 @@ public sealed partial class DriveViewModel : PageViewModel
         _selecting = true;
         try
         {
+            foreach (var old in Selection) old.Picked = false;
+            foreach (var item in items) item.Picked = true;
             Selection = items;
             Selected = items.Count == 1 ? items[0] : null;
         }

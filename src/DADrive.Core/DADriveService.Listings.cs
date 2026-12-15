@@ -91,7 +91,7 @@ public sealed partial class DADriveService
     /// the page never offered to open one.
     /// </summary>
     public Task<byte[]?> GetThumbnailAsync(string id, CancellationToken cancellationToken) =>
-        Browse(browser => browser.ThumbnailAsync(id, cancellationToken), cancellationToken);
+        ImageAsync(id, false, cancellationToken);
 
     private DriveItemInfo InfoOf(DriveItem item, bool inTrash = false) => new(
         item.Id,

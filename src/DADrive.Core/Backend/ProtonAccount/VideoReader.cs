@@ -33,6 +33,8 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
     private long _next;
     private bool _closed;
 
+    internal string Fingerprint => Convert.ToHexString(sha1.Span);
+
     public Guid Session => _session;
 
     public static async Task<VideoReader> OpenAsync(ProtonDriveClient client, FileNode file, CancellationToken token)

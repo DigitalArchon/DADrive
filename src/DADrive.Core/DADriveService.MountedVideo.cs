@@ -81,7 +81,7 @@ public sealed partial class DADriveService
             reserved = _videoSlots.Wait(0, token);
             if (!reserved) throw new IOException("Too many streamed files are open.");
             reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, token).ConfigureAwait(false);
-            var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128) : null;
+            var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128, () => _settings.SealedCache && _backend == session) : null;
             var first = reader.OpenFile(cache, $"{item}/{version}");
             // Other programs can start directly at the end of an archive, without reading its header.
             if (videoName) first = await reader.ReadAsync(0, token).ConfigureAwait(false);

@@ -1075,6 +1075,8 @@ public static class Methods
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
     public const string DriveThumbnail = "driveThumbnail";
+    public const string ReadExif = "readExif";
+    public const string ComparePhotos = "comparePhotos";
     public const string DrivePreview = "drivePreview";
     public const string VideoOpen = "videoOpen";
     public const string VideoRead = "videoRead";

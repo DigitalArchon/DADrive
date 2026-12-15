@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Globalization;
+using DADrive.Ipc;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace DADrive.App.ViewModels;
+
+public sealed record TimelineRow(string? Heading, DriveItemViewModel[] Photos);
 
 public sealed partial class DriveViewModel
 {
@@ -32,7 +35,67 @@ public sealed partial class DriveViewModel
     partial void OnPhotoSearchChanged(string? value) => RefreshPhotoView(debounce: true);
 
     public IReadOnlyList<DriveItemViewModel> VisibleItems => _matches ?? Items;
-    public IReadOnlyList<DriveItemViewModel>? ListItems => ShowingGallery ? null : VisibleItems;
+    public IReadOnlyList<DriveItemViewModel>? ListItems => ShowingList ? VisibleItems : null;
+    private bool _timeline;
+    public bool ShowingTimeline => _timeline && InPhotoList;
+    public string TimelineLabel => ShowingTimeline ? "List" : "Timeline";
+    public bool ShowingList => !ShowingTimeline && !ShowingGallery;
+    public bool Reviewing => PhotoView is 4 or 5;
+    public IReadOnlyList<TimelineRow> Rows { get; private set; } = [];
+
+    [RelayCommand]
+    private void Timeline()
+    {
+        if (!InPhotoList || IsLoading) return;
+        _timeline = !_timeline;
+        _gallery = false;
+        ShowPage(0);
+    }
+
+    private static List<TimelineRow> TimelineRows(IReadOnlyList<DriveItemViewModel> items)
+    {
+        var rows = new List<TimelineRow>();
+        string? last = null;
+        for (var start = 0; start < items.Count;)
+        {
+            var heading = Day(items[start]);
+            var end = start + 1;
+            while (end < items.Count && end - start < 4 && Day(items[end]) == heading) end++;
+            var row = new DriveItemViewModel[end - start];
+            for (var i = 0; i < row.Length; i++) row[i] = items[start + i];
+            rows.Add(new TimelineRow(last == heading ? null : heading, row));
+            start = end;
+            last = heading;
+        }
+        return rows;
+
+        static string Day(DriveItemViewModel item) => item.ReviewGroup ??
+            item.Info.ModifiedUtc?.ToLocalTime().ToString("D", CultureInfo.CurrentCulture) ?? "Undated";
+    }
+
+    [RelayCommand]
+    private void SelectGroup()
+    {
+        if (Selected?.ReviewGroup is not { } group) { Report("Select one member of a group first."); return; }
+        var members = VisibleItems.Where(i => i.ReviewGroup == group).ToList();
+        if (ShowingGallery && members.Any(i => !PhotoTiles!.Contains(i)))
+        {
+            Report("This group crosses pages. Switch to Timeline or List to select the whole group.");
+            return;
+        }
+        SetSelection(members);
+    }
+
+    [RelayCommand]
+    private async Task ComparePhotosAsync()
+    {
+        var photos = Selection.ToList();
+        if (photos.Count is < 2 or > 20) { Report("Select 2 to 20 photos to verify."); return; }
+        var same = false;
+        if (await TryAsync(async () => same = await Service.CallAsync<bool>(Methods.ComparePhotos, photos.Select(p => p.Info.Id).ToArray(), ChangeLimit)) &&
+            photos.SequenceEqual(Selection))
+            Report(same ? "The selected originals have identical SHA-256 checksums." : "The selected originals differ.");
+    }
     public IReadOnlyList<DriveItemViewModel>? PhotoTiles => ShowingGallery ? [.. VisibleItems.Skip(_page * PageSize).Take(PageSize)] : null;
     public bool ShowingGallery => _gallery && InPhotoList;
     public string SwitchLayout => ShowingGallery ? "List" : "Gallery";
@@ -45,8 +108,8 @@ public sealed partial class DriveViewModel
         + (_listedWhole ? "" : " · partial list");
     public string? ReviewNote => PhotoView switch
     {
-        4 => "Same filename stem and capture day. Both files stay separate. Select the ones you want.",
-        5 => "Same size and verified checksum where available. Review each group before deciding which copies to keep.",
+        4 => "Same filename stem and capture day. Select one image and choose Select group to work with the pair.",
+        5 => "Same size and signed checksum. Verify originals reads each selected file to compare SHA-256 checksums.",
         _ => null,
     };
 
@@ -65,7 +128,7 @@ public sealed partial class DriveViewModel
             _resetting = false;
         }
         _photoLocation = location;
-        if (location is null) _gallery = false;
+        if (location is null) _gallery = _timeline = false;
         FindingPhotos = false;
         _matches = InPhotoList && location is not null && (_gallery || PhotoView > 0 || !string.IsNullOrWhiteSpace(PhotoSearch)) ? [] : null;
         ShowPage(0);
@@ -75,6 +138,7 @@ public sealed partial class DriveViewModel
     private void ToggleGallery()
     {
         if (!InPhotoList || IsLoading) return;
+        _timeline = false;
         _gallery = !_gallery;
         ShowPage(0);
     }
@@ -96,6 +160,12 @@ public sealed partial class DriveViewModel
         // Buttons must never keep acting on selections hidden by a filter or a page change.
         SetSelection([]);
         _page = page;
+        Rows = ShowingTimeline ? TimelineRows(VisibleItems) : [];
+        OnPropertyChanged(nameof(Rows));
+        OnPropertyChanged(nameof(ShowingTimeline));
+        OnPropertyChanged(nameof(TimelineLabel));
+        OnPropertyChanged(nameof(ShowingList));
+        OnPropertyChanged(nameof(Reviewing));
         foreach (var name in (string[])[nameof(ShowingGallery), nameof(SwitchLayout), nameof(ListItems), nameof(PhotoTiles),
             nameof(PhotoCount), nameof(ShowsPages), nameof(HasNewerPage), nameof(HasOlderPage), nameof(ReviewNote)])
         {

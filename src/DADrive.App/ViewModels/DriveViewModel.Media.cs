@@ -23,6 +23,9 @@ public sealed partial class DriveViewModel
     [ObservableProperty]
     public partial string? PlayingText { get; set; }
 
+    internal Task<string?> ExifAsync(DriveItemViewModel item, CancellationToken token) =>
+        Service.CallAsync<string>(Methods.ReadExif, new RemoteIdRequest(item.Info.Id), TimeSpan.FromSeconds(30), token);
+
     internal async Task<byte[]?> PreviewAsync(DriveItemViewModel item, CancellationToken token)
     {
         if (!item.IsPicture) return null;

@@ -9,7 +9,7 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <summary>Bounded, replaceable slots in the encrypted vault. A slot collision is a miss.
 /// The account, purpose, revision and byte range are bound inside the authenticated envelope.
 /// Only put bytes here after signature verification. Always recheck the remote revision first.</summary>
-internal sealed class SealedCache(SecretVault vault, string account, string purpose, int slots)
+internal sealed class SealedCache(SecretVault vault, string account, string purpose, int slots, Func<bool>? enabled = null)
 {
     internal const string Prefix = "verified-cache-";
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(SecretVault, string), byte> Busy = new();
@@ -27,7 +27,7 @@ internal sealed class SealedCache(SecretVault vault, string account, string purp
     public byte[]? Read(string identity, int maximum)
     {
         var (name, tag) = Slot(identity);
-        if (!Busy.TryAdd((vault, name), 0)) return null;
+        if (enabled?.Invoke() == false || !Busy.TryAdd((vault, name), 0)) return null;
         try
         {
             var data = vault.ReadLimited(name, maximum + tag.Length);
@@ -42,7 +42,7 @@ internal sealed class SealedCache(SecretVault vault, string account, string purp
     {
         if (bytes.Length is 0 or > 4194304) return;
         var (name, tag) = Slot(identity);
-        if (!Busy.TryAdd((vault, name), 0)) return;
+        if (enabled?.Invoke() == false || !Busy.TryAdd((vault, name), 0)) return;
         try
         {
             var data = new byte[tag.Length + bytes.Length];

@@ -578,6 +578,9 @@
           <WrapPanel>
             <TextBox Width="216" Margin="0,0,8,4" Watermark="Name or date (YYYY-MM-DD)" Text="{Binding PhotoSearch}" />
             <ComboBox MinWidth="158" Margin="0,0,8,4" ItemsSource="{Binding PhotoViews}" SelectedIndex="{Binding PhotoView}" />
+            <Button Content="{Binding TimelineLabel}" Margin="0,0,8,4" Command="{Binding TimelineCommand}" />
+            <Button Content="Select group" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding SelectGroupCommand}" />
+            <Button Content="Verify originals" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding ComparePhotosCommand}" />
             <Button Content="{Binding SwitchLayout}" Margin="0,0,10,4" Command="{Binding ToggleGalleryCommand}" />
             <Button Content="←" Margin="0,0,8,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasNewerPage}" Command="{Binding PreviousPhotoPageCommand}" ToolTip.Tip="Previous page" />
             <TextBlock Classes="small muted" VerticalAlignment="Center" Text="{Binding PhotoCount}" />
@@ -585,7 +588,7 @@
           </WrapPanel>
           <TextBlock Classes="small muted wrap" Text="{Binding ReviewNote}" IsVisible="{Binding ReviewNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
         </StackPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding !ShowingGallery}">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding ShowingList}">
           <TextBlock Grid.Column="1" Classes="small muted" FontWeight="SemiBold" Text="Name" />
           <TextBlock Grid.Column="2" Classes="small muted" FontWeight="SemiBold" Text="Size" TextAlignment="Right" Margin="0,0,16,0" />
           <TextBlock Grid.Column="3" Classes="small muted" FontWeight="SemiBold" Text="{Binding DateColumn}" IsVisible="{Binding !InTrash}" />
@@ -602,6 +605,36 @@
             </Border>
           </StackPanel>
           <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
+          <ListBox x:Name="TimelineList" ItemsSource="{Binding Rows}" IsVisible="{Binding ShowingTimeline}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" IsEnabled="{Binding !IsPrompting}">
+            <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:TimelineRow">
+                <StackPanel>
+                  <TextBlock Classes="h3" Margin="5,8" Text="{Binding Heading}" IsVisible="{Binding Heading, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                  <ItemsControl ItemsSource="{Binding Photos}">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4" Rows="1" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DriveItemViewModel">
+                        <Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="PickTimeline" Padding="3">
+                          <StackPanel Spacing="4">
+                            <Border ClipToBounds="True" Height="128" CornerRadius="5" Background="#181B22">
+                              <Panel>
+                                <controls:DriveThumbnail Height="128" Stretch="UniformToFill" />
+                                <TextBlock Margin="6" Text="{Binding TileInfo, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Top" HorizontalAlignment="Left" Background="#BB101114" Foreground="White" />
+                                <Border Background="#663444AF" IsVisible="{Binding Picked}"><TextBlock Text="✓" FontSize="26" Foreground="White" Margin="8" HorizontalAlignment="Right" /></Border>
+                              </Panel>
+                            </Border>
+                            <TextBlock Classes="small" TextTrimming="CharacterEllipsis" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" />
+                          </StackPanel>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
           <ListBox x:Name="PhotoGrid" ItemsSource="{Binding PhotoTiles}" IsVisible="{Binding ShowingGallery}"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionMode="Multiple" SelectionChanged="SelectionChanged"
                    DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
@@ -628,7 +661,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <ListBox x:Name="ItemList" Classes="files" IsVisible="{Binding !ShowingGallery}" ItemsSource="{Binding ListItems}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
+          <ListBox x:Name="ItemList" Classes="files" IsVisible="{Binding ShowingList}" ItemsSource="{Binding ListItems}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:DriveItemViewModel">
                 <Grid ColumnDefinitions="32,*,110,170">
