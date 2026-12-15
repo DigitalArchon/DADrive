@@ -211,7 +211,11 @@ public sealed class OnDemandFolderTests : IDisposable
         var shown = _drive.Folder.Combine("Drive");
         var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
         Assert.Equal(shown, added.LocalPath);
-        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "left.txt")), "the folder mounted, with the Drive's files");
+        // Both files: the engine puts them there one by one, and the one opened below may be the later (it was not there yet
+        // once, on a loaded machine, when only the other was waited for).
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "left.txt")) && File.Exists(Path.Combine(shown, "opened.txt")),
+            "the folder mounted, with the Drive's files");
 
         Assert.Equal("never opened".Length, new FileInfo(Path.Combine(shown, "left.txt")).Length);
         Assert.Equal("opened through the mount", await File.ReadAllTextAsync(Path.Combine(shown, "opened.txt"), Ct));

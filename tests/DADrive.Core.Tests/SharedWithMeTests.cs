@@ -647,7 +647,13 @@ public sealed class SharedWithMeTests : IDisposable
         var never = new TaskCompletionSource();
         _drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.EndsWith("/shares/invitations", StringComparison.Ordinal) ? never.Task : null;
         var started = System.Diagnostics.Stopwatch.StartNew();
-        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsLookLimit = TimeSpan.FromMilliseconds(300));
+        // Looked for again soon after: on a loaded machine a look's limit can pass before its request has gone out, and
+        // then there is no held request to see stopped (twice so in full runs, the next look being ten minutes away).
+        await using var service = await _drive.StartServiceAsync(before: s =>
+        {
+            s.InvitationsLookLimit = TimeSpan.FromMilliseconds(300);
+            s.InvitationsEvery = TimeSpan.FromMilliseconds(50);
+        });
         await _drive.WaitUntilAsync(() => _drive.Proton.StoppedWhileHeld.Any(p => p.EndsWith("/shares/invitations", StringComparison.Ordinal)), "the held look stopped");
 
         // At its limit, and not only at the end of the client's own patience with a request (half a minute).
