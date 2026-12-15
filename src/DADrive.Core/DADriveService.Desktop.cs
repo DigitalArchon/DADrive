@@ -292,9 +292,16 @@ public sealed partial class DADriveService
                 ? folder.RemoteFolderId
                 : await engine.RemoteIdOfPathAsync(parent, cancellationToken).WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
 
-            return itemId is not null && parentId is not null
-                ? new DriveItemOfPathInfo(parentId, itemId)
-                : throw new ServiceException("That is not on your Drive yet: it has not been synced.");
+            if (itemId is null || parentId is null)
+                throw new ServiceException("That is not on your Drive yet: it has not been synced.");
+
+            // A file-manager shortcut can be the first visit to this computer after a restart.
+            if (folder.ComputerShare is { } share && Browser() is Backend.ProtonAccount.ProtonDriveBrowser devices)
+            {
+                devices.RememberComputer(parentId, share, folder.ComputerRoot);
+                devices.RememberComputer(itemId, share);
+            }
+            return new DriveItemOfPathInfo(parentId, itemId);
         }
         catch (TimeoutException)
         {

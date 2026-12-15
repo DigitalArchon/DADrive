@@ -39,14 +39,25 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>The folders from "My files" down to a folder, for opening the Drive page there.</summary>
+    /// <summary>The folders from "My files" or "Computers" down to a folder, for opening the Drive page there.</summary>
     public async Task<DrivePathInfo> DrivePathAsync(string folderId, CancellationToken cancellationToken)
     {
         var root = DriveRoot();
         var foreign = await ForeignAsync(cancellationToken).ConfigureAwait(false);
-        var path = await Browse(_ => foreign.PathToAsync(folderId, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Browse(async browser =>
+        {
+            var device = (browser as Backend.ProtonAccount.ProtonDriveBrowser)?.ComputerRoot(folderId);
+            var path = await foreign.PathToAsync(folderId, cancellationToken, device).ConfigureAwait(false);
+            var places = path.Select(p => new DrivePlaceInfo(p.Id, p.Name));
+            if (device is null) return new DrivePathInfo([new(root, "My files"), .. places]);
 
-        return new DrivePathInfo([new DrivePlaceInfo(root, "My files"), .. path.Select(p => new DrivePlaceInfo(p.Id, p.Name))]);
+            await foreach (var item in browser.EnumerateAsync(Methods.Computers, cancellationToken).ConfigureAwait(false))
+            {
+                if (item.Id == device && !item.Held)
+                    return new DrivePathInfo([new(Methods.Computers, "Computers"), new(device, item.Name), .. places]);
+            }
+            throw new ServiceException("This computer is no longer available on your Drive.");
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Moves an item DA Drive did not make, as it is, out of its encrypted folder to a folder that is not encrypted.</summary>

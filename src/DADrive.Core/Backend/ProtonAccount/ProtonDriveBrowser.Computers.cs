@@ -23,6 +23,7 @@ internal sealed partial class ProtonDriveBrowser
     internal void RememberComputer(string id, string? share, string? root = null)
     {
         if (share is null) return;
+        if (root is not null && root != id) RememberComputer(root, share);
         if (root is not null && _roots.GetOrAdd(share, root) != root) throw new ServiceException("Inconsistent computer root.");
         if (id == myRoot || share == myShare || string.IsNullOrWhiteSpace(share) || share.Length > 256 || share.IndexOfAny(['/', '?', '#', '~']) >= 0 ||
             id.Length is 0 or > 256 || id.Contains('~') || id.Contains(':') || _routes.GetOrAdd(id, share) != share)

@@ -209,10 +209,10 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
     /// The folders from the top of the Drive down to a folder, each with the name to show for it: in plain where it
     /// is one an encrypted folder's key made, else as it is on the Drive.
     /// </summary>
-    public async Task<IReadOnlyList<(string Id, string Name)>> PathToAsync(string folderId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<(string Id, string Name)>> PathToAsync(string folderId, CancellationToken cancellationToken, string? computerRoot = null)
     {
         var up = new List<(string Id, string Name)>();
-        for (var current = folderId; current != driveRootId;)
+        for (var current = folderId; current != (computerRoot ?? driveRootId);)
         {
             if (up.Count >= 256)
             {
@@ -230,7 +230,7 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
         }
 
         up.Reverse();
-        var folder = folderId == driveRootId ? null : await folders.OfChildrenAsync(folderId, toChange: false, cancellationToken).ConfigureAwait(false);
+        var folder = folderId == (computerRoot ?? driveRootId) ? null : await folders.OfChildrenAsync(folderId, toChange: false, cancellationToken).ConfigureAwait(false);
         if (folder is null || folder.Locked)
         {
             return up;
