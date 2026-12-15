@@ -58,10 +58,19 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     public static readonly TimeSpan PassingForgottenAfter = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The most items kept track of; with more failing, the folder is described by these, and said to have that many
-    /// "or more" (a folder with thousands of files over what Proton takes in one folder said "1000 items").
+    /// The most items kept track of in one sync folder; with more failing, the folder is described by these, and said
+    /// to have that many "or more" (a folder with thousands of files over what Proton takes in one folder said "1000
+    /// items"). For each folder by itself: it was for all of them together, so that one folder with a thousand failing
+    /// items left another's unrecorded, and that other said nothing at all of what was not synced in it (review of 15
+    /// December).
     /// </summary>
     internal const int Kept = 1000;
+
+    /// <summary>
+    /// The folders in which an item failed that could not be kept track of, there being <see cref="Kept"/> already,
+    /// and when last: such a folder has "or more", whatever becomes of the items that are kept.
+    /// </summary>
+    private readonly Dictionary<int, DateTimeOffset> _beyond = [];
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Lock _lock = new();
@@ -89,7 +98,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
                 var tries = _passing.TryGetValue(key, out var before) && now - before.Last <= PassingForgottenAfter
                     ? (before.First, Last: now, Tries: before.Tries + 1)
                     : (First: now, Last: now, Tries: 1);
-                if (_passing.ContainsKey(key) || _passing.Count < Kept)
+                if (_passing.ContainsKey(key) || _passing.Keys.Count(k => k.FolderId == folderId) < Kept)
                 {
                     _passing[key] = tries;
                 }
@@ -106,15 +115,32 @@ internal sealed class FailingItems(TimeProvider? clock = null)
 
             if (why is not null)
             {
-                if (!_items.ContainsKey(key) && _items.Count >= Kept)
+                if (!_items.ContainsKey(key) && _items.Keys.Count(k => k.FolderId == folderId) >= Kept)
                 {
-                    return false;
+                    // Not kept track of, but not unsaid: the folder has more than it names.
+                    var first = !_beyond.ContainsKey(folderId);
+                    _beyond[folderId] = now;
+
+                    return first;
                 }
 
                 var known = _items.TryGetValue(key, out var was) && was.Why == why;
                 _items[key] = (now, why, lapse, toDrive == true);
 
                 return !known;
+            }
+
+            // Failed again, this time for a reason that would pass (Proton not reached, say): it is no more synced than
+            // it was, and stays told of with the reason that does not pass. It was forgotten at that, until its next
+            // try failed for the lasting reason again, which the engine may leave half an hour (review of 15 December).
+            if (failed && !ownRefusal)
+            {
+                if (_items.TryGetValue(key, out var still))
+                {
+                    _items[key] = still with { Last = now };
+                }
+
+                return false;
             }
 
             // Being tried again says nothing yet: the item stays as it was until that try ends.
@@ -170,6 +196,11 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             {
                 _passing.Remove(key);
             }
+
+            foreach (var folder in _beyond.Keys.Where(k => folderId is null || k == folderId).ToList())
+            {
+                _beyond.Remove(folder);
+            }
         }
     }
 
@@ -178,7 +209,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     {
         lock (_lock)
         {
-            return _items.Count > 0;
+            return _items.Count > 0 || _beyond.Count > 0;
         }
     }
 
@@ -226,23 +257,29 @@ internal sealed class FailingItems(TimeProvider? clock = null)
                 _passing.Remove(lapsed);
             }
 
+            foreach (var lapsed in _beyond.Where(i => now - i.Value > PassingForgottenAfter).Select(i => i.Key).ToList())
+            {
+                _beyond.Remove(lapsed);
+            }
+
             failing = [.. _items.Where(i => i.Key.FolderId == folderId).OrderBy(i => i.Key.Path, StringComparer.Ordinal)];
 
             // No more are kept track of than this: there may be any number beyond.
-            more = _items.Count >= Kept;
+            more = failing.Count >= Kept || _beyond.ContainsKey(folderId);
         }
 
         if (failing.Count == 0)
         {
-            return null;
+            // None kept track of now, but some that could not be kept were failing a while ago: not to be left unsaid.
+            return more ? $"Items here are not synced. They are tried again {HowOften}." : null;
         }
 
         var (path, why) = (failing[0].Key.Path, failing[0].Value.Why);
         var often = HowOften;
 
-        return failing.Count == 1
+        return failing.Count == 1 && !more
             ? $"An item here is not synced: {path} ({why}). It is tried again {often}."
-            : $"{failing.Count:N0} items{(more ? " or more" : string.Empty)} here are not synced, {path} among them ({why}). They are tried again {often}.";
+            : $"{(failing.Count == 1 ? "Items" : $"{failing.Count:N0} items{(more ? " or more" : string.Empty)}")} here are not synced, {path} among them ({why}). They are tried again {often}.";
     }
 
     /// <summary>

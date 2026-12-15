@@ -62,6 +62,73 @@ public sealed class FailingItemsTests
     }
 
     /// <summary>
+    /// Review of 15 December: no more than a thousand items were kept track of for all sync folders together. One
+    /// folder with that many failing left the failures of another unrecorded, and that other said nothing of what was
+    /// not synced in it. Each folder is kept track of by itself, and one with more than are kept says "or more"
+    /// whatever becomes of those that are.
+    /// </summary>
+    [Fact]
+    public void A_folder_with_more_failing_items_than_are_kept_track_of_does_not_leave_another_folders_unsaid()
+    {
+        var time = new ManualTime();
+        var failing = new FailingItems(time);
+        for (var i = 1; i <= FailingItems.Kept + 500; i++)
+        {
+            failing.Record(1, $"Scans/page {i:00000}.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true);
+        }
+
+        // The other folder's are recorded, each as it fails, and said.
+        Assert.True(failing.Record(2, "Letters/private.txt", failed: true, ended: true, FileSystemErrorCode.UnauthorizedAccess, null, toDrive: true));
+        Assert.True(failing.Record(2, "Letters/other.txt", failed: true, ended: true, FileSystemErrorCode.UnauthorizedAccess, null, toDrive: true));
+        Assert.StartsWith("2 items here are not synced, Letters/other.txt among them", failing.Describe(2), StringComparison.Ordinal);
+        Assert.StartsWith("Not synced: ", failing.WhyFailing(2, "Letters/private.txt", isFolder: false), StringComparison.Ordinal);
+        Assert.StartsWith("1,000 items or more here are not synced", failing.Describe(1), StringComparison.Ordinal);
+
+        // The first folder's kept items all sync: those beyond them, which could not be kept track of, are not unsaid.
+        for (var i = 1; i <= FailingItems.Kept; i++)
+        {
+            failing.Record(1, $"Scans/page {i:00000}.pdf", failed: false, ended: true, FileSystemErrorCode.Unknown, null, toDrive: true);
+        }
+
+        Assert.Equal("Items here are not synced. They are tried again from time to time.", failing.Describe(1));
+        Assert.True(failing.Any());
+
+        // And as they fail again, there being room now, they are named.
+        Assert.True(failing.Record(1, "Scans/page 01200.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true));
+        Assert.StartsWith("Items here are not synced, Scans/page 01200.pdf among them (Proton takes no more items", failing.Describe(1), StringComparison.Ordinal);
+
+        // With nothing more said of those beyond for an hour, the folder says only what it keeps track of.
+        time.Advance(FailingItems.PassingForgottenAfter - TimeSpan.FromMinutes(1));
+        failing.Record(1, "Scans/page 01200.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true);
+        time.Advance(TimeSpan.FromMinutes(2));
+        Assert.StartsWith("An item here is not synced: Scans/page 01200.pdf", failing.Describe(1), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Review of 15 December: an item told of for a lasting reason was forgotten when a later try of it failed for one
+    /// that would pass (Proton not reached just then). It is no more synced than it was, and stays told of.
+    /// </summary>
+    [Fact]
+    public void An_item_failing_for_a_lasting_reason_stays_told_of_when_a_later_try_fails_for_a_passing_one()
+    {
+        var time = new ManualTime();
+        var failing = new FailingItems(time);
+        failing.Record(1, "Scans/page.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null, toDrive: true);
+        var said = failing.Describe(1);
+        Assert.NotNull(said);
+
+        time.Advance(TimeSpan.FromMinutes(20));
+        Assert.False(failing.Record(1, "Scans/page.pdf", failed: true, ended: true, FileSystemErrorCode.Offline, null, toDrive: true));
+        Assert.Equal(said, failing.Describe(1));
+
+        // Kept from that try on, as from any: still told of most of an hour later, and gone once it is synced.
+        time.Advance(FailingItems.PassingForgottenAfter - TimeSpan.FromMinutes(1));
+        Assert.Equal(said, failing.Describe(1));
+        Assert.True(failing.Record(1, "Scans/page.pdf", failed: false, ended: true, FileSystemErrorCode.Unknown, null, toDrive: true));
+        Assert.Null(failing.Describe(1));
+    }
+
+    /// <summary>
     /// The engine tries a failing item about every minute at first, then leaves longer and longer, up to half an hour,
     /// and says nothing meanwhile. The item is not forgotten for that silence: it was after three minutes, the card
     /// went quiet, and the folder said "Syncing" for good with the files only on this computer.
@@ -166,9 +233,12 @@ public sealed class FailingItemsTests
             "An item here is not synced: Private/put in by mistake.txt (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again from time to time.",
             failing.Describe(2));
 
-        // One that failed for a lasting reason and now fails for a passing one is about to be synced, not stuck.
+        // One that failed for a lasting reason and now fails for a passing one is no more synced than it was, and stays
+        // told of until it is. (It was forgotten at that, as "about to be synced": review of 15 December.)
         failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
-        Assert.True(failing.Record(1, "sealed.pdf", failed: true, ended: true, FileSystemErrorCode.SharingViolation, null));
+        Assert.False(failing.Record(1, "sealed.pdf", failed: true, ended: true, FileSystemErrorCode.SharingViolation, null));
+        Assert.StartsWith("An item here is not synced: sealed.pdf", failing.Describe(1), StringComparison.Ordinal);
+        Assert.True(failing.Record(1, "sealed.pdf", failed: false, ended: true, FileSystemErrorCode.Unknown, null));
         Assert.Null(failing.Describe(1));
     }
 
