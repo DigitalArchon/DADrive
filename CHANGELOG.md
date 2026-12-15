@@ -11,14 +11,30 @@ then is listed under it.
 Hardening against ransomware and other harmful programs running as you: what cannot be undone is made to
 wait, and an encrypted folder's header is kept on the Drive. The manual has a section of its own on it,
 **Ransomware and other harmful programs**, which also says what no sync client can do, and what to do if it
-happens.
+happens. And videos played straight from the Drive, a Photos timeline and gallery, private albums, Proton
+Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Added
 
-- Play a video in a folder with files on demand without downloading it: only the blocks
-  the player needs are fetched, each checked first. Other files are downloaded when
-  opened, as before. An optional encrypted cache reuses verified blocks, photo previews
-  and metadata.
+- **A copy of a folder as it was, without the Drive history**: on the Drive page, **A copy as it was…** makes a
+  copy of a folder of your Drive as it was at a day and time you choose, in a folder on this computer, from the
+  versions and the trash Proton itself keeps. It needs no Drive history and no sync folder, so it works on any
+  computer signed in to your account, one set up after the others were lost included. Nothing on your Drive is
+  changed. A file unchanged since then is copied as it is; one changed since gets its newest version from
+  before; one moved to the trash since is copied from there; one made since is left out. What cannot be told
+  (a folder in the trash, a file whose versions from before Proton no longer keeps) is left out and listed, with
+  what to do, and never guessed. It cannot know what was moved or renamed since (such a file is copied where it
+  is now) or what was deleted for good. Encrypted folders are copied in plain on a computer that has the code.
+  Where nothing can be copied by itself (every file changed and then trashed, say), it says what is there and
+  gives the whole list, each item with what to do. Where two versions of a file were made in the same second,
+  it takes neither for the file as it was, and lists the file.
+- After a new encrypted folder is made, DA Drive says to **save the recovery sheet again**: the sheet holds a
+  folder's header only from when the folder is made, so a sheet saved before does not open it.
+- Play a video in a folder with files on demand straight from the Drive, in your usual
+  player: open it in your file manager and seek without waiting for the whole download.
+  Only the blocks the player needs are fetched, each checked first. Other files are
+  downloaded when opened, as before. Choose **Keep on this computer** for offline playback.
+  An optional encrypted cache reuses verified blocks, photo previews and metadata.
 - Choose what a sync folder leaves out when adding it, written as a `.gitignore` file is.
   What is left out is marked as not synced in your file manager, with the rule. Limit upload and
   download speeds independently in Settings.
@@ -27,8 +43,9 @@ happens.
   by SHA-256 and inspect EXIF details.
 - Keep encrypted offline photo copies in private albums with a passphrase of their own.
 - **Pause** and **Resume** let you interrupt supported large single-file uploads
-  and downloads for up to an hour in the same session.
-- **Gallery** in Photos shows a page of previews at a time. Search by name or date,
+  and downloads for up to an hour in the same session. A paused transfer lets the others
+  waiting go on, and goes on first when you resume it.
+- **Gallery** in Photos shows a page of previews at a time. Find photos in it by name or date,
   filter by media type and review possible duplicates or RAW and JPEG pairs.
   You can zoom and pan in the preview viewer.
 - **Check space** shows what is local, kept offline or online only in a folder
@@ -36,9 +53,6 @@ happens.
 - **Play video** in Drive and Photos starts playback without saving the whole file.
   You can seek ahead, including in an MP4 with its index at the end. Playback needs
   `libmpv.so.2` on this computer.
-- **Files on demand** can stream large videos straight to your usual player.
-  Open a video in your file manager and seek without waiting for the whole download.
-  Choose **Keep on this computer** for offline playback.
 - **View photos** opens a filmstrip with larger verified previews, a full-screen view
   and a slideshow. Arrow keys move between pictures.
 - **Download cache per folder** lets you set a space target for files on demand.
@@ -78,23 +92,6 @@ happens.
   code of its own for the session (an archive). An item in the trash that cannot be read on this computer, and
   was in such a folder, is kept the same way, since it may be that header; it can be deleted once the folder
   has a header in place.
-
-### Added
-
-- **A copy of a folder as it was, without the Drive history**: on the Drive page, **A copy as it was…** makes a
-  copy of a folder of your Drive as it was at a day and time you choose, in a folder on this computer, from the
-  versions and the trash Proton itself keeps. It needs no Drive history and no sync folder, so it works on any
-  computer signed in to your account, one set up after the others were lost included. Nothing on your Drive is
-  changed. A file unchanged since then is copied as it is; one changed since gets its newest version from
-  before; one moved to the trash since is copied from there; one made since is left out. What cannot be told
-  (a folder in the trash, a file whose versions from before Proton no longer keeps) is left out and listed, with
-  what to do, and never guessed. It cannot know what was moved or renamed since (such a file is copied where it
-  is now) or what was deleted for good. Encrypted folders are copied in plain on a computer that has the code.
-  Where nothing can be copied by itself (every file changed and then trashed, say), it says what is there and
-  gives the whole list, each item with what to do. Where two versions of a file were made in the same second,
-  it takes neither for the file as it was, and lists the file.
-- After a new encrypted folder is made, DA Drive says to **save the recovery sheet again**: the sheet holds a
-  folder's header only from when the folder is made, so a sheet saved before does not open it.
 
 ### Fixed
 
