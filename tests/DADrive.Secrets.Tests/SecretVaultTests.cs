@@ -23,6 +23,27 @@ public sealed class SecretVaultTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Review of 15 December: a write cut off by a crash left its temporary file in the vault folder for good. Opening
+    /// the vault removes those left for a while, and not one that may be a write under way, nor any item.
+    /// </summary>
+    [Fact]
+    public async Task Writes_a_crash_cut_off_are_removed_when_the_vault_is_opened()
+    {
+        var vault = await SecretVault.OpenAsync(_keyring, _directory, NullLogger.Instance, Ct);
+        vault.WriteString("session", "token");
+        var old = Path.Combine(_directory, ".write-" + Guid.NewGuid().ToString("N"));
+        var recent = Path.Combine(_directory, ".write-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllBytesAsync(old, new byte[4096], Ct);
+        await File.WriteAllBytesAsync(recent, new byte[16], Ct);
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow - SecretVault.UnfinishedAfter - TimeSpan.FromMinutes(1));
+
+        var opened = await SecretVault.OpenAsync(_keyring, _directory, NullLogger.Instance, Ct);
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(recent));
+        Assert.Equal("token", opened.ReadString("session"));
+    }
+
     /// <summary>Third review, S45: a folder is written through to the disk after a rename into it; one not there says so.</summary>
     [Fact]
     public void A_folder_is_written_through_to_the_disk()

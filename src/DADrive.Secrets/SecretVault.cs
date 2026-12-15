@@ -152,9 +152,44 @@ public sealed class SecretVault
         }
 
         EnsurePrivateDirectory(directory);
+        RemoveUnfinishedWrites(directory, logger);
         ThrowIfItemsCannotBeRead(directory);
 
         return new SecretVault(directory, key, logger);
+    }
+
+    /// <summary>How old a write's temporary file must be to be taken for one a crash cut off: a write takes milliseconds.</summary>
+    internal static readonly TimeSpan UnfinishedAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Removes the temporary files of writes that were cut off (a crash, a kill, a power cut) and never given their
+    /// item's name. Each has a name of its own, which no later write takes again, so they stayed for good; with the block
+    /// cache and private albums writing items of 4 MiB, each could be that large (review of 15 December). Only those
+    /// left for a while: a write of another part of the process may be under way.
+    /// </summary>
+    private static void RemoveUnfinishedWrites(string directory, ILogger logger)
+    {
+        var removed = 0;
+        foreach (var file in Directory.EnumerateFiles(directory, ".write-*"))
+        {
+            try
+            {
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) >= UnfinishedAfter)
+                {
+                    File.Delete(file);
+                    removed++;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Left for the next time.
+            }
+        }
+
+        if (removed > 0)
+        {
+            logger.LogInformation("Removed {Count} unfinished write(s) left in the vault folder", removed);
+        }
     }
 
     /// <summary>
