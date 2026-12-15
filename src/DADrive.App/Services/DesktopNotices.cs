@@ -98,6 +98,7 @@ internal sealed class DesktopNotices
 
         SayHeldPrograms(state.HeldPrograms, notify);
         SayOpenFailures(state.OpenFailures, notify);
+        SayRefusedDeletions(state.RefusedDeletions, notify);
 
         if (state.Invitations is { } invitations)
         {
@@ -134,6 +135,39 @@ internal sealed class DesktopNotices
             _ = notify($"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why);
         }
     }
+
+    /// <summary>The newest refused request to delete for good that was said; older ones are not said again.</summary>
+    private DateTime _refusedDeletionSaid = DateTime.MinValue;
+
+    /// <summary>
+    /// Says on the desktop that DA Drive was asked to delete items in the Drive's trash for good and did not, and why.
+    /// Whoever asked: the sync service takes that request from any program running as the user, and one that asks
+    /// behind their back is told why in its answer, which the user never sees. Asked in the app, the Drive page says
+    /// the same. The newest only, when several came at once.
+    /// </summary>
+    private void SayRefusedDeletions(IReadOnlyList<RefusedDeletionInfo>? refused, Func<string, string, Task>? notify)
+    {
+        RefusedDeletionInfo? newest;
+        lock (_gate)
+        {
+            newest = (refused ?? []).Where(r => r.AtUtc > _refusedDeletionSaid).MaxBy(r => r.AtUtc);
+            if (newest is not null && notify is not null)
+            {
+                _refusedDeletionSaid = newest.AtUtc;
+            }
+        }
+
+        if (newest is not null && notify is not null)
+        {
+            var (summary, body) = RefusedDeletionWords(newest);
+            _ = notify(summary, body);
+        }
+    }
+
+    /// <summary>What is said of a refused request to delete for good: how many items were kept, why, and that a program may have asked.</summary>
+    internal static (string Summary, string Body) RefusedDeletionWords(RefusedDeletionInfo refused) => (
+        refused.Items == 1 ? "DA Drive did not delete an item for good" : $"DA Drive did not delete {refused.Items:N0} items for good",
+        $"It was asked to delete {(refused.Items == 1 ? "it" : "them")} from your Drive's trash. {refused.Why} If it was not you who asked, a program on this computer did.");
 
     /// <summary>The programs held by the brake that were said, each once while it is held. Under <see cref="_gate"/>.</summary>
     private readonly HashSet<string> _heldProgramsSaid = new(StringComparer.Ordinal);
@@ -371,17 +405,31 @@ internal sealed class DesktopNotices
     {
         lock (_gate)
         {
-            return (_protonChange ? "1" : "0") + _reminderDigest + (_saidInOrder.Count > 0 ? "|" + string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)) : string.Empty);
+            // The refused deletion last said comes third, when there is one: the tray does not say it again.
+            var refused = _refusedDeletionSaid == DateTime.MinValue ? null : _refusedDeletionSaid.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            return (_protonChange ? "1" : "0") + _reminderDigest
+                + (_saidInOrder.Count > 0 || refused is not null ? "|" + string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)) : string.Empty)
+                + (refused is not null ? "|" + refused : string.Empty);
         }
     }
 
     internal void Restore(string? saved)
     {
-        var parts = saved?.Split('|', 2);
+        var parts = saved?.Split('|', 3);
         if (parts is null || parts[0] is not { Length: 1 or 65 } head) return;
         _protonChange = head[0] == '1';
         _reminderDigest = head.Length > 1 ? head[1..] : null;
-        if (parts.Length == 2)
+        if (parts.Length == 3 && long.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)
+            && ticks <= DateTime.MaxValue.Ticks)
+        {
+            lock (_gate)
+            {
+                _refusedDeletionSaid = new DateTime(ticks, DateTimeKind.Utc);
+            }
+        }
+
+        if (parts.Length >= 2)
         {
             lock (_gate)
             {

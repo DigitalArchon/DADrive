@@ -98,6 +98,46 @@ public sealed class BackgroundTrayTests
     }
 
     [Fact]
+    public void A_refused_request_to_delete_for_good_is_said_on_the_desktop_once_with_how_many_items_and_why()
+    {
+        var said = new List<(string Summary, string Body)>();
+        Task Notify(string summary, string body) { said.Add((summary, body)); return Task.CompletedTask; }
+        var at = new DateTime(2026, 12, 15, 9, 0, 0, DateTimeKind.Utc);
+        var first = new RefusedDeletionInfo(12, "They went to the trash less than three days ago.", at);
+        var state = FakeService.SignedOut() with { RefusedDeletions = [first] };
+
+        // With nothing to say it on, it is not taken for said.
+        var window = new DesktopNotices();
+        window.Update(state, Notify, null);
+        Assert.Empty(said);
+        window.Update(state, Notify, Notify);
+        window.Update(state, Notify, Notify);
+        Assert.Equal(
+            ("DA Drive did not delete 12 items for good", "It was asked to delete them from your Drive's trash. They went to the trash less than three days ago. If it was not you who asked, a program on this computer did."),
+            Assert.Single(said));
+
+        // In the tray: not said again. A later one is; of several at once, the newest.
+        var tray = new DesktopNotices();
+        tray.Restore(window.Export());
+        tray.Update(state, Notify, Notify);
+        Assert.Single(said);
+        var second = new RefusedDeletionInfo(3, "Second.", at.AddSeconds(1));
+        var third = new RefusedDeletionInfo(1, "It is the header file.", at.AddSeconds(2));
+        tray.Update(state with { RefusedDeletions = [third, second, first] }, Notify, Notify);
+        Assert.Equal(2, said.Count);
+        Assert.Equal(("DA Drive did not delete an item for good", "It was asked to delete it from your Drive's trash. It is the header file. If it was not you who asked, a program on this computer did."), said[1]);
+
+        // And with invitations said too, both are handed on.
+        var both = new DesktopNotices();
+        both.Update(state with { Invitations = [new("inv-1", "friend@proton.me", IsFolder: true, Verified: true)] }, Notify, Notify);
+        Assert.Equal(4, said.Count);
+        var after = new DesktopNotices();
+        after.Restore(both.Export());
+        after.Update(state with { Invitations = [new("inv-1", "friend@proton.me", IsFolder: true, Verified: true)] }, Notify, Notify);
+        Assert.Equal(4, said.Count);
+    }
+
+    [Fact]
     public void Each_invitation_is_said_once_on_the_desktop_also_after_the_window_goes_to_the_tray()
     {
         var said = new List<(string Summary, string Body)>();

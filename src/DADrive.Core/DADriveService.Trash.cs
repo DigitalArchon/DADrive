@@ -2,6 +2,7 @@
 
 using DADrive.Core.Backend;
 using DADrive.Ipc;
+using Microsoft.Extensions.Logging;
 
 namespace DADrive.Core;
 
@@ -112,7 +113,33 @@ public sealed partial class DADriveService
     /// </remarks>
     public async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        var asked = ListedInTrash(ids, out var headerNamed);
+        // What is kept by a rule of DA Drive's own is said to the user, whoever asked (see Refused), and whatever
+        // became of the rest of the request.
+        var because = new List<(KeptBecause Why, DateTime? From)>();
+        try
+        {
+            return await DeleteFromTrashAsync(ids, because, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Refused(because);
+        }
+    }
+
+    private async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, List<(KeptBecause Why, DateTime? From)> because, CancellationToken cancellationToken)
+    {
+        List<string> asked;
+        Dictionary<string, string> headerNamed;
+        try
+        {
+            asked = ListedInTrash(ids, out headerNamed);
+        }
+        catch (ServiceException ex) when (ids is { Count: > 0 })
+        {
+            // Items the trash was not shown with, or more than one request takes: what a program that never looked asks.
+            throw Refused(ids.Count, ex);
+        }
+
         Dictionary<string, ListedTrash> shown;
         lock (_lock)
         {
@@ -128,11 +155,12 @@ public sealed partial class DADriveService
         {
             if (_clockHeld)
             {
-                throw new ServiceException("This computer's clock is too far from Proton's, so DA Drive cannot tell how long anything has been in your Drive's trash. Nothing is deleted for good until the clock is set right.");
+                throw Refused(asked.Count, new ServiceException("This computer's clock is too far from Proton's, so DA Drive cannot tell how long anything has been in your Drive's trash. Nothing is deleted for good until the clock is set right."));
             }
 
             var nowUtc = DateTime.UtcNow;
             tooSoon.AddRange(asked.Select(id => TooSoon(id, shown[id].TrashedUtc, wait, nowUtc)).OfType<TrashFailureInfo>());
+            because.AddRange(tooSoon.Select(soon => (soon.DeletableFromUtc is null ? KeptBecause.TimeNotKnown : KeptBecause.TooSoon, soon.DeletableFromUtc)));
             asked.RemoveAll(id => tooSoon.Exists(soon => soon.Id == id));
             if (asked.Count == 0)
             {
@@ -175,26 +203,31 @@ public sealed partial class DADriveService
         {
             if (holdsSyncFolder.TryGetValue(id, out var synced))
             {
+                because.Add((KeptBecause.SyncFolder, null));
                 kept.Add(new TrashFailureInfo(id, synced.RemoteFolderId == id
                     ? $"That Drive folder is synced with {synced.LocalPath} on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page)."
                     : $"It holds the Drive folder synced with {synced.LocalPath} on this computer. Restore it to sync again, or take that folder off the list of sync folders first (Folders page)."));
             }
             else if (onlyHeaders.TryGetValue(id, out var onlyHeader))
             {
-                kept.Add(new TrashFailureInfo(id, onlyHeader));
+                because.Add((onlyHeader.Read ? KeptBecause.OnlyHeader : KeptBecause.NotChecked, null));
+                kept.Add(new TrashFailureInfo(id, onlyHeader.Problem));
             }
             else if (unknownAbove && shown[id].IsFolder)
             {
+                because.Add((KeptBecause.NotChecked, null));
                 kept.Add(new TrashFailureInfo(id, "Where this computer's sync folders are on the Drive could not be read just now, so it could not be told whether this folder holds one. It was not deleted. Try again in a moment."));
             }
             else if (now.TryGetValue(id, out var unread) && unread is null && shown[id].TrashedUtc is not null)
             {
                 // In the trash, and Proton gave no time for it this once (an item that cannot be read, whose time is
                 // asked for by itself): not known to be as it was shown, and not said to have changed either.
+                because.Add((KeptBecause.NotChecked, null));
                 kept.Add(new TrashFailureInfo(id, "When it went to the trash could not be read just now, so it could not be told whether it is still as the trash was shown. It was not deleted. Open the trash again in a moment."));
             }
             else if (!now.TryGetValue(id, out var trashedNow) || trashedNow != shown[id].TrashedUtc)
             {
+                because.Add((KeptBecause.Changed, null));
                 kept.Add(new TrashFailureInfo(id, "It changed since the trash was shown: it was put back, or moved to the trash again (perhaps from another computer), and may hold more now. It was not deleted. Open the trash again, and look before deleting it."));
             }
             else
@@ -216,6 +249,109 @@ public sealed partial class DADriveService
         }
 
         return new TrashActionResult(toDelete.Count - failed.Count, [.. kept, .. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
+    }
+
+    /// <summary>Why DA Drive kept an item it was asked to delete for good, by a rule of its own.</summary>
+    internal enum KeptBecause
+    {
+        /// <summary>In the trash for less than <see cref="TrashRules.DeleteForGoodAfter"/>.</summary>
+        TooSoon,
+
+        /// <summary>When it went to the trash is not known.</summary>
+        TimeNotKnown,
+
+        /// <summary>It is, or holds, the Drive folder of a sync folder of this computer.</summary>
+        SyncFolder,
+
+        /// <summary>The header of an encrypted folder that has no header in place.</summary>
+        OnlyHeader,
+
+        /// <summary>What it is now, or what it holds, could not be read from the Drive.</summary>
+        NotChecked,
+
+        /// <summary>Put back or trashed again since the trash was shown.</summary>
+        Changed,
+    }
+
+    /// <summary>
+    /// The last requests to delete for good that DA Drive refused, in whole or in part, newest first: for the app to say
+    /// on the desktop. The one who asked is told in the answer; this tells the user, who may not be the one who asked:
+    /// the service takes this request from any program running as them. Guarded by <see cref="_lock"/>.
+    /// </summary>
+    private readonly List<RefusedDeletionInfo> _refusedDeletions = [];
+
+    /// <summary>The most refused requests kept (<see cref="_refusedDeletions"/>).</summary>
+    internal const int RefusedDeletionsKept = 5;
+
+    /// <summary>Notes a request refused as a whole, and gives back its refusal to be thrown.</summary>
+    private ServiceException Refused(int items, ServiceException refusal)
+    {
+        Refused(items, refusal.Message);
+
+        return refusal;
+    }
+
+    /// <summary>Notes the items of a request that were kept, if any, with why (<see cref="WhyKept"/>).</summary>
+    private void Refused(IReadOnlyList<(KeptBecause Why, DateTime? From)> kept)
+    {
+        if (kept.Count > 0)
+        {
+            Refused(kept.Count, WhyKept(kept));
+        }
+    }
+
+    private void Refused(int items, string why)
+    {
+        _logger.LogWarning("Asked to delete {Count} item(s) in the Drive's trash for good, and did not: {Why}", items, why);
+        lock (_lock)
+        {
+            // Each later than the last, so that the app can tell one it has said from one it has not.
+            var at = DateTime.UtcNow;
+            if (_refusedDeletions.Count > 0 && at <= _refusedDeletions[0].AtUtc)
+            {
+                at = _refusedDeletions[0].AtUtc.AddTicks(1);
+            }
+
+            _refusedDeletions.Insert(0, new RefusedDeletionInfo(items, why, at));
+            if (_refusedDeletions.Count > RefusedDeletionsKept)
+            {
+                _refusedDeletions.RemoveAt(_refusedDeletions.Count - 1);
+            }
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Why the items of one request were kept, in words for the user: the reason most of them share, and how many were
+    /// kept for others. Each item's own reason, with what to do about it, goes to whoever asked.
+    /// </summary>
+    internal static string WhyKept(IReadOnlyList<(KeptBecause Why, DateTime? From)> kept)
+    {
+        var most = kept.GroupBy(k => k.Why).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).First();
+        var count = most.Count();
+        var others = kept.Count - count;
+        var many = count > 1;
+        var subject = others == 0 ? (many ? "They" : "It") : many ? $"{count:N0} of them" : "One of them";
+        var (they, them, are, were, hold) = many ? ("They", "them", "are", "were", "hold") : ("It", "it", "is", "was", "holds");
+        var words = TrashRules.DeleteForGoodAfterWords;
+        var why = most.Key switch
+        {
+            KeptBecause.TooSoon =>
+                $"{subject} went to the trash less than {words} ago, and DA Drive deletes for good only what has been there that long, so that nothing is destroyed through it before you have had time to notice. "
+                + $"{they} can {(many ? "all " : string.Empty)}be deleted here from {Shown(most.Max(k => k.From) ?? DateTime.MaxValue)}.",
+            KeptBecause.TimeNotKnown =>
+                $"{subject} went to the trash at a time that is not known, and DA Drive deletes for good only what has been in the trash for {words}. Proton's web app can delete {them}.",
+            KeptBecause.SyncFolder =>
+                $"{subject} {are}, or {hold}, the Drive folder of one of this computer's sync folders. Restore {them} to sync again, or take the folder off the list of sync folders first.",
+            KeptBecause.OnlyHeader =>
+                $"{subject} {are} the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore {them} instead.",
+            KeptBecause.Changed =>
+                $"{subject} changed since the trash was shown: put back, or moved to the trash again, perhaps from another computer.",
+            _ => $"{subject} could not be checked on the Drive just now, so {they.ToLowerInvariant()} {were} not deleted.",
+        };
+
+        return others == 0 ? why : $"{why} The other {others:N0} {(others == 1 ? "was" : "were")} kept for other reasons.";
     }
 
     /// <summary>How long an item must have been in the Drive's trash before it is deleted for good; no wait if zero (tests only).</summary>

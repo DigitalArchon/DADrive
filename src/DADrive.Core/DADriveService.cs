@@ -974,7 +974,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _invitationsLooked,
                 heldPrograms,
                 OpenFailuresInfo(),
-                archives);
+                archives,
+                _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions]);
         }
     }
 

@@ -711,6 +711,13 @@ rather than show a trash that looks whole.
   read here waits like any other; should Proton give no time for one, DA Drive does not
   delete it at all. While this computer's clock is too far from Proton's
   (see [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
+- **When DA Drive does not delete something it was asked to delete for good, it says so on
+  the desktop**: how many items it kept, and why (they have not been in the trash for three
+  days, with the day from which they can be deleted; one holds a sync folder of this
+  computer; one is an encrypted folder's only header; and so on). It says so whoever asked.
+  Asked in the app, the Drive page says the same. A notification you did not expect means a
+  program on this computer asked: see
+  [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs).
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
@@ -1269,7 +1276,10 @@ does not, and what to do.
   trash. On your other computers, what sync replaces or removes goes to the desktop Trash.
 - **Nothing is deleted for good through DA Drive until it has been in the Drive's trash for
   three days**, whichever program asks: see **The trash** under
-  [the Drive page](#the-drive-page). Nor does sync ever delete anything for good.
+  [the Drive page](#the-drive-page). Nor does sync ever delete anything for good. A request
+  that is refused is said on the desktop, with how many items were kept and why: if you did
+  not ask, a program on this computer did, and that is the moment to look at what is in the
+  trash and at what is running.
 - **An encrypted folder's header stays on the Drive.** Without it your code opens nothing.
   DA Drive refuses to remove it, puts it back whenever it is gone, and does not delete its
   last copy for good (see **The key** under [Encrypted folders](#encrypted-folders)).

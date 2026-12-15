@@ -485,6 +485,103 @@ public sealed class DriveTrashWaitTests : IDisposable
     }
 
     /// <summary>
+    /// A request DA Drive refuses is told to the user, whoever asked: a program on the service's socket is told why in
+    /// its answer, which the user never sees. The service keeps how many items it kept and why, for the app to say.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task A_refused_request_to_delete_for_good_is_kept_for_the_user_with_how_many_items_and_why()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var root = service.DriveRoot()!;
+        var fresh = await service.CreateDriveFolderAsync(root, "Trashed just now", Ct);
+        var other = await service.CreateDriveFolderAsync(root, "And this", Ct);
+        var old = await service.CreateDriveFolderAsync(root, "Trashed long ago", Ct);
+        var older = await service.CreateDriveFolderAsync(root, "And longer ago", Ct);
+        foreach (var id in new[] { fresh, other, old, older })
+        {
+            await service.TrashDriveItemAsync(id, Ct);
+        }
+
+        WentToTrash(old, TimeSpan.FromDays(30));
+        WentToTrash(older, TimeSpan.FromDays(40));
+        Assert.Null(service.GetState().RefusedDeletions);
+
+        // Asked without a look at the trash, as a program that knows the IDs would: refused whole, and said.
+        var changes = 0;
+        service.Changed += (_, _) => Interlocked.Increment(ref changes);
+        await Assert.ThrowsAsync<ServiceException>(() => DeleteAsync(service, fresh, other, old));
+        var unseen = Assert.Single(service.GetState().RefusedDeletions!);
+        Assert.Equal((3, "The trash has changed since it was shown. Open it again."), (unseen.Items, unseen.Why));
+        Assert.True(Volatile.Read(ref changes) > 0, "the app was not told of the refusal");
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // Refused in part: what was kept is said, with when it can be deleted; what was deleted is not.
+        await TrashListing.ReadAsync(service, Ct);
+        var part = await DeleteAsync(service, fresh, other, old);
+        Assert.Equal((1, 2), (part.Done, part.Failed.Count));
+        var refused = service.GetState().RefusedDeletions!;
+        Assert.Equal(2, refused.Count);
+        Assert.Equal(2, refused[0].Items);
+        Assert.StartsWith("They went to the trash less than three days ago, and DA Drive deletes for good only what has been there that long", refused[0].Why, StringComparison.Ordinal);
+        Assert.Contains("They can all be deleted here from ", refused[0].Why, StringComparison.Ordinal);
+        Assert.True(refused[0].AtUtc > refused[1].AtUtc);
+        Assert.Same(unseen, refused[1]);
+
+        // A request that is done as asked adds nothing.
+        var whole = await DeleteAsync(service, older);
+        Assert.Equal((1, 0), (whole.Done, whole.Failed.Count));
+        Assert.Equal(2, service.GetState().RefusedDeletions!.Count);
+
+        // One item, and then more requests than are kept: the newest stay, each later than the one before.
+        Assert.Equal(0, (await DeleteAsync(service, fresh)).Done);
+        Assert.StartsWith("It went to the trash less than three days ago", service.GetState().RefusedDeletions![0].Why, StringComparison.Ordinal);
+        Assert.Contains("It can be deleted here from ", service.GetState().RefusedDeletions![0].Why, StringComparison.Ordinal);
+        for (var i = 0; i < DADriveService.RefusedDeletionsKept; i++)
+        {
+            await DeleteAsync(service, other);
+        }
+
+        var kept = service.GetState().RefusedDeletions!;
+        Assert.Equal(DADriveService.RefusedDeletionsKept, kept.Count);
+        Assert.All(kept, k => Assert.Equal(1, k.Items));
+        Assert.Equal(kept.OrderByDescending(k => k.AtUtc), kept);
+        Assert.Equal(kept.Count, kept.Select(k => k.AtUtc).Distinct().Count());
+        Assert.Equal(new[] { old, older }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
+    }
+
+    [Fact]
+    public void Why_items_were_kept_is_said_for_one_for_many_and_for_those_kept_for_different_reasons()
+    {
+        var from = new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+        static (DADriveService.KeptBecause, DateTime?) Kept(DADriveService.KeptBecause why, DateTime? from = null) => (why, from);
+
+        // Many for one reason: the day is the one from which all of them can be deleted.
+        var soon = DADriveService.WhyKept([Kept(DADriveService.KeptBecause.TooSoon, from), Kept(DADriveService.KeptBecause.TooSoon, from.AddHours(5))]);
+        Assert.StartsWith("They went to the trash less than three days ago", soon, StringComparison.Ordinal);
+        Assert.EndsWith($"They can all be deleted here from {from.AddHours(5).ToLocalTime():d MMM yyyy, HH:mm}.", soon, StringComparison.Ordinal);
+
+        Assert.Equal(
+            "It is, or holds, the Drive folder of one of this computer's sync folders. Restore it to sync again, or take the folder off the list of sync folders first.",
+            DADriveService.WhyKept([Kept(DADriveService.KeptBecause.SyncFolder)]));
+        Assert.Equal(
+            "It is the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore it instead.",
+            DADriveService.WhyKept([Kept(DADriveService.KeptBecause.OnlyHeader)]));
+        Assert.Equal("They could not be checked on the Drive just now, so they were not deleted.", DADriveService.WhyKept([Kept(DADriveService.KeptBecause.NotChecked), Kept(DADriveService.KeptBecause.NotChecked)]));
+        Assert.Equal(
+            "It went to the trash at a time that is not known, and DA Drive deletes for good only what has been in the trash for three days. Proton's web app can delete it.",
+            DADriveService.WhyKept([Kept(DADriveService.KeptBecause.TimeNotKnown)]));
+
+        // For different reasons: the one most of them share, and how many the others are.
+        var mixed = DADriveService.WhyKept([Kept(DADriveService.KeptBecause.Changed), Kept(DADriveService.KeptBecause.TooSoon, from), Kept(DADriveService.KeptBecause.Changed), Kept(DADriveService.KeptBecause.SyncFolder)]);
+        Assert.Equal("2 of them changed since the trash was shown: put back, or moved to the trash again, perhaps from another computer. The other 2 were kept for other reasons.", mixed);
+        var two = DADriveService.WhyKept([Kept(DADriveService.KeptBecause.SyncFolder), Kept(DADriveService.KeptBecause.OnlyHeader)]);
+        Assert.StartsWith("One of them is, or holds, the Drive folder", two, StringComparison.Ordinal);
+        Assert.EndsWith("The other 1 was kept for other reasons.", two, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A folder in the trash is deleted with all that is in it, by when the folder went there: what was moved into it
     /// afterwards would not have waited its own three days. Nothing is moved into a folder in the trash, or below one.
     /// </summary>

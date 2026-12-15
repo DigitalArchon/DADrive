@@ -1814,9 +1814,9 @@ public sealed partial class DADriveService
     /// <see cref="LookAtHeaderAsync"/>), a copy left in the trash is deleted like anything else.
     /// </summary>
     /// <param name="headerNamed">The files with the header's name, each with the folder it was in.</param>
-    private async Task<Dictionary<string, string>> OnlyHeadersAsync(IReadOnlyDictionary<string, string> headerNamed, CancellationToken cancellationToken)
+    private async Task<Dictionary<string, (string Problem, bool Read)>> OnlyHeadersAsync(IReadOnlyDictionary<string, string> headerNamed, CancellationToken cancellationToken)
     {
-        var keep = new Dictionary<string, string>(StringComparer.Ordinal);
+        var keep = new Dictionary<string, (string Problem, bool Read)>(StringComparer.Ordinal);
         foreach (var inFolder in headerNamed.GroupBy(named => named.Value, named => named.Key, StringComparer.Ordinal))
         {
             KeptEncryptedFolder? kept;
@@ -1860,9 +1860,9 @@ public sealed partial class DADriveService
 
             foreach (var id in inFolder)
             {
-                keep[id] = inPlace is null
+                keep[id] = (inPlace is null
                     ? "This is the header file of one of your encrypted folders, and whether that folder has its header in place on the Drive could not be read just now. It was not deleted: without a header your code alone cannot open the folder. Try again in a moment."
-                    : "This is the header file of one of your encrypted folders, and that folder has no header in place on the Drive now. It was not deleted: without it your code alone cannot open the folder. Restore it instead. (To remove the whole encrypted folder, take it off the list on the Folders page and move the folder itself to the trash.)";
+                    : "This is the header file of one of your encrypted folders, and that folder has no header in place on the Drive now. It was not deleted: without it your code alone cannot open the folder. Restore it instead. (To remove the whole encrypted folder, take it off the list on the Folders page and move the folder itself to the trash.)", inPlace is not null);
             }
         }
 

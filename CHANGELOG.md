@@ -25,6 +25,12 @@ happens.
   asking. This is not a setting, and there is no way round it in DA Drive. **To free space sooner, delete
   the item in Proton's web app.** While this computer's clock is too far from Proton's, nothing is deleted
   for good. Nor is anything moved into a folder that is in the trash, or below one.
+- **A request to delete for good that DA Drive refuses is said on the desktop**, with how many items it kept
+  and why: they have not been in the trash for three days (and from when they can be deleted), one holds a
+  sync folder of this computer, one is an encrypted folder's only header, the clock is wrong, the items were
+  not among what the trash was shown with. It is said whoever asked: asked in the app, the Drive page says the
+  same, and a notification you did not expect means a program on this computer asked the sync service behind
+  your back. It is also written to the log.
 - **An encrypted folder's header that is gone from the Drive is put back every time.** DA Drive used to stop
   after putting a header back three times since it started, whether the header had been changed or was gone.
   One that is gone is now always put back (five minutes later if it goes again at once, then ten, up to six
