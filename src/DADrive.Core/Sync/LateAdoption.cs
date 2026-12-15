@@ -494,7 +494,18 @@ internal sealed class LateAdoption : IDisposable
         /// unchanged, whatever its time; the engine keeps the content version it has for it.
         /// </summary>
         Unchanged,
+
+        /// <summary>
+        /// The comparison with the Drive's file could not be made to the end just now: the file changed as it was read
+        /// (a copy giving it its time at that moment), or the Drive could not be asked. That says nothing of the file:
+        /// one kept back is compared again (see <see cref="TryAgainAfter"/>). Taken for "not the same", a file that was
+        /// the Drive's was kept twice (LateSeedingTests, twice on loaded machines, 15 December 2026).
+        /// </summary>
+        NotTold,
     }
+
+    /// <summary>How long a file kept back is left before a comparison that could not be made to the end is made again.</summary>
+    internal static readonly TimeSpan TryAgainAfter = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Judges a file here that the engine is told of: the content version to give it, when it is the same as the Drive's
@@ -589,10 +600,11 @@ internal sealed class LateAdoption : IDisposable
         }
         catch (Exception ex)
         {
-            // The Drive could not be asked, or the file read: the engine does what it did before.
+            // The Drive could not be asked, or the file read: not told. Where nothing is kept back to be compared again,
+            // the engine does what it did before.
             _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
 
-            return (Finding.None, 0);
+            return (Finding.NotTold, 0);
         }
     }
 
@@ -684,7 +696,9 @@ internal sealed class LateAdoption : IDisposable
                 return (Finding.Same, version);
             }
 
-            return (Finding.None, 0);
+            // Compared to the end and not the same; or caught changing as it was read, which says nothing of it. (One the
+            // disk cannot read, or that is no file any more, is left to the engine, which says so.)
+            return reading.Outcome == ReadOutcome.Changed || (reading.Outcome == ReadOutcome.Read && !whole) ? (Finding.NotTold, 0) : (Finding.None, 0);
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {
@@ -692,10 +706,10 @@ internal sealed class LateAdoption : IDisposable
         }
         catch (Exception ex)
         {
-            // The Drive could not be asked, or the file read: the engine does what it did before.
+            // The Drive could not be asked, or the file read: not told (see Finding.NotTold).
             _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
 
-            return (Finding.None, 0);
+            return (Finding.NotTold, 0);
         }
     }
 
@@ -1170,6 +1184,9 @@ internal sealed class LateAdoption : IDisposable
 
             public long JudgedAt { get; set; }
 
+            /// <summary>Not compared again before this (a comparison could not be made to the end); 0 if none is waited for.</summary>
+            public long NotBefore { get; set; }
+
             /// <summary>
             /// The removal of the synced file this one was put in the place of (moved over it, as a file manager puts a copy
             /// in place), kept back with it: passed on just before it, whatever becomes of it.
@@ -1607,6 +1624,14 @@ internal sealed class LateAdoption : IDisposable
                             continue;
                         }
 
+                        // Not told: compared again in a while, for as long as one still being written is waited for. Then
+                        // it goes on as it is, and the engine does what it did before.
+                        if (finding == Finding.NotTold && quiet < QuietFor)
+                        {
+                            held.NotBefore = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(TryAgainAfter.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+                            continue;
+                        }
+
                         Release(
                             id,
                             finding switch
@@ -1619,8 +1644,9 @@ internal sealed class LateAdoption : IDisposable
                         continue;
                     }
 
-                    if (quiet >= SettleFor)
+                    if (quiet >= SettleFor && System.Diagnostics.Stopwatch.GetTimestamp() >= held.NotBefore)
                     {
+                        held.NotBefore = 0;
                         held.JudgedAt = held.Written;
                         toJudge.Add((id, held, held.Entry, held.Written));
                     }

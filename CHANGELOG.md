@@ -70,6 +70,12 @@ happens.
   minute with the Drive still holding the old content, then "Syncing" without end, and the saved file stayed on
   this computer only. It is now uploaded as a new version, within seconds. The instant is a few thousandths of a
   second on a computer at rest, and longer on a busy one.
+- **A file copied into a sync folder could be kept twice though it was the Drive's.** A file that turns up in a
+  sync folder and is the same as the Drive's file of its name is taken for that file, with nothing sent either
+  way. To tell, DA Drive reads it and compares. When that could not be done to the end just then (the copying
+  program gave the file its time at the very moment it was read, or the Drive could not be asked), the file was
+  taken for a different one: renamed with "Name clash" in its name and uploaded beside the Drive's. Nothing was
+  lost, but the file was there twice. Such a comparison is now made again, for up to half a minute.
 - **A folder Proton will take no more items in.** Proton lets one folder hold only so many items and says
   nowhere how many (others report about 30,000 files). DA Drive already did not call such a folder up to date;
   what it says is now plain: the folder's card says how many items are not synced, that Proton takes no more

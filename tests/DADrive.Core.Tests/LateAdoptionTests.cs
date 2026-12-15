@@ -143,6 +143,42 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.Equal(Adoption.VersionOf("r2", "rev2"), second["replaced.bin"].ContentVersionHint);
     }
 
+    /// <summary>
+    /// A comparison that catches the file changing as it is read says nothing of the file: a copy gives a file its time
+    /// after its content, and on a busy computer that can come just as the file is read. Such a file was passed on as
+    /// "not the same", and kept twice, though it was the Drive's (LateSeedingTests, twice on loaded machines, 15
+    /// December 2026). It is compared again; one that is compared to the end and differs goes on as it is, as before.
+    /// </summary>
+    [Fact]
+    public async Task A_new_file_caught_changing_as_it_was_compared_is_compared_again_and_taken_for_the_Drives()
+    {
+        var content = RandomNumberGenerator.GetBytes(30_000);
+        var caught = _folder.Combine("caught.bin");
+        await File.WriteAllBytesAsync(caught, content, Ct);
+        await File.WriteAllBytesAsync(_folder.Combine("differs.bin"), RandomNumberGenerator.GetBytes(30_000), Ct);
+        var reads = 0;
+        var watcher = new Watcher();
+        var (late, _, told, _) = SetupWith(
+            watcher,
+            null,
+            null,
+            null,
+            path => path == caught && Interlocked.Increment(ref reads) == 1
+                ? ContentReader.Read(path, ReadRate.Unlimited, Ct) with { Outcome = ReadOutcome.Changed, Hashes = null }
+                : ContentReader.Read(path, ReadRate.Unlimited, Ct),
+            ("caught.bin", content, "r1", "rev1"),
+            ("differs.bin", content, "r2", "rev1"));
+        using var _ = late;
+
+        watcher.Tell(Created("caught.bin"), Created("differs.bin"));
+        await WaitAsync(() => { lock (told) { return told.Count == 2; } }, "both passed on");
+
+        // The one that differs first, as it is; the other after its second comparison, as the Drive's.
+        Assert.Equal(("differs.bin", 0L), (told[0].Name, told[0].ContentVersionHint));
+        Assert.Equal(("caught.bin", Adoption.VersionOf("r1", "rev1")), (told[1].Name, told[1].ContentVersionHint));
+        Assert.Equal(2, Volatile.Read(ref reads));
+    }
+
     /// <summary>Review of 2026-12-05: a folder whose name begins with two dots ("..archive") is inside the sync folder.</summary>
     [Fact]
     public async Task A_file_in_a_folder_whose_name_begins_with_two_dots_is_judged_and_one_outside_the_sync_folder_is_not()
