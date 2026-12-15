@@ -280,8 +280,23 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         await using var service = await Drive.StartServiceAsync();
         await service.AddFolderAsync(local, remote, "Sync", Ct);
 
+        // The engine moves the file here aside (it is not the Drive's) and puts the Drive's in its place: a file listed
+        // may be gone under that name by the time it is read, which is "not yet" and not a failure (it failed the test
+        // once, on a loaded machine).
+        async Task<string?> ReadAsync(string file)
+        {
+            try
+            {
+                return await File.ReadAllTextAsync(file, Ct);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+
         await Drive.WaitUntilAsync(
-            async () => await Task.WhenAll(Directory.GetFiles(local).Select(f => File.ReadAllTextAsync(f, Ct))) is var texts && texts.Contains("milk, bread, and much more besides"),
+            async () => await Task.WhenAll(Directory.GetFiles(local).Select(ReadAsync)) is var texts && texts.Contains("milk, bread, and much more besides"),
             () => $"the content here ({string.Join(", ", Directory.GetFiles(local).Select(Path.GetFileName))})");
     }
 
