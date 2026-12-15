@@ -63,6 +63,13 @@ happens.
   said what was wrong. The item now stays named until it is synced. One you delete or move away stops being
   named a few minutes later. The card says such items are tried again "from time to time", which is what
   happens, where it said "every minute or so".
+- **A file saved over at the moment its download landed was not uploaded.** When a file came down from the Drive
+  and a program replaced it within the instant after (an editor that had the old one open saving just then, a
+  script writing what it had waited for), DA Drive did not notice that its download was gone, and took the saved
+  file for a second one of the same name, which Proton refused. The folder said "Up to date" for about half a
+  minute with the Drive still holding the old content, then "Syncing" without end, and the saved file stayed on
+  this computer only. It is now uploaded as a new version, within seconds. The instant is a few thousandths of a
+  second on a computer at rest, and longer on a busy one.
 - **A folder Proton will take no more items in.** Proton lets one folder hold only so many items and says
   nowhere how many (others report about 30,000 files). DA Drive already did not call such a folder up to date;
   what it says is now plain: the folder's card says how many items are not synced, that Proton takes no more

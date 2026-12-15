@@ -277,6 +277,45 @@ public sealed class DirectoryTreeWatcherTests
         Assert.Equal((WatcherChange.CreatedOrMovedTo, newId, "notes.md", 9L, (string?)null), (events[1].Change, events[1].Id, events[1].Name, events[1].Size, events[1].OldPath));
     }
 
+    /// <summary>
+    /// A file given its name by a rename (as a download is) and replaced there by another before the watcher has looked:
+    /// the kernel reports neither rename's victim, and the first file was never in the watcher's picture, so nothing said
+    /// it was gone. A listener that knew of it by itself (the engine, of its own download) went on taking it for there,
+    /// and what was saved in its place was never uploaded (found on a loaded test machine, 15 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task A_file_renamed_into_place_and_replaced_before_it_was_looked_at_is_reported_as_gone_from_its_name()
+    {
+        using var h = await WatcherHarness.StartAsync();
+        using var done = new ManualResetEventSlim();
+        h.Watcher.BeforeReadingEvents = () => done.Wait(TimeSpan.FromSeconds(30));
+
+        // The download, written under a temporary name and given its own; and at once a save over it, from elsewhere.
+        File.WriteAllText(h.InOutside("download"), "as on the Drive");
+        var downloadId = TestFolder.IdOf(h.InOutside("download"));
+        File.Move(h.InOutside("download"), h.InRoot("Report.pdf"));
+        File.WriteAllText(h.InOutside("saved"), "a new version, made here");
+        var savedId = TestFolder.IdOf(h.InOutside("saved"));
+        File.Move(h.InOutside("saved"), h.InRoot("Report.pdf"), overwrite: true);
+        done.Set();
+        var events = await h.SettleAsync();
+
+        Assert.Equal(2, events.Count);
+        Assert.Equal(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, downloadId, h.RootId, "Report.pdf", Path: "Report.pdf"), events[0]);
+        Assert.Equal((WatcherChange.CreatedOrMovedTo, savedId, "Report.pdf", 24L), (events[1].Change, events[1].Id, events[1].Name, events[1].Size));
+
+        // One that is only gone from its name by then (removed, or renamed on) is said by the events that follow, as before.
+        using var again = new ManualResetEventSlim();
+        h.Watcher.BeforeReadingEvents = () => again.Wait(TimeSpan.FromSeconds(30));
+        File.WriteAllText(h.InOutside("second"), "another");
+        var secondId = TestFolder.IdOf(h.InOutside("second"));
+        File.Move(h.InOutside("second"), h.InRoot("Other.pdf"));
+        File.Move(h.InRoot("Other.pdf"), h.InRoot("Renamed.pdf"));
+        again.Set();
+        var renamed = await h.SettleAsync();
+        Assert.Equal((WatcherChange.CreatedOrMovedTo, secondId, "Renamed.pdf"), Assert.Single(renamed.Select(e => (e.Change, e.Id, e.Name))));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

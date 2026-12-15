@@ -831,9 +831,26 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             stat = knownStat.Value;
         }
-        else if (!TryDescribe(directory, name, out stat) || stat.Id != id || (stat.Kind == NodeKind.Directory) != isDirectory)
+        else if (!TryDescribe(directory, name, out stat))
         {
-            // Already gone or replaced again; a later event says what happened to it.
+            // Already gone; a later event says what happened to it.
+            return;
+        }
+        else if (stat.Id != id || (stat.Kind == NodeKind.Directory) != isDirectory)
+        {
+            // Replaced again. A later event says what took its place, but none may say what became of this one: the
+            // kernel does not report the file a rename replaces, and this one never came into the picture, from which
+            // that is told otherwise (see Displace). So it is said here that it is no longer under this name. Most such
+            // files were never reported and the listener knows nothing of them; but one the listener put here itself (a
+            // download given its name) it does know, and it went on taking the file for there: what was saved in its
+            // place the moment it landed was never uploaded, and the folder said it was up to date (found on a loaded
+            // test machine, 15 December 2026). Should it have been renamed away first, its new name is reported next,
+            // and the two make a move, as for any item that leaves one place and is found in another.
+            if (!isDirectory && stat.Id != id && FurtherNameOf(id) is null)
+            {
+                Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, id, directory.Id, name, IsDirectory: false, Path: RelativePath(directory, name)));
+            }
+
             return;
         }
 
