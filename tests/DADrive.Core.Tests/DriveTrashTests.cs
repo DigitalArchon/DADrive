@@ -375,6 +375,10 @@ public sealed class DriveTrashTests : IDisposable
         Assert.Equal(("good.txt", false), trash.Single(i => i.Id == good.Id) is var g ? (g.Name, g.Held) : default);
         Assert.Equal(("Unreadable item", true, (long?)null), trash.Single(i => i.Id == bad.Id) is var b ? (b.Name, b.Held, b.Size) : default);
 
+        // When it went to the trash is Proton's word for it as for any item, though nothing else of it is shown:
+        // that is what says whether it may be deleted for good yet.
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(node.TrashTime!.Value).UtcDateTime, trash.Single(i => i.Id == bad.Id).TrashedUtc);
+
         // It can still be deleted for good, by what it is: an item in the trash.
         Assert.Equal(1, (await service.DeleteFromTrashAsync([bad.Id], Ct)).Done);
         Assert.Equal(["good.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
@@ -464,6 +468,48 @@ public sealed class DriveTrashWaitTests : IDisposable
         Assert.Equal((1, 0), ((await DeleteAsync(service, almost)).Done, 0));
         Assert.Equal(new[] { old, inOld, almost }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
         Assert.Equal(new[] { fresh, ahead }.Order(), (await TrashListing.ReadAsync(service, Ct)).Select(item => item.Id).Order());
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    /// <summary>
+    /// An item that cannot be read (its name is not signed by the account) waits like any other, and is deleted like
+    /// any other once it has: when it went to the trash is known of it all the same. One for which Proton gives no
+    /// time is not deleted from here at all.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task An_item_that_cannot_be_read_waits_its_three_days_too_and_one_without_a_time_is_not_deleted()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var bad = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Not signed by the account", Ct);
+        await service.TrashDriveItemAsync(bad, Ct);
+        var node = _drive.Proton.Drive.Find(bad)!;
+        node.NameSignatureEmail = "someone-else@example.com";
+
+        var shown = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal((bad, "Unreadable item", true), (shown.Id, shown.Name, shown.Held));
+        Assert.NotNull(shown.TrashedUtc);
+        var soon = await DeleteAsync(service, bad);
+        Assert.Equal(0, soon.Done);
+        Assert.Contains("less than three days ago", Assert.Single(soon.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // No time given for it (as a server could leave it out): not known to have been there long enough.
+        var went = node.TrashTime;
+        node.TrashTime = null;
+        Assert.Null(Assert.Single(await TrashListing.ReadAsync(service, Ct)).TrashedUtc);
+        var unknown = await DeleteAsync(service, bad);
+        Assert.Equal(0, unknown.Done);
+        Assert.Contains("is not known", Assert.Single(unknown.Failed).Problem, StringComparison.Ordinal);
+        Assert.Null(unknown.Failed[0].DeletableFromUtc);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // Four days in the trash, and shown so: deleted, by what it is.
+        node.TrashTime = went - (long)TimeSpan.FromDays(4).TotalSeconds;
+        Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(1, (await DeleteAsync(service, bad)).Done);
+        Assert.Equal([bad], _drive.Proton.Drive.DeletedForGood);
         Assert.Empty(_drive.Proton.Unexpected);
     }
 

@@ -239,6 +239,17 @@ public sealed class DriveTrashScreenTests
         Assert.StartsWith("None of these 2 items has been in the trash for three days yet", model.Message, StringComparison.Ordinal);
         Assert.Single(Asked(service, Methods.DeleteFromTrash));
 
+        // One for which Proton gave no time (an item that cannot be read, its details not to be had): said as that.
+        service.Trash.Add(new DriveItemInfo("t9", string.Empty, "Unreadable item", false, null, null, Held: true));
+        await drive.RefreshCommand.ExecuteAsync(null);
+        drive.Selected = drive.Items.Single(i => i.IsHeld);
+        drive.StartDeleteCommand.Execute(null);
+        Assert.False(drive.IsPrompting);
+        Assert.StartsWith("When this item went to the trash could not be read", model.Message, StringComparison.Ordinal);
+        Assert.Single(Asked(service, Methods.DeleteFromTrash));
+        service.Trash.RemoveAll(i => i.Id == "t9");
+        await drive.RefreshCommand.ExecuteAsync(null);
+
         // A day and a bit on, the first of them can: asked about like anything else.
         now = now.AddDays(1).AddMinutes(1);
         drive.Selected = drive.Items.Single(i => i.Name == "Budget 2025.ods");

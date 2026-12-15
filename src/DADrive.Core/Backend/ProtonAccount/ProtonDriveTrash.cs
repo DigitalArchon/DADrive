@@ -334,12 +334,69 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             }
             catch (Exception ex) when (IsOfOneItem(ex))
             {
-                // Cannot be read, or does not check out: there, by its ID, with nothing of it shown.
-                read.Add(new TrashedNode(IdOf(uid)!, null, null, false, null, null, null));
+                // Cannot be read, or does not check out: there, by its ID, with nothing of it shown. When it went to
+                // the trash is asked for by itself: that is Proton's word for every item, readable or not, and what
+                // says whether it may be deleted for good yet.
+                var id = IdOf(uid)!;
+                read.Add(new TrashedNode(id, null, null, false, null, null, await TrashTimeAsync(id, cancellationToken).ConfigureAwait(false)));
             }
         }
 
         return read;
+    }
+
+    /// <summary>
+    /// When an item went to the trash, as Proton gives it, without reading the item: for one that cannot be read or
+    /// does not check out, which Proton's SDK then gives nothing of. The request is the SDK's own for an item's
+    /// details (<c>v2/volumes/{id}/links</c>), and only the time is taken from the answer. Null if Proton gives none
+    /// for the item, or could not be asked: nothing is deleted for good on the strength of that.
+    /// </summary>
+    private async Task<DateTime?> TrashTimeAsync(string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"v2/volumes/{Uri.EscapeDataString(volumeId)}/links")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new System.Text.Json.Nodes.JsonObject { ["LinkIDs"] = new System.Text.Json.Nodes.JsonArray(id) }),
+            };
+
+            // As Proton's own requests are marked: the session is filled in further down the chain.
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer");
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var limited = new LimitedMemoryStream(1024 * 1024, () => new InvalidDataException("An item's details are larger than any real ones"));
+            await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
+            using var json = JsonDocument.Parse(limited.ToArray());
+            if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("Links", out var links) || links.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var entry in links.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.Object
+                    && entry.TryGetProperty("Link", out var link) && link.ValueKind == JsonValueKind.Object
+                    && link.TryGetProperty("LinkID", out var linkId) && linkId.ValueKind == JsonValueKind.String && linkId.GetString() == id
+                    && link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
+                    && seconds is > 946_684_800 and < 253_402_300_800)
+                {
+                    // Seconds since 1970, as all of Proton's times are; within the years any real item has (2000 to 9999).
+                    return DateTime.UnixEpoch.AddSeconds(seconds);
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     /// <summary>A failure that is about an item (it cannot be decrypted, or verified), not about reaching Proton.</summary>

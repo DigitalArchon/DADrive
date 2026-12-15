@@ -1276,6 +1276,13 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>What is said instead of a question when nothing chosen can be deleted for good yet.</summary>
     private string StaysText(IReadOnlyList<DriveItemViewModel> items, bool wholeTrash)
     {
+        if (items.All(item => item.Info.TrashedUtc is null))
+        {
+            // Proton gave no time for it (seen only of an item that cannot be read, when its details could not be had).
+            return $"When {(items.Count == 1 ? "this item" : "these items")} went to the trash could not be read, and DA Drive deletes for good only what is known to have been in the trash for {TrashRules.DeleteForGoodAfterWords}. "
+                + $"Open the trash again later, or delete {(items.Count == 1 ? "it" : "them")} in Proton's web app.";
+        }
+
         var first = items.Where(item => item.Info.TrashedUtc is not null).Select(item => item.Info.TrashedUtc!.Value + TrashRules.DeleteForGoodAfter).DefaultIfEmpty().Min();
         var from = first == default ? string.Empty : $" {(items.Count == 1 ? "It" : "The first")} can be deleted here from {first.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.";
         var what = items.Count == 1
