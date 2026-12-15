@@ -1899,9 +1899,19 @@ public sealed partial class DADriveService
     /// uploads a day.
     /// </summary>
     /// <param name="times">How many times it was put back so far.</param>
-    private TimeSpan HeaderPauseAfter(int times, TimeSpan every)
+    private TimeSpan HeaderPauseAfter(int times, TimeSpan every) => HeaderPause(times, HeaderRetry, every);
+
+    /// <param name="times">How many times it was put back so far.</param>
+    /// <param name="retry">The pause after the first time.</param>
+    /// <param name="every">The longest pause.</param>
+    internal static TimeSpan HeaderPause(int times, TimeSpan retry, TimeSpan every)
     {
-        var pause = HeaderRetry * Math.Pow(2, Math.Clamp(times - 1, 0, 16));
+        if (times <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var pause = retry * Math.Pow(2, Math.Min(times - 1, 16));
 
         return pause < every ? pause : every;
     }

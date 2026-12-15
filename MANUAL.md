@@ -408,7 +408,8 @@ Moved out of it on the Drive, an item would no longer be synced, and would be re
 this computer (to the Trash) while it stays on the Drive. A sync folder itself can be moved,
 but not into another sync folder (an encrypted one only to the top of your Drive).
 Something that is not in a sync folder can be moved anywhere, into one too: it then comes
-down to this computer.
+down to this computer. Nothing is moved into a folder that is in the trash, or below one:
+a folder in the trash is deleted for good with all that is in it.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
@@ -686,9 +687,10 @@ rather than show a trash that looks whole.
   nothing is destroyed through DA Drive until three days after it left your
   Drive: days in which it is missing from the Drive and from your sync folders, to be
   noticed and restored. To free the space sooner, delete the item in Proton's web app. An
-  item put back and moved to the trash again has been there since the second time. An
-  item that cannot be read here waits like any other; should Proton give no time for one,
-  DA Drive does not delete it at all. While this computer's clock is too far from Proton's
+  item put back and moved to the trash again has been there since the second time, and
+  nothing can be moved into a folder that is already in the trash. An item that cannot be
+  read here waits like any other; should Proton give no time for one, DA Drive does not
+  delete it at all. While this computer's clock is too far from Proton's
   (see [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
@@ -1238,7 +1240,8 @@ does not, and what to do.
 **What DA Drive does.**
 
 - **Many files at once are held.** More than 100 files removed or replaced within ten
-  minutes in a sync folder, or 1,000 within a day, and the rest wait for your answer (see
+  minutes in a sync folder, or 1,000 within a day (the limits as they are set at first), and
+  the rest wait for your answer (see
   **Many removals or replacements are held**, above). That holds on the computer that is hit,
   as its changes go up, and again on each of your other computers, as they come down, each by
   its own settings.

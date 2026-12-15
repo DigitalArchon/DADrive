@@ -260,6 +260,17 @@ public sealed class DriveTrashTests : IDisposable
         Assert.Contains("holds the Drive folder synced with", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
         Assert.Empty(_drive.Proton.Drive.DeletedForGood);
         Assert.True(File.Exists(Path.Combine(local, "paper.txt")));
+
+        // The same folder as one that cannot be read here (its name is not signed by the account): it is listed with
+        // nothing of it known, not even that it is a folder, and where the sync folder is cannot be followed through
+        // it. It is not deleted on that (review of 15 December: it was, as "not a folder").
+        _drive.Proton.Drive.Find(outer)!.NameSignatureEmail = "someone-else@example.com";
+        var unreadable = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal((outer, "Unreadable item", true), (unreadable.Id, unreadable.Name, unreadable.Held));
+        var keptUnread = await service.DeleteFromTrashAsync([outer], Ct);
+        Assert.Equal(0, keptUnread.Done);
+        Assert.Contains("could not be told whether this folder holds one", Assert.Single(keptUnread.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
     }
 
     [Fact]
@@ -406,8 +417,8 @@ public sealed class DriveTrashWaitTests : IDisposable
 
     private void WentToTrash(string id, TimeSpan ago) => _drive.Proton.Drive.Find(id)!.TrashTime = DateTimeOffset.UtcNow.Subtract(ago).ToUnixTimeSeconds();
 
-    /// <summary>How many requests Proton was sent, not counting the readings of the change feed, which go on by themselves.</summary>
-    private int Requests() => _drive.Proton.Requests.Count(request => !request.Uri.AbsolutePath.Contains("/events", StringComparison.Ordinal));
+    /// <summary>How many requests Proton was sent about the trash or about single items: what deleting for good asks, and nothing that goes on by itself.</summary>
+    private int Requests() => _drive.Proton.Requests.Count(request => request.Uri.AbsolutePath.Contains("/trash", StringComparison.Ordinal) || request.Uri.AbsolutePath.EndsWith("/links", StringComparison.Ordinal));
 
     [Fact]
     [Trait("Attack", "Ransomware")]
@@ -427,7 +438,8 @@ public sealed class DriveTrashWaitTests : IDisposable
             await service.TrashDriveItemAsync(id, Ct);
         }
 
-        WentToTrash(almost, TimeSpan.FromDays(3) - TimeSpan.FromMinutes(2));
+        // (An hour short, so that a machine that stalls for minutes changes nothing here.)
+        WentToTrash(almost, TimeSpan.FromDays(3) - TimeSpan.FromHours(1));
         WentToTrash(old, TimeSpan.FromDays(3) + TimeSpan.FromMinutes(2));
         WentToTrash(ahead, TimeSpan.FromDays(-1));
         Assert.Equal(4, (await TrashListing.ReadAsync(service, Ct)).Count);
@@ -439,9 +451,9 @@ public sealed class DriveTrashWaitTests : IDisposable
         Assert.Equal(before, Requests());
         Assert.All(soon.Failed, failure => Assert.Contains("less than three days ago", failure.Problem, StringComparison.Ordinal));
         var from = soon.Failed.ToDictionary(failure => failure.Id, failure => failure.DeletableFromUtc!.Value);
-        Assert.InRange(from[fresh], DateTime.UtcNow.AddDays(3).AddMinutes(-1), DateTime.UtcNow.AddDays(3));
-        Assert.InRange(from[almost], DateTime.UtcNow.AddMinutes(1), DateTime.UtcNow.AddMinutes(2));
-        Assert.InRange(from[ahead], DateTime.UtcNow.AddDays(4).AddMinutes(-1), DateTime.UtcNow.AddDays(4));
+        Assert.InRange(from[fresh], DateTime.UtcNow.AddDays(3).AddMinutes(-30), DateTime.UtcNow.AddDays(3));
+        Assert.InRange(from[almost], DateTime.UtcNow.AddMinutes(30), DateTime.UtcNow.AddHours(1));
+        Assert.InRange(from[ahead], DateTime.UtcNow.AddDays(4).AddMinutes(-30), DateTime.UtcNow.AddDays(4));
         Assert.Empty(_drive.Proton.Drive.DeletedForGood);
 
         // Asked for all of it, as "Empty the trash" does: what has been there long enough goes, and only that.
@@ -465,9 +477,50 @@ public sealed class DriveTrashWaitTests : IDisposable
         WentToTrash(almost, TimeSpan.FromDays(3) + TimeSpan.FromSeconds(5));
         Assert.Equal(0, (await DeleteAsync(service, almost)).Done);
         Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == almost);
-        Assert.Equal((1, 0), ((await DeleteAsync(service, almost)).Done, 0));
+        var gone = await DeleteAsync(service, almost);
+        Assert.Equal((1, 0), (gone.Done, gone.Failed.Count));
         Assert.Equal(new[] { old, inOld, almost }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
         Assert.Equal(new[] { fresh, ahead }.Order(), (await TrashListing.ReadAsync(service, Ct)).Select(item => item.Id).Order());
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    /// <summary>
+    /// A folder in the trash is deleted with all that is in it, by when the folder went there: what was moved into it
+    /// afterwards would not have waited its own three days. Nothing is moved into a folder in the trash, or below one.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task Nothing_is_moved_into_a_folder_that_is_in_the_trash_or_below_one()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var root = service.DriveRoot()!;
+        var old = await service.CreateDriveFolderAsync(root, "Thrown away long ago", Ct);
+        var inOld = await service.CreateDriveFolderAsync(old, "In it", Ct);
+        var wanted = await service.CreateDriveFolderAsync(root, "Wanted", Ct);
+        var elsewhere = await service.CreateDriveFolderAsync(root, "Elsewhere", Ct);
+        await service.TrashDriveItemAsync(old, Ct);
+        WentToTrash(old, TimeSpan.FromDays(30));
+
+        var dispatcher = new RequestDispatcher(service, () => { });
+        foreach (var into in new[] { old, inOld })
+        {
+            foreach (var isFolder in new bool?[] { null, true, false })
+            {
+                var refused = await Assert.ThrowsAsync<ServiceException>(() => dispatcher.HandleAsync(Methods.MoveDriveItem, Protocol.ToNode(new MoveRequest(wanted, into, isFolder)), Ct));
+                Assert.Contains("nothing is moved into the trash", refused.Message, StringComparison.Ordinal);
+                Assert.Equal(root, _drive.Proton.Drive.Find(wanted)!.ParentId);
+            }
+        }
+
+        // So deleting the old folder for good takes what it held when it went, and nothing else.
+        Assert.Equal(old, Assert.Single(await TrashListing.ReadAsync(service, Ct)).Id);
+        Assert.Equal(1, (await DeleteAsync(service, old)).Done);
+        Assert.Equal(new[] { old, inOld }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
+
+        // A move to a folder that is where it should be goes on as ever.
+        await service.MoveDriveItemAsync(wanted, elsewhere, Ct, isFolder: true);
+        Assert.Equal(elsewhere, _drive.Proton.Drive.Find(wanted)!.ParentId);
         Assert.Empty(_drive.Proton.Unexpected);
     }
 

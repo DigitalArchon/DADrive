@@ -24,7 +24,7 @@ happens.
   yes deletes, says how many items stay, and where nothing can be deleted yet says from when instead of
   asking. This is not a setting, and there is no way round it in DA Drive. **To free space sooner, delete
   the item in Proton's web app.** While this computer's clock is too far from Proton's, nothing is deleted
-  for good.
+  for good. Nor is anything moved into a folder that is in the trash, or below one.
 - **An encrypted folder's header that is gone from the Drive is put back every time.** DA Drive used to stop
   after putting a header back three times since it started, whether the header had been changed or was gone.
   One that is gone is now always put back (five minutes later if it goes again at once, then ten, up to six
@@ -38,6 +38,9 @@ happens.
 
 ### Fixed
 
+- A folder in the Drive's trash that cannot be read on this computer, and that holds the Drive folder of one of
+  this computer's sync folders, could be deleted for good with the sync folder in it. It is kept, as a folder
+  that can be read is.
 - An encrypted folder's header that was in the Drive's trash (removed in Proton's web app) could be deleted
   for good from DA Drive's trash page, leaving the folder with no header on the Drive. It is now deleted only
   once the folder has a header in place again; until then it can only be restored.

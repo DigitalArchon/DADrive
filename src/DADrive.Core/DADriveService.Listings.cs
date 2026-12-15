@@ -283,7 +283,9 @@ public sealed partial class DADriveService
                 {
                     lock (_lock)
                     {
-                        _listedInTrash[item.Id] = new ListedTrash(item.TrashedUtc, item.IsFolder);
+                        // An item that cannot be read is listed as a file, since nothing of it is known: it may as
+                        // well be a folder, and is taken for one wherever a folder is the more careful guess.
+                        _listedInTrash[item.Id] = new ListedTrash(item.TrashedUtc, item.IsFolder || item.Held);
                         // By the name the Drive has: a file of the user's in an encrypted folder, named so, is
                         // another name there, and marks nothing (fifth review, E12).
                         if (!item.NameInPlain && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))

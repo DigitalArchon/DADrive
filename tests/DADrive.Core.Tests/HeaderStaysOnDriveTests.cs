@@ -68,7 +68,10 @@ public sealed class HeaderStaysOnDriveTests : EncryptedFolderSyncBase
         var kept = FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!;
 
         // Removed in the web app, and the server will not have another: the one in the trash is the folder's only header.
-        A.Proton.AnswerWith = request => MakesAFile(request) ? Refusal() : null;
+        // (No new file and no new version of one: DA Drive can put nothing in the header's place meanwhile.)
+        static bool Uploads(HttpRequestMessage request) =>
+            MakesAFile(request) || (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/revisions", StringComparison.Ordinal));
+        A.Proton.AnswerWith = request => Uploads(request) ? Refusal() : null;
         var header = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
         await web.Browser.TrashAsync(header.Id, Ct);
         await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.Contains("could not put this computer's copy back yet", StringComparison.Ordinal) == true, "known to be missing");
@@ -82,9 +85,21 @@ public sealed class HeaderStaysOnDriveTests : EncryptedFolderSyncBase
         Assert.Empty(A.Proton.Drive.DeletedForGood);
         Assert.Equal(FakeDrive.LinkState.Trashed, A.Proton.Drive.Find(header.Id)!.State);
 
+        // A header of that name put there by someone else, which does not give this folder's key, is not one either.
+        using (var key = A.Proton.UnlockedAddressKey())
+        {
+            var forged = ServerCrypto.PlantFile(A.Proton.Drive, folder.RemoteFolderId, FolderHeader.FileName, FolderHeader.Seal(DADriveCode.New(), FolderKey.New()), key, FakeProton.Email);
+            Assert.Contains(await TrashListing.ReadAsync(a, Ct), item => item.Id == header.Id);
+            var notOurs = await a.DeleteFromTrashAsync([header.Id], Ct);
+            Assert.Equal(0, notOurs.Done);
+            Assert.Contains("has no header in place", Assert.Single(notOurs.Failed).Problem, StringComparison.Ordinal);
+            Assert.Empty(A.Proton.Drive.DeletedForGood);
+            Assert.Equal(FakeDrive.LinkState.Active, forged.State);
+        }
+
         // Whether the folder has one cannot be read (the Drive does not answer for the folder): not deleted either.
         Assert.Contains(await TrashListing.ReadAsync(a, Ct), item => item.Id == header.Id);
-        A.Proton.AnswerWith = request => MakesAFile(request) || request.RequestUri!.AbsolutePath.EndsWith($"/folders/{folder.RemoteFolderId}/children", StringComparison.Ordinal) ? Refusal() : null;
+        A.Proton.AnswerWith = request => Uploads(request) || request.RequestUri!.AbsolutePath.EndsWith($"/folders/{folder.RemoteFolderId}/children", StringComparison.Ordinal) ? Refusal() : null;
         var unread = await a.DeleteFromTrashAsync([header.Id], Ct);
         Assert.Equal(0, unread.Done);
         Assert.Contains("could not be read just now", Assert.Single(unread.Failed).Problem, StringComparison.Ordinal);
@@ -101,6 +116,23 @@ public sealed class HeaderStaysOnDriveTests : EncryptedFolderSyncBase
         Assert.Equal([header.Id], A.Proton.Drive.DeletedForGood);
         Assert.Equal(kept, (await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads")))[FolderHeader.FileName]);
     }
+
+    /// <summary>
+    /// What is left between two tries when a header keeps going: nothing the first time, then as long as a failed try
+    /// waits, twice that each time after, and never more than the time between two looks with no reason to.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 5)]
+    [InlineData(2, 10)]
+    [InlineData(3, 20)]
+    [InlineData(6, 160)]
+    [InlineData(7, 320)]
+    [InlineData(8, 360)]
+    [InlineData(40, 360)]
+    [InlineData(int.MaxValue, 360)]
+    public void The_pause_before_a_header_is_put_back_again_doubles_up_to_the_time_between_two_looks(int times, int minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), DADriveService.HeaderPause(times, TimeSpan.FromMinutes(5), TimeSpan.FromHours(6)));
 
     [Fact]
     [Trait("Attack", "Encrypted")]

@@ -1271,7 +1271,15 @@ public sealed partial class DriveViewModel : PageViewModel
     /// it went there is not known. The service is what refuses (whatever asks, and by its own reading of the trash);
     /// this is so that a question names only what a yes deletes, and nothing is asked that would be refused.
     /// </summary>
-    private bool StaysForNow(DriveItemViewModel item) => item.Info.TrashedUtc is not { } trashed || trashed + TrashRules.DeleteForGoodAfter > UtcNow();
+    private bool StaysForNow(DriveItemViewModel item) => DeletableFrom(item) is not { } from || from > UtcNow();
+
+    /// <summary>From when an item in the trash can be deleted for good; null if when it went there is not known.</summary>
+    private static DateTime? DeletableFrom(DriveItemViewModel item) => item.Info.TrashedUtc switch
+    {
+        null => null,
+        { } trashed when trashed > DateTime.MaxValue - TrashRules.DeleteForGoodAfter => DateTime.MaxValue,
+        { } trashed => trashed + TrashRules.DeleteForGoodAfter,
+    };
 
     /// <summary>What is said instead of a question when nothing chosen can be deleted for good yet.</summary>
     private string StaysText(IReadOnlyList<DriveItemViewModel> items, bool wholeTrash)
@@ -1283,7 +1291,7 @@ public sealed partial class DriveViewModel : PageViewModel
                 + $"Open the trash again later, or delete {(items.Count == 1 ? "it" : "them")} in Proton's web app.";
         }
 
-        var first = items.Where(item => item.Info.TrashedUtc is not null).Select(item => item.Info.TrashedUtc!.Value + TrashRules.DeleteForGoodAfter).DefaultIfEmpty().Min();
+        var first = items.Select(DeletableFrom).OfType<DateTime>().DefaultIfEmpty().Min();
         var from = first == default ? string.Empty : $" {(items.Count == 1 ? "It" : "The first")} can be deleted here from {first.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.";
         var what = items.Count == 1
             ? $"{(items[0].IsHeld ? "This item" : $"\"{DisplayText.Safe(items[0].Name)}\"")} went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago, and stays there for now"

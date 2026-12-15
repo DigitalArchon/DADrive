@@ -384,17 +384,20 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                     && entry.TryGetProperty("Link", out var link) && link.ValueKind == JsonValueKind.Object
                     && link.TryGetProperty("LinkID", out var linkId) && linkId.ValueKind == JsonValueKind.String && linkId.GetString() == id
                     && link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
-                    && seconds is > 946_684_800 and < 253_402_300_800)
+                    && seconds is > 0 and < 253_402_300_800
+                    && DateTime.UnixEpoch.AddSeconds(seconds) is { Year: > 2000 and < 9999 } trashed)
                 {
-                    // Seconds since 1970, as all of Proton's times are; within the years any real item has (2000 to 9999).
-                    return DateTime.UnixEpoch.AddSeconds(seconds);
+                    // Seconds since 1970, as all of Proton's times are; within the years a readable item's time is taken for one.
+                    return trashed;
                 }
             }
 
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
+            // An answer that is not what Proton gives for an item: no time is taken from it. (Proton not reached is
+            // not caught here: it ends the reading, as it does for an item that can be read.)
             return null;
         }
     }

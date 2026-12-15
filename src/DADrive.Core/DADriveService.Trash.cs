@@ -19,7 +19,7 @@ public sealed partial class DADriveService
     /// <summary>The items the newest look at the trash showed, as shown. Guarded by <see cref="_lock"/>.</summary>
     private readonly Dictionary<string, ListedTrash> _listedInTrash = new(StringComparer.Ordinal);
 
-    /// <summary>An item as the trash was shown with it: when it went there, and whether it is a folder.</summary>
+    /// <summary>An item as the trash was shown with it: when it went there, and whether it is a folder, or may be one (it cannot be read).</summary>
     private sealed record ListedTrash(DateTime? TrashedUtc, bool IsFolder);
 
     /// <summary>Of those, the items that have the header's name, each with the folder it was in and goes back to.</summary>
@@ -187,6 +187,12 @@ public sealed partial class DADriveService
             {
                 kept.Add(new TrashFailureInfo(id, "Where this computer's sync folders are on the Drive could not be read just now, so it could not be told whether this folder holds one. It was not deleted. Try again in a moment."));
             }
+            else if (now.TryGetValue(id, out var unread) && unread is null && shown[id].TrashedUtc is not null)
+            {
+                // In the trash, and Proton gave no time for it this once (an item that cannot be read, whose time is
+                // asked for by itself): not known to be as it was shown, and not said to have changed either.
+                kept.Add(new TrashFailureInfo(id, "When it went to the trash could not be read just now, so it could not be told whether it is still as the trash was shown. It was not deleted. Open the trash again in a moment."));
+            }
             else if (!now.TryGetValue(id, out var trashedNow) || trashedNow != shown[id].TrashedUtc)
             {
                 kept.Add(new TrashFailureInfo(id, "It changed since the trash was shown: it was put back, or moved to the trash again (perhaps from another computer), and may hold more now. It was not deleted. Open the trash again, and look before deleting it."));
@@ -226,7 +232,8 @@ public sealed partial class DADriveService
             return new TrashFailureInfo(id, $"When it went to the trash is not known, and DA Drive deletes for good only what has been in the trash for {TrashRules.DeleteForGoodAfterWords}. It was not deleted. Proton's web app can delete it.");
         }
 
-        var from = trashed + wait;
+        // (A time so late that the wait cannot be added to it is not one Proton gives; it stays, like one ahead of the clock.)
+        var from = trashed > DateTime.MaxValue - wait ? DateTime.MaxValue : trashed + wait;
 
         return from <= nowUtc
             ? null

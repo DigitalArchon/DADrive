@@ -2142,7 +2142,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
-        await ThrowIfOutOfItsSyncFolderAsync(id, newParentId, cancellationToken).ConfigureAwait(false);
+        var destinationAbove = await AboveOutOfTrashAsync(newParentId, cancellationToken).ConfigureAwait(false);
+        await ThrowIfOutOfItsSyncFolderAsync(id, newParentId, destinationAbove, cancellationToken).ConfigureAwait(false);
         if (IsEncryptedFolderOnDrive(id) && newParentId != DriveRoot())
         {
             throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
@@ -2163,13 +2164,36 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>
+    /// The folder an item is to be moved into, and the folders above it up to the top of the Drive, each read as it is
+    /// now. Nothing is moved into a folder that is in the Drive's trash, or below one that is: a folder in the trash
+    /// is deleted for good with all that is in it, by when the folder went there, so what was moved into it would not
+    /// have waited its own three days (<see cref="TrashRules.DeleteForGoodAfter"/>). A folder in the trash is not
+    /// read here (Proton's sync client gives only what is in use), so a line of folders that cannot be read to its
+    /// top refuses the move, whatever the reason.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> AboveOutOfTrashAsync(string folderId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Browser().AncestryAsync(folderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("The folders above where an item was to be moved could not be read: {ExceptionType}", ex.GetType().Name);
+
+            throw new ServiceException("The folder to move it into could not be read up to the top of your Drive: it, or a folder above it, may be in the trash, and nothing is moved into the trash this way. It was not moved. If the folder is where it should be, try again in a moment.");
+        }
+    }
+
+    /// <summary>
     /// An item in a sync folder is moved on the Drive page only within that sync folder (the owner, 2026-12-05). Moved
     /// out on the Drive, it is no longer synced: removed from this computer, to the Trash, and kept on the Drive. That
     /// read as a bug ("it never came down, and the original went to the Trash"), and a move never means it. A sync
     /// folder itself may be moved (an encrypted one back to the top of the Drive, as its card says when it was moved
     /// away), but not into another sync folder. Something not in a sync folder moves anywhere.
     /// </summary>
-    private async Task ThrowIfOutOfItsSyncFolderAsync(string id, string newParentId, CancellationToken cancellationToken)
+    /// <param name="destinationAbove">The folder the item goes into and the folders above it (<see cref="AboveOutOfTrashAsync"/>).</param>
+    private async Task ThrowIfOutOfItsSyncFolderAsync(string id, string newParentId, IReadOnlyList<string> destinationAbove, CancellationToken cancellationToken)
     {
         Dictionary<string, string> synced;
         lock (_lock)
@@ -2182,12 +2206,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
-        IReadOnlyList<string> itemAbove, destinationAbove;
+        IReadOnlyList<string> itemAbove;
         try
         {
             var browser = Browser();
             itemAbove = await browser.AncestryAsync(id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-            destinationAbove = await browser.AncestryAsync(newParentId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

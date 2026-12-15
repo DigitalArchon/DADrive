@@ -55,6 +55,9 @@ public sealed partial class DADriveService
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
 
+        // Not into the Drive's trash, nor below a folder that is in it.
+        await AboveOutOfTrashAsync(newParentId, cancellationToken).ConfigureAwait(false);
+
         var foreign = await ForeignAsync(cancellationToken).ConfigureAwait(false);
         NoLongerNotOurs(await Changing(_ => foreign.MoveOutAsync(id, newParentId, cancellationToken), cancellationToken).ConfigureAwait(false));
     }
