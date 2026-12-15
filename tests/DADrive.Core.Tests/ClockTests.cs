@@ -86,6 +86,80 @@ public sealed class ClockTests : IDisposable
         Assert.Equal(1, Files());
     }
 
+    /// <summary>
+    /// When an item went to the trash is Proton's word, by Proton's clock. Review of 15 December: the three days were
+    /// counted by this computer's clock alone, so one running five minutes fast (which is allowed: ten are) deleted five
+    /// minutes short of them. They are counted by the earlier of the two clocks.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task The_three_days_are_counted_by_the_earlier_of_this_computers_clock_and_Protons()
+    {
+        // This computer's clock five minutes fast, from the start: Proton's answers are dated five minutes earlier.
+        FakeProton.DateOffset = TimeSpan.FromMinutes(-5);
+        await using var service = await _drive.StartServiceAsync();
+        var early = await service.CreateDriveFolderAsync(service.DriveRoot(), "Three days by this clock, not by Proton's", Ct);
+        var due = await service.CreateDriveFolderAsync(service.DriveRoot(), "Three days by both", Ct);
+        await service.TrashDriveItemAsync(early, Ct);
+        await service.TrashDriveItemAsync(due, Ct);
+        _drive.Proton.Drive.Find(early)!.TrashTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromDays(3) + TimeSpan.FromMinutes(2)).ToUnixTimeSeconds();
+        _drive.Proton.Drive.Find(due)!.TrashTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromDays(3) + TimeSpan.FromMinutes(8)).ToUnixTimeSeconds();
+        Assert.Equal(2, (await TrashListing.ReadAsync(service, Ct)).Count);
+        Assert.DoesNotContain("clock", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+
+        var result = await service.DeleteFromTrashAsync([early, due], Ct);
+        Assert.Equal(1, result.Done);
+        var kept = Assert.Single(result.Failed);
+        Assert.Equal(early, kept.Id);
+        Assert.Contains("less than three days ago", kept.Problem, StringComparison.Ordinal);
+
+        // From when, by this computer's clock, which is the one the user reads: in about three minutes.
+        Assert.InRange(kept.DeletableFromUtc!.Value, DateTime.UtcNow.AddMinutes(2), DateTime.UtcNow.AddMinutes(4));
+        Assert.Equal([due], _drive.Proton.Drive.DeletedForGood);
+
+        // Proton's clock the later one, by as much: this computer's is the earlier, and is gone by.
+        FakeProton.DateOffset = TimeSpan.FromMinutes(5);
+        _drive.Proton.Drive.Find(early)!.TrashTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromDays(3) - TimeSpan.FromMinutes(2)).ToUnixTimeSeconds();
+        Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(0, (await service.DeleteFromTrashAsync([early], Ct)).Done);
+        Assert.Equal([due], _drive.Proton.Drive.DeletedForGood);
+    }
+
+    /// <summary>
+    /// Review of 15 December: the clock was looked at once, before the requests a deletion makes. What one of them
+    /// showed of it (this computer's clock found wrong by the answer) was not looked at again before deleting.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task A_clock_found_to_be_wrong_while_a_deletion_is_under_way_stops_it()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var scratch = await service.CreateDriveFolderAsync(service.DriveRoot(), "Scratch", Ct);
+        await service.TrashDriveItemAsync(scratch, Ct);
+        _drive.Proton.Drive.Find(scratch)!.TrashTime = DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds();
+        Assert.Equal(scratch, Assert.Single(await TrashListing.ReadAsync(service, Ct)).Id);
+
+        // From the deletion's own look at the item as it is now, Proton's answers are two hours from this computer's
+        // clock: found out by the deletion itself, after it began, and by nothing that goes on beside it.
+        var looked = 0;
+        _drive.Proton.DelayFor = path =>
+        {
+            if (path.EndsWith("/links", StringComparison.Ordinal) || path.Contains("/trash", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref looked);
+                FakeProton.DateOffset = TimeSpan.FromHours(-2);
+            }
+
+            return TimeSpan.Zero;
+        };
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([scratch], Ct));
+        _drive.Proton.DelayFor = null;
+        Assert.Contains("clock", refused.Message, StringComparison.Ordinal);
+        Assert.True(Volatile.Read(ref looked) > 0, "the deletion did not look at the item, so nothing was found out while it was under way");
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+        Assert.Contains("clock", Assert.Single(service.GetState().RefusedDeletions!).Why, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_time_written_with_an_offset_is_the_same_file_time_in_any_time_zone_and_moving_zones_changes_nothing()
     {

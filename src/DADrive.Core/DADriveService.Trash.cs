@@ -153,13 +153,8 @@ public sealed partial class DADriveService
         var tooSoon = new List<TrashFailureInfo>();
         if (DeleteForGoodAfter is var wait && wait > TimeSpan.Zero)
         {
-            if (_clockHeld)
-            {
-                throw Refused(asked.Count, new ServiceException("This computer's clock is too far from Proton's, so DA Drive cannot tell how long anything has been in your Drive's trash. Nothing is deleted for good until the clock is set right."));
-            }
-
-            var nowUtc = DateTime.UtcNow;
-            tooSoon.AddRange(asked.Select(id => TooSoon(id, shown[id].TrashedUtc, wait, nowUtc)).OfType<TrashFailureInfo>());
+            var behind = TrashClockBehind() ?? throw Refused(asked.Count, ClockRefusal());
+            tooSoon.AddRange(asked.Select(id => TooSoon(id, shown[id].TrashedUtc, wait, behind)).OfType<TrashFailureInfo>());
             because.AddRange(tooSoon.Select(soon => (soon.DeletableFromUtc is null ? KeptBecause.TimeNotKnown : KeptBecause.TooSoon, soon.DeletableFromUtc)));
             asked.RemoveAll(id => tooSoon.Exists(soon => soon.Id == id));
             if (asked.Count == 0)
@@ -172,10 +167,6 @@ public sealed partial class DADriveService
         // deleted for good while the folder has no other: see OnlyHeadersAsync.
         var headers = headerNamed.Where(named => asked.Contains(named.Key)).ToDictionary(StringComparer.Ordinal);
         var onlyHeaders = headers.Count > 0 ? await OnlyHeadersAsync(headers, cancellationToken).ConfigureAwait(false) : [];
-
-        // As each is now: still in the trash, put there when it was as shown.
-        var now = await Browse(browser => browser.TrashedNowAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false)
-            ?? throw new ServiceException("This Drive cannot say what is in its trash now, so nothing was deleted.");
 
         // The sync folders of this computer, and every folder above each on the Drive: none of them is deleted for good
         // while the folder is on the list. Restored, it syncs again; deleted, it never can.
@@ -196,6 +187,11 @@ public sealed partial class DADriveService
                 unknownAbove = true;
             }
         }
+
+        // As each is now: still in the trash, put there when it was as shown. Asked last, after what may take a while
+        // (where the sync folders are), so that as little time as can be lies between this look and the deleting.
+        var now = await Browse(browser => browser.TrashedNowAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false)
+            ?? throw new ServiceException("This Drive cannot say what is in its trash now, so nothing was deleted.");
 
         var kept = tooSoon;
         var toDelete = new List<string>(asked.Count);
@@ -233,6 +229,20 @@ public sealed partial class DADriveService
             else
             {
                 toDelete.Add(id);
+            }
+        }
+
+        // Once more, by the time as it is known now: the requests above each brought Proton's, and one of them may have
+        // shown this computer's clock to be wrong, or the time first reckoned with to have been too late. (Review of 15
+        // December: the wait was reckoned once, before any of them, by this computer's clock alone.)
+        if (toDelete.Count > 0 && wait > TimeSpan.Zero)
+        {
+            var behind = TrashClockBehind() ?? throw Refused(toDelete.Count, ClockRefusal());
+            foreach (var soon in toDelete.Select(id => TooSoon(id, now[id], wait, behind)).OfType<TrashFailureInfo>().ToList())
+            {
+                toDelete.Remove(soon.Id);
+                because.Add((soon.DeletableFromUtc is null ? KeptBecause.TimeNotKnown : KeptBecause.TooSoon, soon.DeletableFromUtc));
+                kept.Add(soon);
             }
         }
 
@@ -354,6 +364,28 @@ public sealed partial class DADriveService
         return others == 0 ? why : $"{why} The other {others:N0} {(others == 1 ? "was" : "were")} kept for other reasons.";
     }
 
+    /// <summary>
+    /// How far behind this computer's clock the time is by which an item's days in the trash are counted (zero or
+    /// more), or null if there is no time to go by: the clocks differ by more than is allowed, or Proton has not given
+    /// its time yet. That time is the earlier of this computer's and Proton's, as its latest answer gave it. When an
+    /// item went to the trash is Proton's word, by Proton's clock; a computer whose clock ran a few minutes fast, within
+    /// what is allowed, deleted that many minutes short of the three days (review of 15 December). The earlier of the
+    /// two, so that neither a clock that is fast here nor an answer dated late brings the day forward.
+    /// </summary>
+    private TimeSpan? TrashClockBehind()
+    {
+        var backend = _backend;
+        if (_clockHeld || backend is null || backend.ClockSkew is not null || backend.TimeAheadOfHere is not { } ahead)
+        {
+            return null;
+        }
+
+        return ahead < TimeSpan.Zero ? ahead.Negate() : TimeSpan.Zero;
+    }
+
+    private static ServiceException ClockRefusal() => new(
+        "This computer's clock is too far from Proton's, or Proton has not given its time yet, so DA Drive cannot tell how long anything has been in your Drive's trash. Nothing is deleted for good until the clocks agree.");
+
     /// <summary>How long an item must have been in the Drive's trash before it is deleted for good; no wait if zero (tests only).</summary>
     private TimeSpan DeleteForGoodAfter => _folderOptions.DeleteForGoodAfter ?? TrashRules.DeleteForGoodAfter;
 
@@ -361,7 +393,8 @@ public sealed partial class DADriveService
     /// Why an item is not deleted for good yet, if it has not been in the trash long enough; null if it has. An item
     /// whose time in the trash is not known, or is ahead of this computer's clock, has not.
     /// </summary>
-    private static TrashFailureInfo? TooSoon(string id, DateTime? trashedUtc, TimeSpan wait, DateTime nowUtc)
+    /// <param name="behind">How far behind this computer's clock the time is that the days are counted by (<see cref="TrashClockBehind"/>).</param>
+    private static TrashFailureInfo? TooSoon(string id, DateTime? trashedUtc, TimeSpan wait, TimeSpan behind)
     {
         if (trashedUtc is not { } trashed)
         {
@@ -369,9 +402,10 @@ public sealed partial class DADriveService
         }
 
         // (A time so late that the wait cannot be added to it is not one Proton gives; it stays, like one ahead of the clock.)
-        var from = trashed > DateTime.MaxValue - wait ? DateTime.MaxValue : trashed + wait;
+        // From when by this computer's clock, which is the one the user reads and the app compares with.
+        var from = trashed > DateTime.MaxValue - wait - behind ? DateTime.MaxValue : trashed + wait + behind;
 
-        return from <= nowUtc
+        return from <= DateTime.UtcNow
             ? null
             : new TrashFailureInfo(
                 id,

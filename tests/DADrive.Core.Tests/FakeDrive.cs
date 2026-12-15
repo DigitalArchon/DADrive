@@ -350,7 +350,9 @@ internal sealed partial class FakeDrive
 
         // Exactly this: the SDK reads an error's body only for "application/json" with nothing after it.
         response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
-        response.Headers.Date = DateTimeOffset.UtcNow;
+        // The one time the stand-in gives, whichever part of it answers (a test moves it: FakeProton.DateOffset). With the
+        // Drive's answers left at this computer's time, the time DA Drive took for Proton's went to and fro between the two.
+        response.Headers.Date = DateTimeOffset.UtcNow + FakeProton.DateOffset;
 
         return response;
     }

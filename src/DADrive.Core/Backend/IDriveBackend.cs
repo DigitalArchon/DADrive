@@ -544,6 +544,13 @@ public interface IDriveBackend : IAsyncDisposable
     TimeSpan? ClockSkew => null;
 
     /// <summary>
+    /// How far the Drive's servers' time was from this computer's at their latest answer, however little (later than
+    /// this computer's: more than zero); null while no answer has given it. Zero for a Drive that keeps no time of its
+    /// own. What the Drive dates (when an item went to its trash) is measured against this.
+    /// </summary>
+    TimeSpan? TimeAheadOfHere => TimeSpan.Zero;
+
+    /// <summary>
     /// The strongest sign standing that Proton changed something this build cannot follow (its encryption model, above
     /// all), or null: Proton refusing this app, else the first other sign. <see cref="ConnectionChanged"/> is raised
     /// when it changes, and when <see cref="ProtonTakesThisApp"/> does.

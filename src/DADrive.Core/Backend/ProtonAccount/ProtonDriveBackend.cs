@@ -357,6 +357,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public TimeSpan? ClockSkew => ProtonClock.Shared.IsSkewed ? ProtonClock.Shared.Skew : null;
 
+    public TimeSpan? TimeAheadOfHere => ProtonClock.Shared.Skew;
+
     public ProtonChangeSignal? ProtonChange => _api.Changes.Seen;
 
     public bool ProtonTakesThisApp => _api.Changes.TakesThisApp;
