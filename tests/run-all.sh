@@ -139,22 +139,46 @@ STEPS
 
 settings=$(printf 'test_dir=%q\nserial=%q\nslowest=%q\n' "$remote_test_dir" "$serial" "$slowest")
 
+# The logs a test keeps of a wait that timed out (in "wait-timeouts", beside its binary) are brought to
+# TestResults/wait-timeouts/<machine>/<when>/, in a folder git ignores. Where they are kept, the next run clears them:
+# a failure that does not come again when it is looked for was then left with nothing to read (three such on
+# 15 December 2026, each found only by reading the code).
+keep_wait_logs() {
+    local machine=$1 from=$2 kept
+    kept=$root/TestResults/wait-timeouts/$machine/$run_stamp
+    mkdir -p "$kept"
+    timeout 120 rsync -a --prune-empty-dirs --include='*/' --include='wait-timeouts/***' --exclude='*' -e 'ssh -o ConnectTimeout=10' "$from" "$kept/" 2>/dev/null || true
+    if [ -n "$(find "$kept" -type f -print -quit 2>/dev/null)" ]; then
+        echo "logs of waits that timed out: $kept"
+    else
+        rm -rf "$kept"
+        rmdir --ignore-fail-on-non-empty "$root/TestResults/wait-timeouts/$machine" "$root/TestResults/wait-timeouts" 2>/dev/null || true
+    fi
+}
+run_stamp=$(date +%Y%m%d-%H%M%S)
+
 run_here() {
     # Real files on the project's own file system (a RAM disk will not do), in a folder git ignores.
-    local place=$root/TestResults/run-all
+    local place=$root/TestResults/run-all status
     rm -rf "$place"
     mkdir -p "$place"
     cp -r "$out/bin/." "$place/"
-    { printf 'test_dir=\nserial=%q\nslowest=%q\n' "$serial" "$slowest"; echo "$steps"; } | timeout 3200 bash -s -- "$place" "${suites[@]}"
+    { printf 'test_dir=\nserial=%q\nslowest=%q\n' "$serial" "$slowest"; echo "$steps"; } | timeout 3200 bash -s -- "$place" "${suites[@]}" && status=0 || status=$?
+    keep_wait_logs here "$place/"
+
+    return $status
 }
 
 run_there() {
-    local host=$1
+    local host=$1 status
     # Rebuilt packages can contain different DLLs with the same size and reproducible timestamp.
     timeout 600 rsync -a --checksum --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/bin/" "$host:dadrive-tests/" || return 1
     # bash is named explicitly: the login shell on the other side may be something else.
     { echo "$settings"; echo 'set -- "$HOME/dadrive-tests" "$@"'; echo "$steps"; } \
-        | timeout 3200 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}"
+        | timeout 3200 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}" && status=0 || status=$?
+    keep_wait_logs "$host" "$host:dadrive-tests/"
+
+    return $status
 }
 
 # Every machine at once; what each says is shown whole when it is done, in the order given.
