@@ -1814,7 +1814,23 @@ public sealed partial class DADriveService
     /// <see cref="LookAtHeaderAsync"/>), a copy left in the trash is deleted like anything else.
     /// </summary>
     /// <param name="headerNamed">The files with the header's name, each with the folder it was in.</param>
-    private async Task<Dictionary<string, (string Problem, bool Read)>> OnlyHeadersAsync(IReadOnlyDictionary<string, string> headerNamed, CancellationToken cancellationToken)
+    /// <summary>
+    /// An encrypted folder's key as this computer has it at hand, by the folder's ID on the Drive: one it syncs, one
+    /// opened with a code given for it for this session, or one the Drive page opened with the DA Drive code since DA
+    /// Drive started (its key is there, though not its header as it was: only a header that opens with the code and
+    /// gives that key then counts as in place). Null for any other folder. Called holding <see cref="_lock"/>.
+    /// </summary>
+    private KeptEncryptedFolder? KeyAtHandOf(string remoteId) =>
+        _encrypted.GetValueOrDefault(remoteId) ?? _unlocked.GetValueOrDefault(remoteId)
+        ?? ((_browsing?.Opened ?? []).FirstOrDefault(folder => !folder.Locked && folder.RootId == remoteId) is { } atHand ? new KeptEncryptedFolder(atHand, []) : null);
+
+    /// <param name="unread">
+    /// Of those, the items that cannot be read on this computer: not known to have the header's name, but not known not
+    /// to, and kept as a header is where the folder they were in is such a folder. One whose folder Proton did not give
+    /// (empty) is kept wherever this computer has the key of any encrypted folder: it cannot be told that it is not that
+    /// folder's header.
+    /// </param>
+    private async Task<Dictionary<string, (string Problem, bool Read)>> OnlyHeadersAsync(IReadOnlyDictionary<string, string> headerNamed, IReadOnlySet<string> unread, CancellationToken cancellationToken)
     {
         var keep = new Dictionary<string, (string Problem, bool Read)>(StringComparer.Ordinal);
         foreach (var inFolder in headerNamed.GroupBy(named => named.Value, named => named.Key, StringComparer.Ordinal))
@@ -1822,11 +1838,28 @@ public sealed partial class DADriveService
             KeptEncryptedFolder? kept;
             IDriveBackend? backend;
             DADriveCode? code;
+            bool any;
             lock (_lock)
             {
-                kept = _encrypted.GetValueOrDefault(inFolder.Key);
+                // Also a folder opened with a code of its own for this session (an archive): its key is here too, and
+                // its header was not looked for (review of 15 December).
+                kept = KeyAtHandOf(inFolder.Key);
                 backend = _backendReady ? _backend : null;
                 code = _code;
+                any = _encrypted.Count > 0 || _unlocked.Count > 0 || _browsing?.Opened.Count > 0;
+            }
+
+            if (inFolder.Key.Length == 0)
+            {
+                if (any)
+                {
+                    foreach (var id in inFolder)
+                    {
+                        keep[id] = ("It cannot be read on this computer, and Proton did not say what folder it was in, so it cannot be told whether it is the header file of one of your encrypted folders. It was not deleted: without a header your code alone cannot open the folder. Proton's web app can delete it.", false);
+                    }
+                }
+
+                continue;
             }
 
             if (kept is null)
@@ -1860,7 +1893,11 @@ public sealed partial class DADriveService
 
             foreach (var id in inFolder)
             {
-                keep[id] = (inPlace is null
+                keep[id] = unread.Contains(id)
+                    ? (inPlace is null
+                        ? "It cannot be read on this computer, it was in one of your encrypted folders, and whether that folder has its header in place on the Drive could not be read just now: it may be the folder's header file. It was not deleted: without a header your code alone cannot open the folder. Try again in a moment."
+                        : "It cannot be read on this computer, it was in one of your encrypted folders, and that folder has no header in place on the Drive now: it may be the folder's header file. It was not deleted: without a header your code alone cannot open the folder. Once the folder has its header in place again (DA Drive puts it back for a folder it syncs), this can be deleted.", inPlace is not null)
+                    : (inPlace is null
                     ? "This is the header file of one of your encrypted folders, and whether that folder has its header in place on the Drive could not be read just now. It was not deleted: without a header your code alone cannot open the folder. Try again in a moment."
                     : "This is the header file of one of your encrypted folders, and that folder has no header in place on the Drive now. It was not deleted: without it your code alone cannot open the folder. Restore it instead. (To remove the whole encrypted folder, take it off the list on the Folders page and move the folder itself to the trash.)", inPlace is not null);
             }

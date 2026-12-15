@@ -27,6 +27,13 @@ public sealed partial class DADriveService
     private readonly Dictionary<string, string> _headerNamedInTrash = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Of those, the items that cannot be read on this computer: not known to have the header's name, and not known
+    /// not to. Each is in <see cref="_headerNamedInTrash"/> with the folder it was in, or with none (empty) where
+    /// Proton did not say. Guarded by <see cref="_lock"/>.
+    /// </summary>
+    private readonly HashSet<string> _unreadInTrash = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The trash's items with the names of those from an encrypted folder in plain, where this computer has the folder's
     /// key at hand: the folders it syncs, and those the Drive page has opened since DA Drive started. A name is taken
     /// for one of a folder's only if that folder's key opens it, which no other name does; nothing is asked of the
@@ -69,7 +76,7 @@ public sealed partial class DADriveService
     /// <summary>Puts items in the Drive's trash back where they were. In a synced folder they then come back to this computer too.</summary>
     public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        var asked = ListedInTrash(ids, out var headerNamed);
+        var asked = ListedInTrash(ids, out var headerNamed, out var notRead);
 
         // A file with the header's name goes back only to the top of an encrypted folder that is set up on this
         // computer, where it is that folder's header. Put back anywhere else, it would mark a plain folder as an
@@ -78,9 +85,10 @@ public sealed partial class DADriveService
         var kept = new List<TrashFailureInfo>();
         lock (_lock)
         {
-            foreach (var (id, parent) in headerNamed)
+            // (One that cannot be read is not known to have that name: it goes back as any item does.)
+            foreach (var (id, parent) in headerNamed.Where(named => !notRead.Contains(named.Key)))
             {
-                if (!_encrypted.ContainsKey(parent))
+                if (KeyAtHandOf(parent) is null)
                 {
                     asked.Remove(id);
                     kept.Add(new TrashFailureInfo(id, $"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder, and the folder this one was in is not an encrypted folder set up on this computer: put back there, it could make a plain folder look like an encrypted one. It stays in the trash. (If it is the header of an encrypted folder of yours, put it back on a computer where that folder is synced.)"));
@@ -130,9 +138,10 @@ public sealed partial class DADriveService
     {
         List<string> asked;
         Dictionary<string, string> headerNamed;
+        HashSet<string> notRead;
         try
         {
-            asked = ListedInTrash(ids, out headerNamed);
+            asked = ListedInTrash(ids, out headerNamed, out notRead);
         }
         catch (ServiceException ex) when (ids is { Count: > 0 })
         {
@@ -166,7 +175,7 @@ public sealed partial class DADriveService
         // An encrypted folder's header that is in the trash (removed in Proton's web app, or by the server) is not
         // deleted for good while the folder has no other: see OnlyHeadersAsync.
         var headers = headerNamed.Where(named => asked.Contains(named.Key)).ToDictionary(StringComparer.Ordinal);
-        var onlyHeaders = headers.Count > 0 ? await OnlyHeadersAsync(headers, cancellationToken).ConfigureAwait(false) : [];
+        var onlyHeaders = headers.Count > 0 ? await OnlyHeadersAsync(headers, notRead, cancellationToken).ConfigureAwait(false) : [];
 
         // The sync folders of this computer, and every folder above each on the Drive: none of them is deleted for good
         // while the folder is on the list. Restored, it syncs again; deleted, it never can.
@@ -355,7 +364,7 @@ public sealed partial class DADriveService
             KeptBecause.SyncFolder =>
                 $"{subject} {are}, or {hold}, the Drive folder of one of this computer's sync folders. Restore {them} to sync again, or take the folder off the list of sync folders first.",
             KeptBecause.OnlyHeader =>
-                $"{subject} {are} the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore {them} instead.",
+                $"{subject} {are}, or may be, the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore {them} instead.",
             KeptBecause.Changed =>
                 $"{subject} changed since the trash was shown: put back, or moved to the trash again, perhaps from another computer.",
             _ => $"{subject} could not be checked on the Drive just now, so {they.ToLowerInvariant()} {were} not deleted.",
@@ -417,13 +426,14 @@ public sealed partial class DADriveService
     /// The items asked for, if each is one the newest look at the trash showed: nothing else is put back, and above all
     /// nothing else is deleted, whatever the request names.
     /// </summary>
-    private List<string> ListedInTrash(IReadOnlyList<string>? ids) => ListedInTrash(ids, out _);
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids) => ListedInTrash(ids, out _, out _);
 
     /// <param name="headerNamed">
     /// Of those, the files with the header's name, and the folder each was in: taken under the same lock as the check
     /// that they are listed, so that a listing begun in between (which forgets both) cannot let one through unseen.
     /// </param>
-    private List<string> ListedInTrash(IReadOnlyList<string>? ids, out Dictionary<string, string> headerNamed)
+    /// <param name="unread">Of those, the ones that cannot be read, and so are only taken for headers (<see cref="_unreadInTrash"/>).</param>
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids, out Dictionary<string, string> headerNamed, out HashSet<string> unread)
     {
         if (ids is not { Count: > 0 })
         {
@@ -444,6 +454,7 @@ public sealed partial class DADriveService
             }
 
             headerNamed = asked.Where(_headerNamedInTrash.ContainsKey).ToDictionary(id => id, id => _headerNamedInTrash[id], StringComparer.Ordinal);
+            unread = asked.Where(_unreadInTrash.Contains).ToHashSet(StringComparer.Ordinal);
         }
 
         return asked;
@@ -457,6 +468,8 @@ public sealed partial class DADriveService
             foreach (var id in asked.Where(id => !still.Contains(id)))
             {
                 _listedInTrash.Remove(id);
+                _headerNamedInTrash.Remove(id);
+                _unreadInTrash.Remove(id);
             }
         }
     }

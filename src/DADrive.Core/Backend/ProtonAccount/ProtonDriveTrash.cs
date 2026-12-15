@@ -337,8 +337,11 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                 // Cannot be read, or does not check out: there, by its ID, with nothing of it shown. When it went to
                 // the trash is asked for by itself: that is Proton's word for every item, readable or not, and what
                 // says whether it may be deleted for good yet.
+                // And the folder it was in, which Proton gives in plain: an item that cannot be read may be the header
+                // of an encrypted folder, and that is told by where it was (review of 15 December).
                 var id = IdOf(uid)!;
-                read.Add(new TrashedNode(id, null, null, false, null, null, await TrashTimeAsync(id, cancellationToken).ConfigureAwait(false)));
+                var (trashed, parent, isFolder) = await UnreadAsync(id, cancellationToken).ConfigureAwait(false);
+                read.Add(new TrashedNode(id, parent, null, isFolder, null, null, trashed));
             }
         }
 
@@ -351,7 +354,14 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     /// details (<c>v2/volumes/{id}/links</c>), and only the time is taken from the answer. Null if Proton gives none
     /// for the item, or could not be asked: nothing is deleted for good on the strength of that.
     /// </summary>
-    private async Task<DateTime?> TrashTimeAsync(string id, CancellationToken cancellationToken)
+    private async Task<DateTime?> TrashTimeAsync(string id, CancellationToken cancellationToken) => (await UnreadAsync(id, cancellationToken).ConfigureAwait(false)).TrashedUtc;
+
+    /// <summary>
+    /// What Proton gives in plain of an item that cannot be read: when it went to the trash (see
+    /// <see cref="TrashTimeAsync"/>), the folder it was in, and whether it is a folder. Each null or false where the
+    /// answer does not say.
+    /// </summary>
+    private async Task<(DateTime? TrashedUtc, string? ParentId, bool IsFolder)> UnreadAsync(string id, CancellationToken cancellationToken)
     {
         try
         {
@@ -366,7 +376,7 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return null;
+                return default;
             }
 
             await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -375,30 +385,39 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             using var json = JsonDocument.Parse(limited.ToArray());
             if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("Links", out var links) || links.ValueKind != JsonValueKind.Array)
             {
-                return null;
+                return default;
             }
 
             foreach (var entry in links.EnumerateArray())
             {
                 if (entry.ValueKind == JsonValueKind.Object
                     && entry.TryGetProperty("Link", out var link) && link.ValueKind == JsonValueKind.Object
-                    && link.TryGetProperty("LinkID", out var linkId) && linkId.ValueKind == JsonValueKind.String && linkId.GetString() == id
-                    && link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
-                    && seconds is > 0 and < 253_402_300_800
-                    && DateTime.UnixEpoch.AddSeconds(seconds) is { Year: > 2000 and < 9999 } trashed)
+                    && link.TryGetProperty("LinkID", out var linkId) && linkId.ValueKind == JsonValueKind.String && linkId.GetString() == id)
                 {
                     // Seconds since 1970, as all of Proton's times are; within the years a readable item's time is taken for one.
-                    return trashed;
+                    DateTime? trashed = link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
+                        && seconds is > 0 and < 253_402_300_800
+                        && DateTime.UnixEpoch.AddSeconds(seconds) is { Year: > 2000 and < 9999 } went
+                            ? went
+                            : null;
+                    var parent = link.TryGetProperty("ParentLinkID", out var parentId) && parentId.ValueKind == JsonValueKind.String && parentId.GetString() is { Length: > 0 and <= 200 } above
+                        ? above
+                        : null;
+
+                    // 1 is a folder in Proton's answers; anything else is not known to be one.
+                    var isFolder = link.TryGetProperty("Type", out var type) && type.ValueKind == JsonValueKind.Number && type.TryGetInt32(out var kind) && kind == 1;
+
+                    return (trashed, parent, isFolder);
                 }
             }
 
-            return null;
+            return default;
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
             // An answer that is not what Proton gives for an item: no time is taken from it. (Proton not reached is
             // not caught here: it ends the reading, as it does for an item that can be read.)
-            return null;
+            return default;
         }
     }
 

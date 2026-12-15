@@ -117,6 +117,101 @@ public sealed class HeaderStaysOnDriveTests : EncryptedFolderSyncBase
     }
 
     /// <summary>
+    /// Review of 15 December: an item in the trash that cannot be read on this computer shows nothing of itself, not its
+    /// name and (as it was read) not the folder it was in, so it was never taken for a header and was deleted for good
+    /// with nothing asked. It may be one: it is kept as a header is where the folder it was in, which Proton gives in
+    /// plain, is an encrypted folder with no header in place. One from any other folder goes as before.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task An_item_in_the_trash_that_cannot_be_read_and_was_in_an_encrypted_folder_is_kept_as_the_header_it_may_be()
+    {
+        var (a, _, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var plain = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Documents", Ct);
+        FakeDrive.Node other;
+        using (var key = A.Proton.UnlockedAddressKey())
+        {
+            other = ServerCrypto.PlantFile(A.Proton.Drive, plain, "old notes.txt", "notes"u8.ToArray(), key, FakeProton.Email);
+        }
+
+        // The header removed in the web app, with nothing to be put in its place; and both items made unreadable here
+        // (their names not signed by the account), as a server can make them.
+        static bool Uploads(HttpRequestMessage request) =>
+            MakesAFile(request) || (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/revisions", StringComparison.Ordinal));
+        A.Proton.AnswerWith = request => Uploads(request) ? Refusal() : null;
+        var header = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
+        await web.Browser.TrashAsync(header.Id, Ct);
+        await web.Browser.TrashAsync(other.Id, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.Contains("could not put this computer's copy back yet", StringComparison.Ordinal) == true, "known to be missing");
+        A.Proton.Drive.Find(header.Id)!.NameSignatureEmail = "someone-else@example.com";
+        other.NameSignatureEmail = "someone-else@example.com";
+
+        var inTrash = await TrashListing.ReadAsync(a, Ct);
+        Assert.Equal(2, inTrash.Count);
+        Assert.All(inTrash, item => Assert.Equal(("Unreadable item", true), (item.Name, item.Held)));
+
+        var result = await a.DeleteFromTrashAsync([header.Id, other.Id], Ct);
+        Assert.Equal(1, result.Done);
+        var kept = Assert.Single(result.Failed);
+        Assert.Equal(header.Id, kept.Id);
+        Assert.Contains("it may be the folder's header file", kept.Problem, StringComparison.Ordinal);
+        Assert.Equal([other.Id], A.Proton.Drive.DeletedForGood);
+        Assert.Equal(FakeDrive.LinkState.Trashed, A.Proton.Drive.Find(header.Id)!.State);
+
+        // It can still be put back, as any item that cannot be read can.
+        Assert.Contains(await TrashListing.ReadAsync(a, Ct), item => item.Id == header.Id);
+        Assert.Equal(1, (await a.RestoreFromTrashAsync([header.Id], Ct)).Done);
+        Assert.Equal(FakeDrive.LinkState.Active, A.Proton.Drive.Find(header.Id)!.State);
+    }
+
+    /// <summary>
+    /// Review of 15 December: the header's last copy was kept only for the folders this computer syncs. A computer has
+    /// the key of others too: one opened on the Drive page with a code given for it (for the session), and one the
+    /// Drive page opened with the DA Drive code. Their headers are kept the same way.
+    /// </summary>
+    [Theory]
+    [Trait("Attack", "Encrypted")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_last_header_of_a_folder_opened_for_the_session_only_is_not_deleted_for_good_either(bool withACodeGivenForIt)
+    {
+        var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+
+        // The first computer is off: nothing puts the header back.
+        await a.DisposeAsync();
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        if (withACodeGivenForIt)
+        {
+            await b.UnlockDriveFolderAsync(folder.RemoteFolderId, code, false, Ct);
+        }
+        else
+        {
+            await b.EnterCodeAsync(code, Ct);
+        }
+
+        // Opened on the Drive page: its names read in plain.
+        Assert.Contains(await b.ListDriveAsync(folder.RemoteFolderId, Ct), item => item.Name == "kept.txt");
+
+        var header = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
+        await web.Browser.TrashAsync(header.Id, Ct);
+        Assert.Equal(header.Id, Assert.Single(await TrashListing.ReadAsync(b, Ct)).Id);
+        var refused = await b.DeleteFromTrashAsync([header.Id], Ct);
+        Assert.Equal(0, refused.Done);
+        Assert.Contains("has no header in place", Assert.Single(refused.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(B.Proton.Drive.DeletedForGood);
+
+        // Put back, it is in place again; a second copy of it in the trash would then be a spare. (Restored here.)
+        Assert.Equal(1, (await b.RestoreFromTrashAsync([header.Id], Ct)).Done);
+        Assert.Equal(FakeDrive.LinkState.Active, B.Proton.Drive.Find(header.Id)!.State);
+    }
+
+    /// <summary>
     /// What is left between two tries when a header keeps going: nothing the first time, then as long as a failed try
     /// waits, twice that each time after, and never more than the time between two looks with no reason to.
     /// </summary>

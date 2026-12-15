@@ -262,14 +262,15 @@ public sealed class DriveTrashTests : IDisposable
         Assert.True(File.Exists(Path.Combine(local, "paper.txt")));
 
         // The same folder as one that cannot be read here (its name is not signed by the account): it is listed with
-        // nothing of it known, not even that it is a folder, and where the sync folder is cannot be followed through
-        // it. It is not deleted on that (review of 15 December: it was, as "not a folder").
+        // nothing of it shown. It is not deleted on that (review of 15 December: it was, as "not a folder"). Where it
+        // was and that it is a folder are what Proton gives in plain, so the sync folder is found in it all the same
+        // (before the second review of that day nothing was taken from that, and it was kept as "could not be told").
         _drive.Proton.Drive.Find(outer)!.NameSignatureEmail = "someone-else@example.com";
         var unreadable = Assert.Single(await TrashListing.ReadAsync(service, Ct));
         Assert.Equal((outer, "Unreadable item", true), (unreadable.Id, unreadable.Name, unreadable.Held));
         var keptUnread = await service.DeleteFromTrashAsync([outer], Ct);
         Assert.Equal(0, keptUnread.Done);
-        Assert.Contains("could not be told whether this folder holds one", Assert.Single(keptUnread.Failed).Problem, StringComparison.Ordinal);
+        Assert.Contains("holds the Drive folder synced with", Assert.Single(keptUnread.Failed).Problem, StringComparison.Ordinal);
         Assert.Empty(_drive.Proton.Drive.DeletedForGood);
     }
 
@@ -566,7 +567,7 @@ public sealed class DriveTrashWaitTests : IDisposable
             "It is, or holds, the Drive folder of one of this computer's sync folders. Restore it to sync again, or take the folder off the list of sync folders first.",
             DADriveService.WhyKept([Kept(DADriveService.KeptBecause.SyncFolder)]));
         Assert.Equal(
-            "It is the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore it instead.",
+            "It is, or may be, the header file of an encrypted folder that has no header in place on the Drive now: without it your code alone cannot open the folder. Restore it instead.",
             DADriveService.WhyKept([Kept(DADriveService.KeptBecause.OnlyHeader)]));
         Assert.Equal("They could not be checked on the Drive just now, so they were not deleted.", DADriveService.WhyKept([Kept(DADriveService.KeptBecause.NotChecked), Kept(DADriveService.KeptBecause.NotChecked)]));
         Assert.Equal(

@@ -76,6 +76,7 @@ public sealed partial class DADriveService
             // What can be deleted for good is what the newest look at the trash showed.
             _listedInTrash.Clear();
             _headerNamedInTrash.Clear();
+            _unreadInTrash.Clear();
         }
 
         _ = Task.Run(() => ReadListingAsync(browser, token => TrashInPlainAsync(browser.EnumerateTrashAsync(token), token), atTop: false, inTrash: true, listing));
@@ -291,6 +292,15 @@ public sealed partial class DADriveService
                         if (!item.NameInPlain && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
                         {
                             _headerNamedInTrash[item.Id] = item.ParentId;
+                        }
+                        else if (item.Held && !item.IsFolder)
+                        {
+                            // One that cannot be read may be a header too: its name is not known. It is taken for one
+                            // by the folder it was in, which Proton gives in plain; with that not known either (empty),
+                            // it cannot be told that it is none. (Review of 15 December: such an item, three days in
+                            // the trash, was deleted for good with nothing asked.)
+                            _headerNamedInTrash[item.Id] = item.ParentId;
+                            _unreadInTrash.Add(item.Id);
                         }
                     }
                 }
