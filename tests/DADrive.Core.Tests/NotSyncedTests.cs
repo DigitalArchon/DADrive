@@ -33,7 +33,7 @@ public sealed class NotSyncedTests : IDisposable
         File.SetUnixFileMode(path, UnixFileMode.None);
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
         await _drive.WaitUntilAsync(
-            () => service.GetState().Folders.Single().NotSynced == "An item here is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed). It is tried again every minute or so.",
+            () => service.GetState().Folders.Single().NotSynced == "An item here is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed). It is tried again from time to time.",
             "the file that may not be read said on the folder");
         Assert.Contains(service.GetState().Activity, a => a.Name == "sealed.pdf" && a.Status == ActivityStatus.Failed);
 

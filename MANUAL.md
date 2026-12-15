@@ -227,7 +227,9 @@ off the list again), and nothing is synced. Some details:
   file keeps failing for a reason that does not pass by itself (no room left on your Drive or
   on this computer's disk, a file you may not read, a name that cannot be used), or a folder
   in it cannot be read, the folder says "Not all synced" and names what is not, and the
-  overview asks for your attention.
+  overview asks for your attention. It goes on saying so until the item is synced, however
+  long the sync engine leaves between two tries (about a minute at first, then longer, up to
+  half an hour). An item you delete or move away stops being named a few minutes later.
 - **Proton takes only so many items in one folder**, and says nowhere how many. Others
   report that about 30,000 files in one folder is where it stops; that is not confirmed here
   (on a test account, one folder took more than 32,000 empty folders without a refusal).

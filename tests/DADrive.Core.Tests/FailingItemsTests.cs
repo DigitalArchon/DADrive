@@ -17,7 +17,7 @@ public sealed class FailingItemsTests
 
         Assert.True(failing.Record(1, "Papers/sealed.pdf", failed: true, ended: true, NotAllowed, null));
         Assert.Equal(
-            "An item here is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed). It is tried again every minute or so.",
+            "An item here is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed). It is tried again from time to time.",
             failing.Describe(1));
         Assert.Null(failing.Describe(2));
 
@@ -29,7 +29,7 @@ public sealed class FailingItemsTests
         // More of them: counted, one named.
         failing.Record(1, "A too.txt", failed: true, ended: true, FileSystemErrorCode.InvalidName, null);
         failing.Record(2, "elsewhere.txt", failed: true, ended: true, NotAllowed, null);
-        Assert.Equal("2 items here are not synced, A too.txt among them (its name cannot be used). They are tried again every minute or so.", failing.Describe(1));
+        Assert.Equal("2 items here are not synced, A too.txt among them (its name cannot be used). They are tried again from time to time.", failing.Describe(1));
 
         // Synced after all: no longer told of.
         Assert.True(failing.Record(1, "A too.txt", failed: false, ended: true, FileSystemErrorCode.Unknown, null));
@@ -59,6 +59,76 @@ public sealed class FailingItemsTests
         }
 
         Assert.StartsWith("1,000 items or more here are not synced, Scans/page 00001.pdf among them (Proton takes no more items", failing.Describe(1), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The engine tries a failing item about every minute at first, then leaves longer and longer, up to half an hour,
+    /// and says nothing meanwhile. The item is not forgotten for that silence: it was after three minutes, the card
+    /// went quiet, and the folder said "Syncing" for good with the files only on this computer.
+    /// </summary>
+    [Theory]
+    [InlineData(FileSystemErrorCode.TooManyChildren)]
+    [InlineData(FileSystemErrorCode.UnauthorizedAccess)]
+    [InlineData(FileSystemErrorCode.InvalidName)]
+    [InlineData(FileSystemErrorCode.FreeSpaceExceeded)]
+    [InlineData(FileSystemErrorCode.LocalStorageError)]
+    public void An_item_that_keeps_failing_stays_told_of_while_the_engine_leaves_long_between_its_tries(FileSystemErrorCode lasting)
+    {
+        var clock = new ManualTime();
+        var failing = new FailingItems(clock);
+        failing.Record(1, "Scans/page 1.pdf", failed: true, ended: true, lasting, null, toDrive: true);
+
+        // Half an hour of nothing said: still told of.
+        clock.Advance(TimeSpan.FromMinutes(31));
+        var said = failing.Describe(1)!;
+        Assert.StartsWith("An item here is not synced: Scans/page 1.pdf (", said, StringComparison.Ordinal);
+        Assert.EndsWith("It is tried again from time to time.", said, StringComparison.Ordinal);
+        Assert.NotNull(failing.WhyFailing(1, "Scans/page 1.pdf", isFolder: false));
+
+        // Tried again and failing again: told of for as long again. Synced: no longer told of.
+        failing.Record(1, "Scans/page 1.pdf", failed: true, ended: true, lasting, null, toDrive: true);
+        clock.Advance(TimeSpan.FromMinutes(45));
+        Assert.NotNull(failing.Describe(1));
+        Assert.True(failing.Record(1, "Scans/page 1.pdf", failed: false, ended: true, FileSystemErrorCode.Unknown, null));
+        Assert.Null(failing.Describe(1));
+
+        // One the engine says nothing more of at all is forgotten in the end, whoever looks for it or not.
+        failing.Record(1, "Scans/page 2.pdf", failed: true, ended: true, lasting, null, toDrive: true);
+        clock.Advance(FailingItems.PassingForgottenAfter + TimeSpan.FromMinutes(1));
+        Assert.Null(failing.Describe(1));
+        Assert.False(failing.Any());
+    }
+
+    /// <summary>
+    /// A failing file that is deleted, or moved away, is one the engine says nothing more of. It is not told of for an
+    /// hour after: once quiet for three minutes it is looked for, and forgotten if it is not there. Only what was going
+    /// up (what could not be brought down is not here for that very reason), and not one tried again meanwhile.
+    /// </summary>
+    [Fact]
+    public void A_failing_item_that_has_been_quiet_is_looked_for_and_forgotten_if_it_is_gone()
+    {
+        var clock = new ManualTime();
+        var failing = new FailingItems(clock);
+        failing.Record(1, "up/gone.pdf", failed: true, ended: true, NotAllowed, null, toDrive: true);
+        failing.Record(1, "up/still here.pdf", failed: true, ended: true, NotAllowed, null, toDrive: true);
+        failing.Record(1, "down/not here yet.pdf", failed: true, ended: true, FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: false);
+        failing.Record(2, "moved.pdf", failed: true, ended: true, FileSystemErrorCode.TooManyChildren, null);
+
+        // Tried a moment ago: not looked for, and not forgotten on anyone's word.
+        clock.Advance(FailingItems.ForgottenAfter - TimeSpan.FromSeconds(1));
+        Assert.Empty(failing.Quiet());
+        Assert.False(failing.Gone(1, "up/gone.pdf"));
+
+        // Quiet for three minutes: those going up are to be looked for.
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal([(1, "up/gone.pdf"), (1, "up/still here.pdf")], failing.Quiet().Order());
+        failing.Record(1, "up/still here.pdf", failed: true, ended: true, NotAllowed, null, toDrive: true);
+        Assert.True(failing.Gone(1, "up/gone.pdf"));
+        Assert.False(failing.Gone(1, "up/still here.pdf"));
+        Assert.False(failing.Gone(1, "down/not here yet.pdf"));
+        Assert.False(failing.Gone(1, "never failing.pdf"));
+        Assert.StartsWith("2 items here are not synced, down/not here yet.pdf among them", failing.Describe(1), StringComparison.Ordinal);
+        Assert.NotNull(failing.Describe(2));
     }
 
     /// <summary>
@@ -93,7 +163,7 @@ public sealed class FailingItemsTests
         // A refusal of DA Drive's own that is asked about nowhere else is said, in its own words, not as "not allowed".
         Assert.True(failing.Record(2, "Private/put in by mistake.txt", failed: true, ended: true, NotAllowed, "This is an encrypted folder, which is synced only as a sync folder of its own"));
         Assert.Equal(
-            "An item here is not synced: Private/put in by mistake.txt (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again every minute or so.",
+            "An item here is not synced: Private/put in by mistake.txt (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again from time to time.",
             failing.Describe(2));
 
         // One that failed for a lasting reason and now fails for a passing one is about to be synced, not stuck.
@@ -118,7 +188,8 @@ public sealed class FailingItemsTests
             failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
         }
 
-        clock.Advance(FailingItems.ForgottenAfter - TimeSpan.FromSeconds(1));
+        // Nothing more said of it: kept through the longest the engine leaves between two tries, and then forgotten.
+        clock.Advance(FailingItems.PassingForgottenAfter - TimeSpan.FromSeconds(1));
         Assert.NotNull(failing.Describe(1));
         clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Null(failing.Describe(1));
@@ -173,8 +244,8 @@ public sealed class FailingItemsTests
         var failing = new FailingItems(new ManualTime());
         failing.Record(1, "film.mkv", failed: true, ended: true, FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: true);
         failing.Record(2, "film.mkv", failed: true, ended: true, FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: false);
-        Assert.Equal("An item here is not synced: film.mkv (there is not enough space left on your Drive). It is tried again every minute or so.", failing.Describe(1));
-        Assert.Equal("An item here is not synced: film.mkv (there is not enough space on this computer's disk). It is tried again every minute or so.", failing.Describe(2));
+        Assert.Equal("An item here is not synced: film.mkv (there is not enough space left on your Drive). It is tried again from time to time.", failing.Describe(1));
+        Assert.Equal("An item here is not synced: film.mkv (there is not enough space on this computer's disk). It is tried again from time to time.", failing.Describe(2));
 
         // The same in the activity list.
         Assert.Equal("There is not enough space left on your Drive.", Failures.Describe(FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: true));

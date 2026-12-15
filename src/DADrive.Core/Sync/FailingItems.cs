@@ -11,16 +11,36 @@ namespace DADrive.Core.Sync;
 /// folder say what in it is not synced.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Failures that pass (a file in use, a change during the transfer, Proton not reached) are not kept at first, nor are
 /// the refusals DA Drive itself makes, which are shown where the user can answer them. One that comes back at every try
 /// for a while is kept all the same (<see cref="PassingTriesNamedAfter"/>): an item the Drive refused each time kept
-/// the folder at "Syncing" for good, naming nothing. An item is forgotten when the engine syncs it, and when the engine
-/// has said nothing of it for a while: it says nothing more of a failing file that is deleted.
+/// the folder at "Syncing" for good, naming nothing.
+/// </para>
+/// <para>
+/// An item is forgotten when the engine syncs it. The engine does not try a failing item every minute for long: it
+/// leaves more and more between two tries, up to half an hour, and says nothing meanwhile (and after Proton refused an
+/// item for a folder that is full, it holds back everything that would add to that folder). So an item is kept through
+/// that silence (<see cref="PassingForgottenAfter"/>), not for three minutes as it was: the card went quiet after a few
+/// minutes, and the folder said "Syncing" for good with the files only on this computer (seen over eleven minutes on
+/// the stand-in, 15 December 2026, for a full folder and for a file that may not be read).
+/// </para>
+/// <para>
+/// A failing file that is deleted or moved away is one the engine says nothing more of, ever. So that it is not told
+/// of for an hour after it is gone, an item going up that has been quiet for <see cref="ForgottenAfter"/> is looked for
+/// on this computer by whoever holds this (<see cref="Quiet"/>), and forgotten if it is not there (<see cref="Gone"/>).
+/// </para>
 /// </remarks>
 internal sealed class FailingItems(TimeProvider? clock = null)
 {
-    /// <summary>The engine tries a failing item again about every minute; three with nothing said, and it is no longer failing.</summary>
+    /// <summary>
+    /// How long the engine has said nothing of a failing item before it is looked for on this computer: at first the
+    /// engine tries it again about every minute, so three with nothing said mean it is trying less often, or not at all.
+    /// </summary>
     public static readonly TimeSpan ForgottenAfter = TimeSpan.FromMinutes(3);
+
+    /// <summary>The same, for this one: <see cref="ForgottenAfter"/> unless a test of what looks for quiet items shortens it.</summary>
+    internal TimeSpan QuietAfter { get; set; } = ForgottenAfter;
 
     /// <summary>
     /// An item whose every try fails for a reason that would pass by itself is named as failing once it has failed so
@@ -32,7 +52,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     public static readonly TimeSpan PassingLastingAfter = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How long such an item is kept with nothing said of it: the engine tries an item that keeps failing so less and
+    /// How long a failing item is kept with nothing said of it: the engine tries an item that keeps failing less and
     /// less often, up to half an hour apart.
     /// </summary>
     public static readonly TimeSpan PassingForgottenAfter = TimeSpan.FromHours(1);
@@ -45,7 +65,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Lock _lock = new();
-    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse)> _items = [];
+    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse, bool GoingUp)> _items = [];
 
     /// <summary>Items whose tries fail for a reason that would pass: since when, the last, and how many in a row.</summary>
     private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset First, DateTimeOffset Last, int Tries)> _passing = [];
@@ -62,7 +82,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         lock (_lock)
         {
             var now = _clock.GetUtcNow();
-            var lapse = ForgottenAfter;
+            var lapse = PassingForgottenAfter;
             if (why is null && failed && !ownRefusal)
             {
                 // A reason that would pass: counted, and named once it has not passed for a while.
@@ -77,7 +97,6 @@ internal sealed class FailingItems(TimeProvider? clock = null)
                 if (tries.Tries >= PassingTriesNamedAfter && now - tries.First >= PassingLastingAfter)
                 {
                     why = $"it has failed at every try for a while: {ReasonOf(Failures.Describe(code, message, toDrive))}";
-                    lapse = PassingForgottenAfter;
                 }
             }
             else if (failed || ended)
@@ -93,13 +112,39 @@ internal sealed class FailingItems(TimeProvider? clock = null)
                 }
 
                 var known = _items.TryGetValue(key, out var was) && was.Why == why;
-                _items[key] = (now, why, lapse);
+                _items[key] = (now, why, lapse, toDrive == true);
 
                 return !known;
             }
 
             // Being tried again says nothing yet: the item stays as it was until that try ends.
             return (failed || ended) && _items.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// The items going up to the Drive of which the engine has said nothing for <see cref="ForgottenAfter"/>: it is
+    /// trying them less often, or they are no longer on this computer where they were (deleted, or moved away), of
+    /// which it says nothing at all. Whoever holds this looks, off its own thread and within a limit, and says which
+    /// are gone (<see cref="Gone"/>). Not those coming down, which are not here because they could not be brought.
+    /// </summary>
+    public IReadOnlyList<(int FolderId, string Path)> Quiet()
+    {
+        lock (_lock)
+        {
+            var now = _clock.GetUtcNow();
+
+            return [.. _items.Where(i => i.Value.GoingUp && now - i.Value.Last > QuietAfter).Select(i => i.Key)];
+        }
+    }
+
+    /// <summary>An item that was failing is no longer on this computer where it was: nothing is left to say of it there.</summary>
+    /// <returns>Whether it was kept, and is forgotten. Not one the engine has spoken of meanwhile: that is another try, of something that is there.</returns>
+    public bool Gone(int folderId, string path)
+    {
+        lock (_lock)
+        {
+            return _items.TryGetValue((folderId, path), out var item) && item.GoingUp && _clock.GetUtcNow() - item.Last > QuietAfter && _items.Remove((folderId, path));
         }
     }
 
@@ -148,7 +193,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             var now = _clock.GetUtcNow();
             if (!isFolder)
             {
-                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= item.Lapse ? $"Not synced: {item.Why}. It is tried again {HowOften(item.Lapse)}." : null;
+                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= item.Lapse ? $"Not synced: {item.Why}. It is tried again {HowOften}." : null;
             }
 
             var below = path + "/";
@@ -166,7 +211,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// <summary>What in a sync folder is not synced, in words for the user; null if nothing.</summary>
     public string? Describe(int folderId)
     {
-        List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse)>> failing;
+        List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse, bool GoingUp)>> failing;
         bool more;
         lock (_lock)
         {
@@ -193,15 +238,19 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         }
 
         var (path, why) = (failing[0].Key.Path, failing[0].Value.Why);
-        var often = HowOften(failing.Max(f => f.Value.Lapse));
+        var often = HowOften;
 
         return failing.Count == 1
             ? $"An item here is not synced: {path} ({why}). It is tried again {often}."
             : $"{failing.Count:N0} items{(more ? " or more" : string.Empty)} here are not synced, {path} among them ({why}). They are tried again {often}.";
     }
 
-    /// <summary>How often an item kept so is tried again, in words: one that fails for a passing reason, less and less often.</summary>
-    private static string HowOften(TimeSpan lapse) => lapse <= ForgottenAfter ? "every minute or so" : "from time to time";
+    /// <summary>
+    /// How often an item kept so is tried again, in words: every minute or so at first, then less and less often, up
+    /// to half an hour apart. (It said "every minute or so" of all but the passing failures, which was true of the
+    /// first few minutes.)
+    /// </summary>
+    private const string HowOften = "from time to time";
 
     /// <summary>
     /// Why, for a refusal of DA Drive's own that the user is asked about nowhere else and that stays until they do

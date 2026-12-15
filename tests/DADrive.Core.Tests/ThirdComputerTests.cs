@@ -85,7 +85,7 @@ public sealed class ThirdComputerTests : EncryptedFolderSyncBase
             await _third.WaitUntilAsync(() => c.GetState().Activity.Any(x => x.Name == "put in by mistake.txt" && x.Status == ActivityStatus.Failed), "the file for the encrypted folder refused");
             Assert.Equal("This is an encrypted folder, which is synced only as a sync folder of its own.", c.GetState().Activity.First(x => x.Name == "put in by mistake.txt" && x.Status == ActivityStatus.Failed).Error);
             Assert.Equal(
-                $"An item here is not synced: {Path.Combine("Private", "put in by mistake.txt")} (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again every minute or so.",
+                $"An item here is not synced: {Path.Combine("Private", "put in by mistake.txt")} (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again from time to time.",
                 c.GetState().Folders.Single().NotSynced);
             Assert.Equal(before, (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Select(i => (i.Id, i.Name)).Order().ToList());
             File.Delete(Path.Combine(whole, "Private", "put in by mistake.txt"));

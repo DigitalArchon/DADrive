@@ -47,6 +47,16 @@ happens.
 
 ### Fixed
 
+- **A folder with something in it that cannot be synced went quiet after a few minutes.** When an item keeps
+  failing for a reason that needs you (a file this computer does not let DA Drive read, no room left, a name that
+  cannot be used, a folder Proton takes no more items in), the folder says "Not all synced" and names it. The
+  sync engine tries such an item again about every minute at first, then leaves longer and longer, up to half an
+  hour; DA Drive forgot the item once nothing had been said of it for three minutes. So after some minutes the
+  card said nothing, the overview stopped asking for your attention, and the folder said "Syncing" for as long
+  as the item kept failing, with the file only on this computer. It never said "Up to date", but it no longer
+  said what was wrong. The item now stays named until it is synced. One you delete or move away stops being
+  named a few minutes later. The card says such items are tried again "from time to time", which is what
+  happens, where it said "every minute or so".
 - **A folder Proton will take no more items in.** Proton lets one folder hold only so many items and says
   nowhere how many (others report about 30,000 files). DA Drive already did not call such a folder up to date;
   what it says is now plain: the folder's card says how many items are not synced, that Proton takes no more

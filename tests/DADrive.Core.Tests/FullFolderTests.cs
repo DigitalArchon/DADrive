@@ -23,7 +23,13 @@ public sealed class FullFolderTests : IDisposable
     {
         // Six items to a folder, for the test: the first six of the folder "full" go up, and no more.
         _drive.Proton.Drive.MostChildren = 6;
-        var service = await _drive.StartServiceAsync();
+        // A failing item the engine says nothing of is looked for on this computer after three minutes: after a
+        // moment, here. (How long it is told of while it is still there is not shortened: that is as it ships.)
+        var service = await _drive.StartServiceAsync(before: made =>
+        {
+            made.FailingLookEvery = TimeSpan.FromSeconds(1);
+            made.FailingQuietAfter = TimeSpan.FromSeconds(3);
+        });
         await using var _ = service;
         var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
         Directory.CreateDirectory(Path.Combine(local, "full"));
@@ -38,6 +44,11 @@ public sealed class FullFolderTests : IDisposable
         await _drive.WaitUntilAsync(
             () => Card() is { Status: FolderStatus.Incomplete, NotSynced: { } said } && said.Contains("3 items here are not synced", StringComparison.Ordinal),
             () => $"the card saying what is not synced; it says: {Card().Status}: {Card().NotSynced}");
+
+        // Still said after the look for quiet items has come round several times: the files are there, so they stay told of.
+        await Task.Delay(TimeSpan.FromSeconds(6), Ct);
+        Assert.Contains("3 items here are not synced", Card().NotSynced, StringComparison.Ordinal);
+        Assert.Equal(FolderStatus.Incomplete, Card().Status);
 
         // Said, with why and what to do; six are on the Drive, and every file is still here.
         var notSynced = Card().NotSynced!;
@@ -65,20 +76,23 @@ public sealed class FullFolderTests : IDisposable
 
         // What the card says to do works: the files that did not go up are moved into another folder, and all is synced.
         var left = Directory.GetFiles(Path.Combine(local, "full")).Select(Path.GetFileName).Except((await service.ListDriveAsync(full.Id, Ct)).Select(i => i.Name)).ToList();
-        Assert.Equal(3, left.Count);
+        Assert.True(left.Count == 3, "three of the nine are not on the Drive: " + string.Join(", ", left));
         Directory.CreateDirectory(Path.Combine(local, "more"));
         foreach (var name in left)
         {
             File.Move(Path.Combine(local, "full", name!), Path.Combine(local, "more", name!));
         }
 
-        // (The card goes on naming them for a few minutes, until the engine has said nothing of them at their old
-        // place for that long, as for any item that was failing and is gone: not waited for here.)
         await _drive.WaitUntilAsync(
             async () => (await service.ListDriveAsync(remote, Ct)).SingleOrDefault(i => i.Name == "more") is { } more
                 && (await service.ListDriveAsync(more.Id, Ct)).Select(i => i.Name).Order().SequenceEqual(left.Order()),
             () => $"the three files on the Drive in the other folder; the card says: {Card().Status}: {Card().NotSynced}");
         Assert.Equal(6, (await service.ListDriveAsync(full.Id, Ct)).Count);
+
+        // And the card stops naming them where they were: they are not there any more, which the engine never says.
+        await _drive.WaitUntilAsync(
+            () => Card() is { Status: FolderStatus.UpToDate, NotSynced: null },
+            () => $"up to date with nothing left to say; it says: {Card().Status}: {Card().NotSynced}");
         Assert.Empty(_drive.Proton.Unexpected);
     }
 }

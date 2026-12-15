@@ -280,7 +280,7 @@ public sealed class ItemStatesTests : IDisposable
             async () => (await service.ItemStatesAsync(Path.Combine(local, "Papers"), Ct)).Items.GetValueOrDefault("sealed.pdf")?.State == ItemState.Problem,
             "the file marked a problem");
         var file = (await service.ItemStatesAsync(Path.Combine(local, "Papers"), Ct)).Items["sealed.pdf"];
-        Assert.Equal("Not synced: this computer does not allow it to be read or changed. It is tried again every minute or so.", file.Why);
+        Assert.Equal("Not synced: this computer does not allow it to be read or changed. It is tried again from time to time.", file.Why);
         var folder = (await service.ItemStatesAsync(local, Ct)).Items["Papers"];
         Assert.Equal((ItemState.Problem, "An item in this folder is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed)."), (folder.State, folder.Why));
         Assert.Equal(ItemState.Synced, (await service.ItemStatesAsync(local, Ct)).Items["notes.txt"].State);

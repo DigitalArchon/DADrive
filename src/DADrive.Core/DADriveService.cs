@@ -6963,7 +6963,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _failingLapseDue = true;
         }
 
-        _ = Task.Delay(Sync.FailingItems.ForgottenAfter + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(
+        _ = Task.Delay(FailingLookEvery ?? Sync.FailingItems.ForgottenAfter + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(
             _ =>
             {
                 lock (_lock)
@@ -6971,12 +6971,113 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _failingLapseDue = false;
                 }
 
+                _ = ForgetFailingItemsThatAreGoneAsync();
                 OnChanged();
                 WatchFailingLapse();
             },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnRanToCompletion,
             TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Whether nothing is at a path: said only where the system says so. One that may not be looked at (a folder above
+    /// it that this user may not enter, which is why it fails) is there as far as anyone can tell.
+    /// </summary>
+    internal static bool IsNotThere(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+
+            return false;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>How often what is kept as failing is looked at again; as long as an item is quiet before it is looked for, if not given (tests shorten it).</summary>
+    internal TimeSpan? FailingLookEvery { get; set; }
+
+    /// <summary>How long the engine has said nothing of a failing item before it is looked for on this computer (tests shorten it): see <see cref="Sync.FailingItems.ForgottenAfter"/>.</summary>
+    internal TimeSpan FailingQuietAfter
+    {
+        get => _failing.QuietAfter;
+        set => _failing.QuietAfter = value;
+    }
+
+    /// <summary>How long the look for failing items that are gone is given: their folder may be on a share that no longer answers.</summary>
+    private static readonly TimeSpan GoneLookLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The failing items the engine has said nothing of for a while are looked for on this computer, and those that are
+    /// no longer where they were (deleted, or moved away: of which the engine says nothing more) are forgotten. Without
+    /// it they would be told of for as long as the engine may leave between two tries, an hour, after they are gone.
+    /// Off the caller's thread and within a limit; a folder that is not there itself (a share that is away) says
+    /// nothing of what was in it.
+    /// </summary>
+    private async Task ForgetFailingItemsThatAreGoneAsync()
+    {
+        try
+        {
+            var quiet = _failing.Quiet();
+            if (quiet.Count == 0)
+            {
+                return;
+            }
+
+            Dictionary<int, string> roots;
+            lock (_lock)
+            {
+                roots = _folders.Folders.ToDictionary(f => f.Id, f => f.LocalPath);
+            }
+
+            var looking = Task.Run(() =>
+            {
+                var there = new Dictionary<int, bool>();
+                var gone = new List<(int FolderId, string Path)>();
+                foreach (var item in quiet)
+                {
+                    if (!roots.TryGetValue(item.FolderId, out var root) || Path.IsPathRooted(item.Path) || item.Path.Split('/').Contains(".."))
+                    {
+                        continue;
+                    }
+
+                    if (!there.TryGetValue(item.FolderId, out var rootThere))
+                    {
+                        there[item.FolderId] = rootThere = Directory.Exists(root);
+                    }
+
+                    if (rootThere && IsNotThere(Path.Combine(root, item.Path)))
+                    {
+                        gone.Add(item);
+                    }
+                }
+
+                return gone;
+            });
+            _ = looking.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            var changed = false;
+            foreach (var (folderId, path) in await looking.WaitAsync(GoneLookLimit, _stopping.Token).ConfigureAwait(false))
+            {
+                changed |= _failing.Gone(folderId, path);
+            }
+
+            if (changed)
+            {
+                OnChanged();
+            }
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or IOException or UnauthorizedAccessException)
+        {
+            // Not looked at this time (a disk that does not answer, or stopping): they stay told of, and are looked for again.
+        }
     }
 
     private static bool IsHeldBack(SyncActivityItem<long> item) =>
