@@ -149,10 +149,20 @@ public sealed partial class DADriveService
     private async Task<DriveCopyRead> ReadDriveCopyAsync(RestoreJob job, IDriveBackend backend, IDriveBrowser browser, Action<string> say, CancellationToken token)
     {
         var folderId = job.DriveFolderId!;
+
+        // The Drive page's client first: its view of the encrypted folders is made with it, and is not there before.
+        // (Taken before, on a service that had not used the Drive page yet, there was none: an encrypted folder would
+        // have been read as one that is not, and what of it is in the trash copied as it is on the Drive.)
+        await browser.ReadyAsync(token).WaitAsync(BrowserCallLimit, token).ConfigureAwait(false);
         BrowsingEncryptedFolders? browsing;
         lock (_lock)
         {
             browsing = _browsing;
+        }
+
+        if (browsing is null && backend.Kind == "proton")
+        {
+            throw new ServiceException("The Drive is not ready to be read yet. Nothing was changed. Try again in a moment.");
         }
 
         // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.

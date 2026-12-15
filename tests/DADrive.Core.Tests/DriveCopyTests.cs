@@ -392,6 +392,9 @@ public sealed class EncryptedDriveCopyTests : EncryptedFolderSyncBase
             "the damage synced up");
 
         // The second computer: signed in, and nothing else. Without the code the folder cannot be read, and is said so.
+        // (This is the first thing asked of its Drive page. Where that page's client had not been made yet, the look
+        // took the folder for one that is not encrypted, and found "1 file" to copy: the encrypted bytes of the file
+        // in the trash, under its encrypted name. Seen in four of nine full runs, never alone: 15 December.)
         await using var b = await B.StartServiceAsync();
         var copies = Directory.CreateDirectory(B.Folder.Combine("Copies")).FullName;
         b.LookForDriveCopy(folder.RemoteFolderId, moment, copies);
