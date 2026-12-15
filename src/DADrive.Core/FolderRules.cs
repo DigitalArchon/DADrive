@@ -72,6 +72,10 @@ internal sealed class FolderRules
     internal static Func<string, bool, bool>? Compile(string? text) =>
         Parse(text) is { } rules ? (path, isFolder) => rules.Of(path, isFolder) is not null : null;
 
+    internal bool HasPathRules => _rules.Any(rule => rule.FromTop);
+
+    internal bool IsExcluded(string path, bool isFolder) => Excluding(path, isFolder) is not null;
+
     /// <summary>The rule that leaves an item out, by its own place alone; null if none does.</summary>
     internal string? Of(string path, bool isFolder)
     {
@@ -164,7 +168,7 @@ internal sealed class FolderRules
     /// <summary>One pattern, ready to be compared with.</summary>
     private sealed class Rule
     {
-        private readonly bool _fromTop;
+        internal bool FromTop { get; }
         private readonly string? _exactly;
         private readonly string? _ending;
         private readonly Regex? _pattern;
@@ -174,7 +178,7 @@ internal sealed class FolderRules
             Text = text;
             Takes = takes;
             FoldersOnly = foldersOnly;
-            _fromTop = fromTop;
+            FromTop = fromTop;
 
             // Most rules are a name, or a star and an ending: compared as text. Anything else is a regular expression,
             // of the kind that takes time in proportion to the text and no more, whatever the pattern.
@@ -205,7 +209,7 @@ internal sealed class FolderRules
         public bool Matches(string path, string name)
         {
             // Not from the top: a pattern for a name, at any depth.
-            var subject = _fromTop ? path : name;
+            var subject = FromTop ? path : name;
 
             return _exactly is not null ? string.Equals(subject, _exactly, StringComparison.Ordinal)
                 : _ending is not null ? subject.EndsWith(_ending, StringComparison.Ordinal)

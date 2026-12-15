@@ -17,7 +17,7 @@ internal sealed class SkippedEntries
     private const int FoldersKept = 1000;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere, int Links, int Temporaries)> _byFolder = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere, int Links, int Temporaries, int Excluded)> _byFolder = new(StringComparer.Ordinal);
     private readonly string _root;
     private readonly HashSet<string> _counting = new(StringComparer.Ordinal);
     private readonly HashSet<string> _changedWhileCounting = new(StringComparer.Ordinal);
@@ -31,6 +31,11 @@ internal sealed class SkippedEntries
     /// <summary>An archive's folder: looked at, never written to (a placeholder's time is not put back).</summary>
     public bool ReadOnly { get; init; }
 
+    internal Func<string, bool, bool>? Exclude { get; init; }
+
+    internal bool IsExcluded(string folderPath, string name, bool directory) =>
+        Exclude?.Invoke(Path.GetRelativePath(_root, Path.Combine(folderPath, name)), directory) == true;
+
     public event EventHandler? Changed;
 
     /// <summary>How long names that came together are waited for before a folder is counted.</summary>
@@ -43,23 +48,25 @@ internal sealed class SkippedEntries
     /// <param name="elsewhere">The names of the folders in it that are another file system: another disk, or a btrfs subvolume.</param>
     /// <param name="links">How many entries in it are links or special files (pipes, sockets, devices).</param>
     /// <param name="temporaries">How many files in it have a name the engine leaves out as a temporary file's.</param>
-    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames, IReadOnlyCollection<string>? elsewhere = null, int links = 0, int temporaries = 0)
+    /// <param name="excluded">Local entries left out by folder rules. Count an excluded tree once.</param>
+    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames, IReadOnlyCollection<string>? elsewhere = null, int links = 0, int temporaries = 0, int excluded = 0)
     {
         elsewhere ??= [];
         var folder = Path.GetRelativePath(_root, folderPath);
         folder = folder == "." ? string.Empty : folder;
+        if (folder.Length > 0 && Exclude?.Invoke(folder, true) == true) return;
         var changed = false;
         lock (_lock)
         {
-            if (unreadable.Count == 0 && badNames == 0 && elsewhere.Count == 0 && links == 0 && temporaries == 0)
+            if (unreadable.Count == 0 && badNames == 0 && elsewhere.Count == 0 && links == 0 && temporaries == 0 && excluded == 0)
             {
                 changed = _byFolder.Remove(folder);
             }
-            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || was.Links != links || was.Temporaries != temporaries || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
+            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || was.Links != links || was.Temporaries != temporaries || was.Excluded != excluded || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
             {
                 if (was.Unreadable is not null || _byFolder.Count < FoldersKept)
                 {
-                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)], links, temporaries);
+                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)], links, temporaries, excluded);
                     changed = true;
                 }
             }
@@ -93,6 +100,36 @@ internal sealed class SkippedEntries
         _ = Task.Run(() => CountAsync(folderPath));
     }
 
+    internal void NameChanged(string? oldPath, string? newPath, bool directory)
+    {
+        if (Exclude is not { } exclude) return;
+        RecountParent(oldPath);
+        RecountParent(newPath);
+        if (!directory || oldPath is null) return;
+
+        // A whole tree may disappear with just one event. Drop stale counts and
+        // recalculate at the new location, where different rules may apply.
+        string[] moved;
+        lock (_lock)
+        {
+            var prefix = oldPath + "/";
+            moved = [.. _byFolder.Keys.Where(k => k == oldPath || k.StartsWith(prefix, StringComparison.Ordinal))];
+            foreach (var key in moved) _byFolder.Remove(key);
+        }
+        if (moved.Length > 0) Changed?.Invoke(this, EventArgs.Empty);
+        if (newPath is not null && !exclude(newPath, true))
+        {
+            foreach (var key in moved) NamesChanged(Path.Combine(_root, newPath + key[oldPath.Length..]));
+        }
+
+        void RecountParent(string? path)
+        {
+            if (path is null || !exclude(path, directory)) return;
+            var parent = Path.GetDirectoryName(path) ?? string.Empty;
+            if (parent.Length == 0 || !exclude(parent, true)) NamesChanged(Path.Combine(_root, parent));
+        }
+    }
+
     private async Task CountAsync(string folderPath)
     {
         while (true)
@@ -106,6 +143,7 @@ internal sealed class SkippedEntries
             var badNames = 0;
             var links = 0;
             var temporaries = 0;
+            var excluded = 0;
             var unreadable = new List<string>();
             var elsewhere = new List<string>();
             try
@@ -134,16 +172,20 @@ internal sealed class SkippedEntries
                     {
                         temporaries++;
                     }
+                    else if (IsExcluded(folderPath, name, entry.Kind == NodeKind.Directory))
+                    {
+                        excluded++;
+                    }
                 }
             }
             catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException or ArgumentException)
             {
                 // The folder has gone, or may no longer be read: nothing in it is counted. If it is still there, its
                 // next listing says what it leaves out.
-                (badNames, unreadable, elsewhere, links, temporaries) = (0, [], [], 0, 0);
+                (badNames, unreadable, elsewhere, links, temporaries, excluded) = (0, [], [], 0, 0, 0);
             }
 
-            Listed(folderPath, unreadable, badNames, elsewhere, links, temporaries);
+            Listed(folderPath, unreadable, badNames, elsewhere, links, temporaries, excluded);
 
             lock (_lock)
             {
@@ -200,11 +242,13 @@ internal sealed class SkippedEntries
         int badNames;
         int links;
         int temporaries;
+        int excluded;
         string? firstOnPurpose;
         lock (_lock)
         {
             links = _byFolder.Values.Sum(f => f.Links);
             temporaries = _byFolder.Values.Sum(f => f.Temporaries);
+            excluded = _byFolder.Values.Sum(f => f.Excluded);
             firstOnPurpose = _byFolder.Where(f => f.Value.Links + f.Value.Temporaries > 0).Select(f => f.Key).Order(StringComparer.Ordinal).FirstOrDefault();
             unreadable = [.. _byFolder.SelectMany(f => f.Value.Unreadable.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
             elsewhere = [.. _byFolder.SelectMany(f => f.Value.Elsewhere.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
@@ -237,6 +281,12 @@ internal sealed class SkippedEntries
             parts.Add(badNames == 1
                 ? $"A name here is not valid text (UTF-8), so it is not synced: it is {where}."
                 : $"{badNames} names here are not valid text (UTF-8), so they are not synced; one is {where}.");
+        }
+
+        if (excluded > 0)
+        {
+            parts.Add(excluded == 1 ? "Your rules exclude 1 local item from sync."
+                : $"Your rules exclude {excluded:N0} local items from sync. Each excluded folder counts once.");
         }
 
         if (links + temporaries > 0)

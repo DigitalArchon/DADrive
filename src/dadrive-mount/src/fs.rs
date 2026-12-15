@@ -657,6 +657,33 @@ impl Store {
         String::from_utf8(rest.to_vec()).ok()
     }
 
+    fn child_path(&self, parent: INodeNo, fd: RawFd, name: &OsStr) -> Result<String, Errno> {
+        let name = name.to_str().ok_or(Errno::EINVAL)?;
+        if parent == INodeNo::ROOT {
+            return Ok(name.to_owned());
+        }
+        let dir = self.relative_path(fd).ok_or(Errno::ENOENT)?;
+        Ok(format!("{dir}/{name}"))
+    }
+
+    fn check_rename(&self, parent: RawFd, name: &std::ffi::CStr, from: &str, to: &str) -> Result<(), Errno> {
+        let fd = sys::open_at(parent, name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
+        let st = sys::stat_fd(fd.as_raw_fd()).map_err(errno)?;
+        self.check_move(from, to, st.st_mode & libc::S_IFMT == libc::S_IFDIR)
+    }
+
+    fn check_move(&self, from: &str, to: &str, directory: bool) -> Result<(), Errno> {
+        let (id, answers) = self.link.check_move(from, to, directory).ok_or(Errno::EAGAIN)?;
+        match answers.recv_timeout(Duration::from_secs(3)) {
+            Ok(Answer::Done) => Ok(()),
+            Ok(Answer::Failed(code)) => Err(Errno::from_i32(code)),
+            _ => {
+                self.link.give_up(id);
+                Err(Errno::EIO)
+            }
+        }
+    }
+
     /// Opens a file of the store for a program, once its content is here: what `then` is given is the open file.
     /// A placeholder is fetched first, on a thread of its own; the kernel thread that asked is free meanwhile.
     fn when_here<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, then: F)
@@ -1144,6 +1171,14 @@ impl Filesystem for Mount {
             }
             let cname = sys::cstr(name).map_err(errno)?;
             let cnew = sys::cstr(newname).map_err(errno)?;
+            if std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
+                let old = store.child_path(parent, from.as_raw_fd(), name)?;
+                let new = store.child_path(newparent, to.as_raw_fd(), newname)?;
+                store.check_rename(from.as_raw_fd(), &cname, &old, &new)?;
+                if flags.contains(RenameFlags::RENAME_EXCHANGE) {
+                    store.check_rename(to.as_raw_fd(), &cnew, &new, &old)?;
+                }
+            }
             sys::rename_at(from.as_raw_fd(), &cname, to.as_raw_fd(), &cnew, flags.bits()).map_err(errno)
         })();
         match result {
@@ -1158,6 +1193,12 @@ impl Filesystem for Mount {
             let fd = store.node(ino)?;
             let parent = store.node(newparent)?;
             let cname = sys::cstr(newname).map_err(errno)?;
+            // A no-overwrite move can also be implemented as link followed by unlink.
+            if std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
+                let old = store.relative_path(fd.as_raw_fd()).ok_or(Errno::ENOENT)?;
+                let new = store.child_path(newparent, parent.as_raw_fd(), newname)?;
+                store.check_move(&old, &new, false)?;
+            }
             sys::link_at(fd.as_raw_fd(), parent.as_raw_fd(), &cname).map_err(errno)?;
             store.enter(newparent, &parent, newname)
         })();

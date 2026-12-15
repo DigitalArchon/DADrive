@@ -83,6 +83,11 @@ public sealed class OnDemandStore
 
     internal Func<bool>? LimitDownloads { get; set; }
 
+    /// <summary>Includes exclusions inherited from a parent after a rename.</summary>
+    internal Func<string, bool, bool>? IsExcluded { get; init; }
+
+    internal Action<string, string, CancellationToken>? CheckDescendants { get; init; }
+
     internal TimeSpan NoProgressLimit { get; }
 
     internal TimeSpan NotReadyLimit { get; }

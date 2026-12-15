@@ -44,10 +44,13 @@ public abstract class OnDemandAttackTestsBase : HostileServerTestsBase
     /// The Drive folder shown with files on demand, once it is mounted and the engine knows each file named (a program
     /// may open them from then on): where it is shown, and its store.
     /// </summary>
-    private protected async Task<(string Place, string Store)> ShowAsync(DADriveService service, string remote, params string[] names)
+    private protected Task<(string Place, string Store)> ShowAsync(DADriveService service, string remote, params string[] names)
+        => ShowWithRulesAsync(service, remote, null, names);
+
+    private protected async Task<(string Place, string Store)> ShowWithRulesAsync(DADriveService service, string remote, string? rules, params string[] names)
     {
         var place = Drive.Folder.Combine("Drive");
-        var added = await service.AddOnDemandFolderAsync(place, remote, "Sync", Ct);
+        var added = await service.AddOnDemandFolderAsync(place, remote, "Sync", Ct, exclusions: rules);
         await Drive.WaitUntilAsync(
             () => service.GetState().Folders.Single(f => f.Id == added.Id).OnDemand?.Mount == MountState.Mounted && names.All(n => File.Exists(Path.Combine(place, n))),
             "the folder mounted, with the Drive's files");

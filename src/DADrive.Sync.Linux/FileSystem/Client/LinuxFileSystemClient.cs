@@ -157,6 +157,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         var elsewhere = new List<string>();
         var links = 0;
         var temporaries = 0;
+        var excluded = 0;
         var inSyncRoot = IsSyncRoot(directoryStat.Id);
 
         foreach (var name in names)
@@ -189,6 +190,10 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
                 // Listed all the same: it is the engine that leaves these out, by their names.
                 temporaries++;
             }
+            else if (_skipped?.IsExcluded(info.Path, name, stat.Kind == NodeKind.Directory) == true)
+            {
+                excluded++;
+            }
 
             if (stat.Kind == NodeKind.File && stat.LinkCount > 1 && await IsFurtherNameAsync(directoryStat.Id, name, stat.Id, cancellationToken).ConfigureAwait(false))
             {
@@ -200,7 +205,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         }
 
         // Listed whole: what it left out is told, replacing what the last listing of it said.
-        _skipped?.Listed(info.Path, unreadable, badNames, elsewhere, links, temporaries);
+        _skipped?.Listed(info.Path, unreadable, badNames, elsewhere, links, temporaries, excluded);
     }
 
     public Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)
@@ -428,6 +433,9 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         throw new NotSupportedException();
     }
 
+    // Snapshot recovery has no watcher. It still needs the same check immediately before a removal.
+    internal Func<string, bool, bool>? ExcludeFromRemoval { get; init; }
+
     public Task DeleteAsync(NodeInfo<long> info, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -435,6 +443,22 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         using var parent = OpenParent(info, out var parentStat);
         var name = Path.GetFileName(info.Path);
         var stat = CheckBeforeRemoval(parent, parentStat, name, info);
+
+        // Also check the target itself. A stale event must never delete a file (including
+        // a placeholder) that has since moved outside this pair's rules.
+        var exclude = _watchingState?.Exclude ?? ExcludeFromRemoval;
+        var relative = _syncRootPath is null || exclude is null ? string.Empty
+            : PathBelowSyncRoot(info.Path) ?? throw new IOException("Folder outside the sync root");
+        if (exclude is not null)
+        {
+            for (var slash = relative.IndexOf('/'); slash >= 0; slash = relative.IndexOf('/', slash + 1))
+            {
+                if (exclude(relative[..slash], true))
+                    throw DADrive.Sync.Safety.Refusal.Of("This folder is excluded from sync.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+            if (exclude(relative, stat.Kind == NodeKind.Directory))
+                throw DADrive.Sync.Safety.Refusal.Of("This item is excluded from sync.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+        }
 
         if (_onDemand is not null && DeleteOnDemand(parent, parentStat, name, stat, info, cancellationToken))
         {
@@ -454,7 +478,8 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
 
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
             Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
-            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced, onDemand: _onDemand is not null, exclude: _watchingState?.Exclude, relative: info.Path.Trim('/')), info.Id) is { } found)
+            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced,
+                onDemand: _onDemand is not null, exclude: exclude, relative: relative), info.Id) is { } found)
             {
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive as it is", found);
 

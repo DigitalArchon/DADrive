@@ -3,6 +3,7 @@
 using System.Security.Cryptography;
 using DADrive.Core.Configuration;
 using DADrive.Core.Integrity;
+using DADrive.Core.OnDemand;
 using DADrive.Sync.Linux.FileSystem.Client;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
@@ -21,9 +22,15 @@ public sealed class DownloadCacheTests
     {
         using var root = new TestFolder();
         await using var records = ContentRecords.Open(null, 1, NullLogger.Instance);
-        var store = new OnDemandStore(root.Path, NullLogger.Instance, records);
+        var store = new OnDemandStore(root.Path, NullLogger.Instance, records)
+        {
+            IsExcluded = FolderRules.Parse("/in/private")!.IsExcluded,
+        };
         var directory = Directory.CreateDirectory(root.Combine("in")).FullName;
         var ready = Make("clean");
+        var excluded = Path.Combine(directory, "private");
+        File.Move(Make("once synced"), excluded);
+        var original = File.ReadAllBytes(excluded);
         var pinned = Make("kept", pin: true);
         var local = Make("local", receipt: false);
         var same = Make("same size and time");
@@ -54,7 +61,7 @@ public sealed class DownloadCacheTests
         var usage = DownloadCache.Scan(store, id, null, () => true, Ct, inventory: true);
         Assert.NotNull(usage);
         Assert.Equal(32, usage.Kept);
-        Assert.Equal(32 * 10 + 3, usage.Local);
+        Assert.Equal(32 * 11 + 3, usage.Local);
         Assert.Equal(0, usage.Online);
         Assert.True(usage.Partial); // The symbolic link was skipped.
         Assert.Equal(0, usage.Freed);
@@ -73,6 +80,16 @@ public sealed class DownloadCacheTests
         Assert.Equal(0, Libc.Flock(reading.Value, Libc.LOCK_UN));
         Assert.Equal(32, Trim(1));
         Assert.Equal(0, new FileInfo(opened).Length);
+
+        Assert.Equal(original, File.ReadAllBytes(excluded));
+        var stranded = StoreRemoval.Survey(root.Path, Ct, (name, _) => name == "in/clean");
+        Assert.Equal("in/clean", stranded.ExcludedPlaceholder);
+        var all = StoreRemoval.Survey(root.Path, Ct);
+        var protectedFiles = StoreRemoval.Survey(root.Path, Ct, store.IsExcluded);
+        Assert.Equal(all.Unsynced + 1, protectedFiles.Unsynced);
+        using var kept = new TestFolder();
+        StoreRemoval.Keep(root.Path, kept.Path, false, null, Ct, excluded: store.IsExcluded);
+        Assert.Equal(original, File.ReadAllBytes(kept.Combine("in/private")));
 
         string Make(string name, bool pin = false, bool receipt = true)
         {

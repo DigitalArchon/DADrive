@@ -30,7 +30,8 @@ internal static class DriveSide
         IFileSystemClient<string>? onDrive,
         string remoteRootId,
         Adoption? adoption,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool, bool>? exclude = null)
     {
         var toTrash = new List<NodeInfo<long>>();
         var files = 0;
@@ -60,7 +61,7 @@ internal static class DriveSide
             await foreach (var mine in here.EnumerateAsync(NodeInfo<long>.Directory().WithId(folder.Id).WithPath(folder.Path), cancellationToken).ConfigureAwait(false))
             {
                 var path = Path.Combine(folder.Path, mine.Name);
-                if (held.Contains(mine.Name))
+                if (held.Contains(mine.Name) || exclude?.Invoke(Path.GetRelativePath(localRoot, path), mine.IsDirectory()) == true)
                 {
                     continue;
                 }
@@ -81,7 +82,7 @@ internal static class DriveSide
                 }
 
                 toTrash.Add(mine.Copy().WithPath(path).WithParentId(folder.Id));
-                files += mine.IsDirectory() ? await FilesInAsync(here, path, mine.Id, cancellationToken).ConfigureAwait(false) : 1;
+                files += mine.IsDirectory() ? await FilesInAsync(here, localRoot, path, mine.Id, exclude, cancellationToken).ConfigureAwait(false) : 1;
             }
         }
 
@@ -89,7 +90,7 @@ internal static class DriveSide
     }
 
     /// <summary>How many files a folder here holds, as the sync sees them, all the way down.</summary>
-    private static async Task<int> FilesInAsync(IFileSystemClient<long> here, string path, long id, CancellationToken cancellationToken)
+    private static async Task<int> FilesInAsync(IFileSystemClient<long> here, string localRoot, string path, long id, Func<string, bool, bool>? exclude, CancellationToken cancellationToken)
     {
         var files = 0;
         var pending = new Stack<(string Path, long Id)>();
@@ -98,9 +99,11 @@ internal static class DriveSide
         {
             await foreach (var entry in here.EnumerateAsync(NodeInfo<long>.Directory().WithId(folder.Id).WithPath(folder.Path), cancellationToken).ConfigureAwait(false))
             {
+                var child = Path.Combine(folder.Path, entry.Name);
+                if (exclude?.Invoke(Path.GetRelativePath(localRoot, child), entry.IsDirectory()) == true) continue;
                 if (entry.IsDirectory())
                 {
-                    pending.Push((Path.Combine(folder.Path, entry.Name), entry.Id));
+                    pending.Push((child, entry.Id));
                 }
                 else
                 {

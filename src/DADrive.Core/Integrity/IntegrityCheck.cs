@@ -76,6 +76,8 @@ internal sealed class IntegrityCheck(
     long rootId = 0,
     ReadRate? rate = null) : IAsyncDisposable
 {
+    internal Func<string, bool, bool>? Exclude { get; init; }
+
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(5);
 
     /// <summary>Below this many records, a pass that sees few of them still prunes the rest: a small folder can empty.</summary>
@@ -176,6 +178,7 @@ internal sealed class IntegrityCheck(
     /// </summary>
     public void CheckSoon(string path)
     {
+        if (Exclude?.Invoke(Path.GetRelativePath(root, path), false) == true) return;
         lock (_soon)
         {
             if (_soon.Count < SoonKept || _soon.ContainsKey(path))
@@ -450,6 +453,12 @@ internal sealed class IntegrityCheck(
                 }
 
                 var path = Path.Combine(folder, name);
+                // Reading an excluded local file must never give it a record of being synced.
+                if (Exclude?.Invoke(Path.GetRelativePath(root, path), stat.Kind == NodeKind.Directory) == true)
+                {
+                    continue;
+                }
+
                 if (stat.Kind == NodeKind.Directory)
                 {
                     folders.Push(path);

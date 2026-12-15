@@ -121,7 +121,8 @@ internal static class DownloadCache
                         local = Add(local, stat.Size);
                         if (state.Keep) kept = Add(kept, stat.Size);
                     }
-                    if (Eligible(store, child, stat, state, out var record))
+                    if (Eligible(store, child, stat, state, out var record) &&
+                        store.IsExcluded?.Invoke(Path.Combine(relative, name), false) != true)
                     {
                         total = Add(total, stat.Size);
                         if (target is not > 0) continue;
@@ -137,6 +138,7 @@ internal static class DownloadCache
 
     private static bool TryFree(OnDemandStore store, SafeFd root, Candidate item, Func<bool> stillCurrent, CancellationToken token)
     {
+        if (store.IsExcluded?.Invoke(item.Relative, false) == true) return false;
         var parts = item.Relative.Split('/');
         using var file = OpenAt(root, 0);
         if (file is null) return false;
@@ -151,6 +153,12 @@ internal static class DownloadCache
         var hashes = LinuxFileRevision.ComputeHashes(file, stat.Id, token);
         if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256)) return false;
         store.BeforeLettingGo?.Invoke(stat.Id);
+        // A parent may have moved during hashing without changing the file's own ctime.
+        if (store.IsExcluded is not null)
+        {
+            using var current = OpenAt(root, 0);
+            if (current is null || LinuxFs.Describe(current) != stat) return false;
+        }
         if (!stillCurrent() ||
             Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0) return false;
         IDisposable? hold = null;

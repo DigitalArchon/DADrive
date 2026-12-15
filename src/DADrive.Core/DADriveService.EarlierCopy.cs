@@ -334,8 +334,10 @@ public sealed partial class DADriveService
             var backend = _backend ?? throw new ServiceException("Not signed in");
             var trash = _folderOptions.Trash ?? new DesktopTrash();
             var nothing = new FolderSync.NoFileExtras();
-            var here = new LinuxFileSystemClientFactory(nothing, nothing, nothing, trash, _loggerFactory, syncRootId: taken.LocalFolderId, syncRootPath: taken.LocalPath, syncRootFileSystemId: taken.LocalFileSystemId)
-                .CreateClassicClient();
+            var exclude = FolderRules.Compile(taken.Exclusions);
+            var here = new LinuxFileSystemClient(nothing, nothing, nothing, trash, _loggerFactory,
+                syncRootId: taken.LocalFolderId, syncRootPath: taken.LocalPath, syncRootFileSystemId: taken.LocalFileSystemId)
+                { ExcludeFromRemoval = exclude };
 
             // Compared as a folder added again is (a plain one; an encrypted one's files cannot be without fetching
             // them all, so none is taken for the same). What it finds is kept for the engine's first start.
@@ -348,8 +350,8 @@ public sealed partial class DADriveService
             IFileSystemClient<string>? onDrive = taken.Encrypted ? null : backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, taken.ComputerShare ?? backend.ShareId));
             var adoption = onDrive is null
                 ? null
-                : await Adoption.CompareAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, comparison, null, null, stop.Token).ConfigureAwait(false);
-            var plan = await DriveSide.PlanAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, adoption, stop.Token).ConfigureAwait(false);
+                : await Adoption.CompareAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, comparison, null, null, stop.Token, exclude).ConfigureAwait(false);
+            var plan = await DriveSide.PlanAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, adoption, stop.Token, exclude).ConfigureAwait(false);
             _logger.LogInformation(
                 "Sync folder {FolderId} compared with the Drive to bring it up to date from there: {Same} files the same, {Items} items here not ({Files} files)",
                 folderId,
@@ -376,7 +378,7 @@ public sealed partial class DADriveService
             foreach (var item in plan.ToTrash.Where(i => i.IsDirectory()))
             {
                 ThrowIfNoLongerWanted();
-                var found = await Task.Run(() => NeverSyncedIn(taken.LocalPath, item, stop.Token), CancellationToken.None).WaitAsync(LocalCheckLimit, stop.Token).ConfigureAwait(false);
+                var found = await Task.Run(() => NeverSyncedIn(taken.LocalPath, item, stop.Token, exclude), CancellationToken.None).WaitAsync(LocalCheckLimit, stop.Token).ConfigureAwait(false);
                 if (found is not null)
                 {
                     throw new ServiceException($"\"{Path.GetRelativePath(taken.LocalPath, item.Path)}\" is here and not on the Drive, and holds {found}, which never was: it would go to the Trash with the folder, so nothing was moved. Move that out of it, then choose again");
@@ -492,7 +494,7 @@ public sealed partial class DADriveService
     /// <see cref="NeverSynced.FindIn"/>): reached from the sync folder without a link, and only if it is still the folder
     /// that was compared. Touches the disk: not without a limit.
     /// </summary>
-    private static string? NeverSyncedIn(string localRoot, Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<long> folder, CancellationToken cancellationToken)
+    private static string? NeverSyncedIn(string localRoot, Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<long> folder, CancellationToken cancellationToken, Func<string, bool, bool>? exclude)
     {
         using var below = LinuxFs.OpenDirectoryBelow(localRoot, folder.Path);
         using var open = LinuxFs.OpenDirectory(below.Value, ".");
@@ -502,7 +504,7 @@ public sealed partial class DADriveService
             throw new ServiceException($"\"{Path.GetRelativePath(localRoot, folder.Path)}\" has changed since the folder was compared with the Drive. Choose again");
         }
 
-        return NeverSynced.FindIn(open, stat.Device, cancellationToken);
+        return NeverSynced.FindIn(open, stat.Device, cancellationToken, exclude: exclude, relative: Path.GetRelativePath(localRoot, folder.Path));
     }
 
     /// <summary>Bringing a folder up to date from the Drive is no longer wanted: the folder was paused, taken off the list, or moved since.</summary>

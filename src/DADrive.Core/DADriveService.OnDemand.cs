@@ -124,6 +124,9 @@ public sealed partial class DADriveService
             {
                 store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id))
                 {
+                    IsExcluded = ExclusionsOf(folder),
+                    CheckDescendants = RulesOf(folder) is { HasPathRules: true } rules
+                        ? (from, to, token) => CheckMovedTree(folder, rules, from, to, token) : null,
                     LimitDownloads = () => _settings.CacheGiB > 0,
                 };
                 _stores[folder.Id] = store;
@@ -753,6 +756,40 @@ public sealed partial class DADriveService
     // Only surveys whose callers timed out need tracking. A disk call may outlive cancellation.
     private readonly Dictionary<int, Task> _surveys = [];
 
+    private Func<string, bool, bool>? ExclusionsOf(SyncFolder folder) =>
+        RulesOf(folder) is { } rules ? rules.IsExcluded : null;
+
+    // A rename between two included folders can still put a child under an anchored rule.
+    // Called only for directory moves with path-dependent rules, on a worker with a deadline.
+    private static void CheckMovedTree(SyncFolder folder, FolderRules rules, string from, string to, CancellationToken token)
+    {
+        using var root = OpenInStore(folder.LocalPath, Path.Combine(folder.LocalPath, from), folder);
+        var device = LinuxFs.StatRaw(root).Device;
+        Visit(root, from, to, 0);
+
+        void Visit(SafeFd parent, string oldPath, string newPath, int depth)
+        {
+            if (depth >= 128) throw new IOException("Folder too deep to check before moving");
+            LinuxFs.VisitNames(parent, name =>
+            {
+                if (!LinuxFs.TryDescribeAt(parent.Value, name, out var item, idOnlyOnDevice: device)) return;
+                if (item.Device != device || item.MountRoot) throw new StoreNotOwnException();
+                var directory = item.Kind == NodeKind.Directory;
+                var oldChild = Path.Combine(oldPath, name);
+                // Both parents are included. No need to evaluate their rules again.
+                if (rules.Of(oldChild, directory) is not null) return;
+                var newChild = Path.Combine(newPath, name);
+                if (rules.Of(newChild, directory) is not null)
+                    throw new UnauthorizedAccessException("The move would exclude an item from sync");
+                if (!directory) return;
+                using var child = LinuxFs.OpenDirectory(parent.Value, name);
+                var actual = LinuxFs.Describe(child);
+                if (actual.Id != item.Id || actual.Device != device || actual.MountRoot) throw new StoreNotOwnException();
+                Visit(child, oldChild, newChild, depth + 1);
+            }, () => throw new IOException("Unreadable name in the folder being moved"), token);
+        }
+    }
+
     private async Task<StoreRemoval.Found> SurveyStoreAsync(SyncFolder folder)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
@@ -762,7 +799,7 @@ public sealed partial class DADriveService
             BeforeRemovalSurvey?.Invoke(token);
             token.ThrowIfCancellationRequested();
 
-            return StoreRemoval.Survey(folder.LocalPath, token);
+            return StoreRemoval.Survey(folder.LocalPath, token, ExclusionsOf(folder));
         }, token);
         try
         {
@@ -909,6 +946,13 @@ public sealed partial class DADriveService
             throw new ServiceException("DA Drive's own folder for this folder could not be read. Nothing has been moved or deleted. Try again.");
         }
 
+        // An older mount could move an online-only file out of sync. Do not lose the
+        // only local reference to it. An interrupted removal cannot be mounted again.
+        if (!begun && found.ExcludedPlaceholder is { } stranded)
+        {
+            throw new ServiceException($"An online-only file is excluded from sync ({stranded}). Nothing was moved or deleted. Choose Mount again, move the file back to its original location and check the copy on your Drive before removing this folder.");
+        }
+
         if (found.Unnamed > 0)
         {
             throw new ServiceException($"The folder holds {found.Unnamed:N0} {(found.Unnamed == 1 ? "item whose name is" : "items whose names are")} not text, which DA Drive can neither keep nor delete by name. Nothing has been moved or deleted. Rename {(found.Unnamed == 1 ? "it" : "them")} where the folder is shown (Mount again), then remove the folder again.");
@@ -954,7 +998,7 @@ public sealed partial class DADriveService
 
         var kept = await TakeApartAsync(folder.Id, keepFetched, () =>
         {
-            var count = keeps ? StoreRemoval.Keep(store, shown, all: keepFetched, AfterKeepingOnRemoval, _stopping.Token) : 0;
+            var count = keeps ? StoreRemoval.Keep(store, shown, all: keepFetched, AfterKeepingOnRemoval, _stopping.Token, excluded: ExclusionsOf(folder)) : 0;
             StoreRemoval.Delete(top, AfterDeletingOnRemoval, _stopping.Token);
 
             return count;
@@ -1200,7 +1244,8 @@ public sealed partial class DADriveService
         try
         {
             using var parent = OpenInStore(root, path == root ? root : Path.GetDirectoryName(path)!);
-            return Mark(store, parent, path == root ? "." : Path.GetFileName(path), availability, asked: true, beforeChild, cancellationToken);
+            var relative = path == root ? string.Empty : Path.GetRelativePath(root, path);
+            return Mark(store, parent, path == root ? "." : Path.GetFileName(path), relative, availability, asked: true, beforeChild, cancellationToken);
         }
         catch (Exception ex) when (ex is LinuxIoException or Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
         {
@@ -1263,7 +1308,7 @@ public sealed partial class DADriveService
     /// between its folder's listing and its opening is no failure of the whole folder (it was one for a day, and
     /// "Keep" on a large folder that was syncing could end partway with an error).
     /// </summary>
-    private static int Mark(OnDemandStore store, SafeFd parent, string name, string availability, bool asked, Action<string>? beforeChild, CancellationToken cancellationToken)
+    private static int Mark(OnDemandStore store, SafeFd parent, string name, string relative, string availability, bool asked, Action<string>? beforeChild, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         SafeFd fd;
@@ -1285,6 +1330,8 @@ public sealed partial class DADriveService
         }
 
         var isFolder = stat.Kind == NodeKind.Directory;
+        if (relative.Length > 0 && store.IsExcluded?.Invoke(relative, isFolder) == true)
+            return asked ? throw new ServiceException("This item is excluded from sync. Its availability cannot be changed.") : 0;
         cancellationToken.ThrowIfCancellationRequested();
 
         // Read and written under the item's state lock: the sync engine and a fetch change other parts of the same
@@ -1318,7 +1365,7 @@ public sealed partial class DADriveService
                 if (LinuxFs.TryDescribeAt(fd.Value, child, out var entry, idOnlyOnDevice: stat.Device) && entry.Kind != NodeKind.Other && !entry.MountRoot && entry.Device == stat.Device)
                 {
                     beforeChild?.Invoke(child);
-                    count += Mark(store, fd, child, availability, asked: false, beforeChild, cancellationToken);
+                    count += Mark(store, fd, child, Path.Combine(relative, child), availability, asked: false, beforeChild, cancellationToken);
                 }
             }
         }

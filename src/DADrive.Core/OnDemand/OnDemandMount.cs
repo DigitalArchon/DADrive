@@ -171,6 +171,7 @@ public sealed class OnDemandMount : IAsyncDisposable
         start.Environment.Clear();
         start.Environment["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
         start.Environment["LANG"] = "C.UTF-8";
+        if (_store.IsExcluded is not null) start.Environment["DADRIVE_CHECK_MOVES"] = "1";
 
         Process process;
         try
@@ -407,6 +408,28 @@ public sealed class OnDemandMount : IAsyncDisposable
         {
             _store.NoteWriting(message["writing"]!.GetValue<ulong>(), message["open"]?.GetValueKind() == JsonValueKind.True);
         }
+        else if (message["moveCheck"]?.GetValueKind() == JsonValueKind.Number)
+        {
+            // A placeholder would become unreachable outside the engine's tree.
+            var id = message["moveCheck"]!.GetValue<long>();
+            var result = Errno.Invalid;
+            if (message["from"] is JsonValue source && source.TryGetValue<string>(out var from)
+                && message["to"] is JsonValue target && target.TryGetValue<string>(out var to)
+                && message["directory"] is JsonValue kind && kind.TryGetValue<bool>(out var directory)
+                && _store.IsExcluded is { } excluded)
+            {
+                var included = !excluded(from, directory);
+                result = included && excluded(to, directory) ? Errno.Denied : 0;
+                if (result == 0 && included && directory && _store.CheckDescendants is { } check)
+                {
+                    // The pipe reader must remain available for other programs and cancellations.
+                    var reply = _line;
+                    _ = Task.Run(() => CheckMove(reply, id, check, from, to));
+                    return;
+                }
+            }
+            _line?.Answer(id, result);
+        }
         else if (message["empty"]?.GetValueKind() == JsonValueKind.Number)
         {
             var id = message["empty"]!.GetValue<long>();
@@ -452,6 +475,22 @@ public sealed class OnDemandMount : IAsyncDisposable
     {
         Volatile.Write(ref _videosClosed, 1);
         foreach (var handle in _videos.Keys) CloseVideo(handle);
+    }
+
+    private static void CheckMove(MountLine? reply, long id, Action<string, string, CancellationToken> check, string from, string to)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            check(from, to, limit.Token);
+            limit.Token.ThrowIfCancellationRequested();
+            reply?.Answer(id, 0);
+        }
+        catch (UnauthorizedAccessException) { reply?.Answer(id, Errno.Denied); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or FileSystemClientException)
+        {
+            reply?.Answer(id, Errno.IO);
+        }
     }
 
     private async Task ReadVideoAsync(long id, long handle, long offset, int size)

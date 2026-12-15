@@ -4679,6 +4679,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     folder.LocalFolderId,
                     _checkRate)
                 {
+                    Exclude = ExclusionsOf(folder),
                     Progressed = OnChanged,
                     Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
                     ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,

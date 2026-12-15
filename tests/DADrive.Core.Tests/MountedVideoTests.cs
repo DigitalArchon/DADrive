@@ -15,7 +15,7 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
 
     private int Blobs => Drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal));
 
-    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null, string name = Name)
+    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null, string name = Name, string? rules = null)
     {
         Assert.SkipUnless(CanMount, NeedsMount);
         var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
@@ -29,12 +29,37 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         var transfer = service.StartUpload(source, remote);
         await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "video uploaded");
         var id = Assert.Single(await service.ListDriveAsync(remote, Ct)).Id;
-        var (shown, store) = await ShowAsync(service, remote, name);
+        var (shown, store) = await ShowWithRulesAsync(service, remote, rules, name);
         await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "video placeholder synced");
         var path = Path.Combine(shown, name);
         var stored = Path.Combine(store, name);
         Assert.Equal(0, new FileInfo(stored).Length);
         return new Movie(path, stored, service.GetState().Folders.Single().Id, id, content);
+    }
+
+    [Fact]
+    public async Task Moving_a_placeholder_into_an_excluded_place_is_refused_before_anything_changes()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var movie = await MountAsync(service, "data"u8.ToArray(), "file.txt", "*.log\n/private/\n/after/inner/note.txt");
+        var top = Path.GetDirectoryName(movie.Path)!;
+        var excluded = Directory.CreateDirectory(Path.Combine(top, "private")).FullName;
+        Assert.Throws<IOException>(() => DADrive.Sync.Linux.Tests.TestFolder.HardLink(movie.Path, Path.Combine(top, "link.log")));
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(movie.Path, Path.Combine(top, "file.log"), overwrite: true));
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(movie.Path, Path.Combine(excluded, "file.txt"), overwrite: true));
+        Assert.Equal(0, new FileInfo(movie.Stored).Length);
+        Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Path, Ct));
+        var local = Path.Combine(excluded, "one");
+        await File.WriteAllTextAsync(local, "local", Ct);
+        File.Move(local, Path.Combine(excluded, "two"));
+        Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(excluded, "two"), Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([excluded], "free", Ct));
+        var before = Path.Combine(top, "before");
+        var inner = Directory.CreateDirectory(Path.Combine(before, "inner")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(inner, "note.txt"), "keep", Ct);
+        Assert.Throws<IOException>(() => Directory.Move(before, Path.Combine(top, "after")));
+        Directory.Move(before, Path.Combine(top, "allowed"));
+        Assert.Equal("keep", await File.ReadAllTextAsync(Path.Combine(top, "allowed", "inner", "note.txt"), Ct));
     }
 
     [Fact]

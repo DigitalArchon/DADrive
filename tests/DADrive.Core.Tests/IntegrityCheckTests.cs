@@ -285,7 +285,18 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         }
     }
 
-    private async Task StartAndWaitForRecordsAsync(int count, TimeSpan? interval = null)
+    [Fact]
+    public async Task Excluded_files_and_subtrees_are_never_witnessed_by_a_disk_check()
+    {
+        Files("projects/private", 3);
+        Files("projects", 2);
+        Files("other", 1);
+        await StartAndWaitForRecordsAsync(2, exclude: FolderRules.Compile("/projects/private/\n/projects/file 00.txt"));
+        Assert.Equal(2, _records.Count);
+        Assert.False(_records.TryGet(TestFolder.IdOf(Path.Combine(Root, "projects/private/file 01.txt")), out _));
+    }
+
+    private async Task StartAndWaitForRecordsAsync(int count, TimeSpan? interval = null, Func<string, bool, bool>? exclude = null)
     {
         _check = new IntegrityCheck(
             Root,
@@ -301,7 +312,7 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
             () => false,
             _ => { },
             NullLogger.Instance,
-            rootId: TestFolder.IdOf(Root));
+            rootId: TestFolder.IdOf(Root)) { Exclude = exclude };
         _check.Start();
 
         var start = Stopwatch.StartNew();

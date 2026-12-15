@@ -1115,8 +1115,8 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 // Nothing to compare: the place is empty, and the service says so when it is not.
                 PreviewProblem = null;
-                PreviewText = $"Included files in \"{DisplayText.Name(ChosenLabel)}\" are listed in this folder, with its size and date, and nothing is downloaded yet. "
-                    + "Reading a large file can fetch just the verified blocks you need. Changing it downloads the full file. Choose Keep on this computer to watch offline. What you save or change here goes up as in any sync folder.\n\n"
+                PreviewText = $"Included files in \"{DisplayText.Name(ChosenLabel)}\" appear here with their sizes and dates. Nothing is downloaded yet. "
+                    + "Opening a file downloads it in full. Large videos can stream in supported formats on compatible systems. Choose Keep on this computer to watch offline. Only included items sync.\n\n"
                     + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
                     + "Showing the folder needs your distribution's fuse3 package.";
                 CanAdd = true;

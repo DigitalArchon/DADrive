@@ -31,7 +31,8 @@ internal static class StoreRemoval
     /// <param name="Here">Files whose content is here.</param>
     /// <param name="Unsynced">Those of them that are not as they were last synced: changed or made here, and not on the Drive (yet).</param>
     /// <param name="Unnamed">Items whose names are not text, which DA Drive can neither move nor delete by name.</param>
-    public readonly record struct Found(int Here, int Unsynced, int Unnamed);
+    /// <param name="ExcludedPlaceholder">First online-only file stranded outside sync by an earlier move.</param>
+    public readonly record struct Found(int Here, int Unsynced, int Unnamed, string? ExcludedPlaceholder = null);
 
     private enum Content
     {
@@ -47,16 +48,16 @@ internal static class StoreRemoval
 
     /// <summary>Looks through a store without changing anything.</summary>
     /// <exception cref="StoreNotOwnException">Something is mounted inside it.</exception>
-    public static Found Survey(string store, CancellationToken cancellationToken)
+    public static Found Survey(string store, CancellationToken cancellationToken, Func<string, bool, bool>? excluded = null)
     {
         using var top = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         var device = Own(top, null);
         var found = default(Found);
-        Look(top);
+        Look(top, string.Empty);
 
         return found;
 
-        void Look(SafeFd folder)
+        void Look(SafeFd folder, string relative)
         {
             LinuxFs.VisitNames(folder, name =>
             {
@@ -71,12 +72,17 @@ internal static class StoreRemoval
                 {
                     using var inner = LinuxFs.OpenDirectory(folder.Value, name);
                     Own(inner, device);
-                    Look(inner);
+                    Look(inner, Path.Combine(relative, name));
                 }
                 else if (entry.Kind == NodeKind.File)
                 {
                     using var file = LinuxFs.Open(folder.Value, name, ReadOnly, "open");
-                    var content = ContentOf(file);
+                    var path = Path.Combine(relative, name);
+                    var outside = excluded?.Invoke(path, false) == true;
+                    var content = ContentOf(file, outside);
+                    if (outside && content == Content.None && found.ExcludedPlaceholder is null &&
+                        OnDemandState.TryRead(file.Value, out var state) && state.IsPlaceholder)
+                        found = found with { ExcludedPlaceholder = path };
                     found = found with
                     {
                         Here = found.Here + (content == Content.None ? 0 : 1),
@@ -104,7 +110,7 @@ internal static class StoreRemoval
     /// For tests: the error the disk is to have answered with when a copied file is given its name by a rename that
     /// writes over nothing (0: none, the disk is asked).
     /// </param>
-    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null, Func<int>? renameAnswered = null)
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null, Func<int>? renameAnswered = null, Func<string, bool, bool>? excluded = null)
     {
         using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
@@ -113,9 +119,9 @@ internal static class StoreRemoval
         // One copy runs at a time in this walk. Allocate a buffer only when crossing file systems.
         byte[]? copyBuffer = null;
 
-        return KeepIn(from, to);
+        return KeepIn(from, to, string.Empty);
 
-        int KeepIn(SafeFd folder, SafeFd target)
+        int KeepIn(SafeFd folder, SafeFd target, string relative)
         {
             var parentsSynced = false;
             var count = 0;
@@ -151,7 +157,7 @@ internal static class StoreRemoval
                     int kept;
                     using (innerTarget)
                     {
-                        kept = KeepIn(inner, innerTarget);
+                        kept = KeepIn(inner, innerTarget, Path.Combine(relative, name));
                     }
 
                     count += kept;
@@ -164,7 +170,7 @@ internal static class StoreRemoval
                 else if (entry.Kind == NodeKind.File)
                 {
                     using var file = LinuxFs.Open(folder.Value, name, ReadOnly, "open");
-                    var content = ContentOf(file);
+                    var content = ContentOf(file, excluded?.Invoke(Path.Combine(relative, name), false) == true);
                     if (content == Content.None || (content == Content.Synced && !all))
                     {
                         continue;
@@ -271,7 +277,7 @@ internal static class StoreRemoval
         }
     }
 
-    private static Content ContentOf(SafeFd file)
+    private static Content ContentOf(SafeFd file, bool excluded)
     {
         if (StaleTemporaries.IsMarked(file))
         {
@@ -286,8 +292,12 @@ internal static class StoreRemoval
 
         if (state.IsPlaceholder)
         {
-            return Content.None;
+            // A stale placeholder mark must never discard real local bytes.
+            return excluded && LinuxFs.Describe(file).Size > 0 ? Content.Unsynced : Content.None;
         }
+
+        // The inode can still carry a valid receipt for its old name.
+        if (excluded) return Content.Unsynced;
 
         var stat = LinuxFs.Describe(file);
 

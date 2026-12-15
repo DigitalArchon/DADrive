@@ -17,6 +17,9 @@ internal interface IWatchingObserver
     /// <param name="folderPath">The folder's full path.</param>
     void UnnamableSeen(string folderPath);
 
+    /// <summary>A name came or went in a folder with exclusion rules. Paths are relative to the sync root.</summary>
+    void NameChanged(string? oldPath, string? newPath, bool directory);
+
     /// <summary>
     /// The sync folder itself is no longer at its path (moved, renamed, removed, or its disk unplugged and an empty
     /// folder left there), and watching has ended. The engine is told of a removal it does nothing with, so this is

@@ -3,6 +3,11 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using DADrive.Ipc;
+using DADrive.Core.Sync;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Tests;
+using Microsoft.Extensions.Logging.Abstractions;
 using DADrive.Sync.Safety;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
@@ -10,6 +15,35 @@ namespace DADrive.Core.Tests;
 
 public sealed class SyncControlsTests : HostileServerTestsBase
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Recovery_and_the_final_local_delete_check_respect_anchored_rules(bool live)
+    {
+        var root = Directory.CreateDirectory(Drive.Folder.Combine("Sync")).FullName;
+        var privateDir = Directory.CreateDirectory(Path.Combine(root, "projects/private")).FullName;
+        var local = Path.Combine(privateDir, "local.txt");
+        await File.WriteAllTextAsync(local, "only copy", Ct);
+        await File.WriteAllTextAsync(Path.Combine(root, "omit.log"), "local", Ct);
+        var exclude = FolderRules.Compile("/projects/private/\n*.log");
+        var watching = new WatchingState { Exclude = exclude };
+        watching.Watching(() => false);
+        var nothing = new FolderSync.NoFileExtras();
+        var id = TestFolder.IdOf(root);
+        var here = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(Drive.Folder.Combine("Trash")),
+            NullLoggerFactory.Instance, syncRootId: id, syncRootPath: root, watchingState: live ? watching : null)
+            { ExcludeFromRemoval = live ? null : exclude };
+        var plan = await DriveSide.PlanAsync(here, root, id, null, "drive", null, Ct, exclude);
+        var parent = Assert.Single(plan.ToTrash);
+        Assert.Equal("projects", parent.Name);
+        await Assert.ThrowsAnyAsync<FileSystemClientException>(() => here.DeleteAsync(parent, Ct));
+        var unfiltered = await DriveSide.PlanAsync(here, root, id, null, "drive", null, Ct);
+        var standalone = unfiltered.ToTrash.Single(item => item.Name == "omit.log");
+        await Assert.ThrowsAnyAsync<FileSystemClientException>(() => here.DeleteAsync(standalone, Ct));
+        Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(root, "omit.log"), Ct));
+        Assert.Equal("only copy", await File.ReadAllTextAsync(local, Ct));
+    }
+
     [Fact]
     public async Task Initial_and_new_items_match_the_same_rules_on_both_sides()
     {
@@ -156,6 +190,18 @@ public sealed class SyncControlsTests : HostileServerTestsBase
         Assert.Equal((ItemState.NotSynced, "Not synced: this folder's rule \"/build/\" leaves it out."), (top.Items["build"].State, top.Items["build"].Why));
         Assert.Equal(ItemState.Synced, top.Items["keep.log"].State);
         await Drive.WaitUntilAsync(async () => (await service.ItemStatesAsync(local, Ct)).Items["src"].State == ItemState.Synced, "the included folder marked synced");
+        bool Counts(int n) => service.GetState().Folders.Single().NotSynced?.Contains($"rules exclude {n} local", StringComparison.Ordinal) == true;
+        await Drive.WaitUntilAsync(() => Counts(2), "the excluded file and folder counted once each");
+        var another = Path.Combine(local, "src", "more.log");
+        await ProtonDriveHarness.WriteOldAsync(another, "local");
+        await Drive.WaitUntilAsync(() => Counts(3), "an excluded file created during sync");
+        File.Delete(another);
+        await Drive.WaitUntilAsync(() => Counts(2), "the removed exclusion no longer counted");
+        var nested = Directory.CreateDirectory(Path.Combine(local, "nested")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(nested, "nested.log"), "private");
+        await Drive.WaitUntilAsync(() => Counts(3), "an exclusion inside a new folder");
+        Directory.Move(nested, Drive.Folder.Combine("moved-away"));
+        await Drive.WaitUntilAsync(() => Counts(2), "a moved tree no longer counted");
         var inside = await service.ItemStatesAsync(Path.Combine(local, "build", "out"), Ct);
         Assert.Equal((ItemState.NotSynced, "Not synced: this folder's rule \"/build/\" leaves it out."), (inside.Items["x.bin"].State, inside.Items["x.bin"].Why));
         Assert.Empty(Drive.Proton.Unexpected);

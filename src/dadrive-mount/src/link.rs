@@ -204,6 +204,10 @@ impl Link {
         self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program, "video": video }))
     }
 
+    pub fn check_move(&self, from: &str, to: &str, directory: bool) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "moveCheck": id, "from": from, "to": to, "directory": directory }))
+    }
+
     pub fn range(&self, video: u64, offset: u64, size: u32) -> Option<(u64, Receiver<Answer>)> {
         self.ask(|id| json!({ "read": id, "video": video, "offset": offset, "size": size }))
     }

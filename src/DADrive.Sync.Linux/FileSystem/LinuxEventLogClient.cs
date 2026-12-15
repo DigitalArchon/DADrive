@@ -330,6 +330,13 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         var entries = new EventLogEntry<long>[events.Count];
         for (var i = 0; i < entries.Length; i++)
         {
+            if (_watchingState?.Exclude is not null &&
+                events[i] is { Change: WatcherChange.CreatedOrMovedTo or WatcherChange.DeletedOrMovedFrom or WatcherChange.Moved } change)
+            {
+                var gone = change.Change == WatcherChange.DeletedOrMovedFrom;
+                _watchingObserver?.NameChanged(gone ? change.Path : change.OldPath, gone ? null : change.Path, change.IsDirectory);
+            }
+
             // Before the engine hears of it: this removal was seen as it happened.
             if (_removalWitness is not null && events[i] is { Change: WatcherChange.DeletedOrMovedFrom, IsDirectory: true, Id: not 0 })
             {
