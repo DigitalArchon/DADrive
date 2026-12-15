@@ -709,7 +709,9 @@ rather than show a trash that looks whole.
   item put back and moved to the trash again has been there since the second time, and
   nothing can be moved into a folder that is already in the trash. An item that cannot be
   read here waits like any other; should Proton give no time for one, DA Drive does not
-  delete it at all. While this computer's clock is too far from Proton's
+  delete it at all. The days are counted by the earlier of this computer's clock and
+  Proton's, so a clock that runs a few minutes fast does not shorten them. While this
+  computer's clock is too far from Proton's
   (see [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
 - **When DA Drive does not delete something it was asked to delete for good, it says so on
   the desktop**: how many items it kept, and why (they have not been in the trash for three
@@ -717,7 +719,9 @@ rather than show a trash that looks whole.
   computer; one is an encrypted folder's only header; and so on). It says so whoever asked.
   Asked in the app, the Drive page says the same. A notification you did not expect means a
   program on this computer asked: see
-  [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs).
+  [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs). The same
+  is shown across the top of DA Drive's window until you press **I have seen this**, so it
+  is not missed where the desktop shows no notifications.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
@@ -1994,7 +1998,11 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   trash, move it elsewhere or rename it is refused, whichever program sends it. A header
   that is in your Drive's trash (removed in Proton's web app) can be restored from there; it
   is deleted for good only once the folder has a header in place again, so the last copy on
-  the Drive is never deleted through DA Drive. To remove a whole encrypted folder, take it
+  the Drive is never deleted through DA Drive. That holds whichever way the computer has the
+  key: for a folder it syncs, for one you opened on the Drive page with your code, and for
+  one opened with a code of its own. An item in the trash that cannot be read on this
+  computer and was in such a folder is kept the same way, as it may be the header. To remove
+  a whole encrypted folder, take it
   off the list of sync folders and move the folder itself to the trash: its header goes with
   it.
 - If a computer loses a folder's key (but still has the code), it gets the key again from

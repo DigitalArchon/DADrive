@@ -96,6 +96,7 @@ if (instance is null)
 
 // Clicked, a notice that something was shared with the user opens the window on Shared with me.
 DesktopNotices.Current.SayShared = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body, () => instance.Request(new(SharedWithMe: true)));
+DesktopNotices.Current.SayRefused = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body);
 
 try
 {

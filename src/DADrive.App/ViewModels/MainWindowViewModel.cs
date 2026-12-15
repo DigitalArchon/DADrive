@@ -549,6 +549,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         },
         $"Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated; the Drive page still works. What was seen: {change.What}.");
 
+    /// <summary>The newest refused deletion the user has said they have seen in the window: its banner is shown no more.</summary>
+    private DateTime _refusedDeletionSeen = DateTime.MinValue;
+
+    /// <summary>The state the banners were last made of: they are made again of it when one is taken away here.</summary>
+    private ServiceState? _bannersOf;
+
     private void UpdateBanners(ServiceState state)
     {
         var wanted = new List<(string Key, string Message, string Detail, BannerAction? Primary, BannerAction? Secondary)>();
@@ -636,6 +642,31 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 new BannerAction(
                     "Keep them",
                     () => ConfirmAsync(Methods.DeclineMassRemoval, request))));
+        }
+
+        // A request to delete for good that DA Drive refused: also said on the desktop, but a notification passes, and a
+        // desktop may not take one. It stays here until the user has seen it (review of 15 December).
+        _bannersOf = state;
+        if ((state.RefusedDeletions ?? []).MaxBy(r => r.AtUtc) is { } refused && refused.AtUtc > _refusedDeletionSeen)
+        {
+            var (summary, body) = DesktopNotices.RefusedDeletionWords(refused);
+            wanted.Add((
+                "refused-deletion",
+                $"{summary} ({refused.AtUtc.ToLocalTime().ToString("d MMM, HH:mm", System.Globalization.CultureInfo.CurrentCulture)}).",
+                body,
+                new BannerAction(
+                    "I have seen this",
+                    () =>
+                    {
+                        _refusedDeletionSeen = refused.AtUtc;
+                        if (_bannersOf is { } now)
+                        {
+                            UpdateBanners(now);
+                        }
+
+                        return Task.CompletedTask;
+                    }),
+                null));
         }
 
         // A program held by the brake of folders with files on demand: its opens wait for the answer.

@@ -137,6 +137,58 @@ public sealed class BackgroundTrayTests
         Assert.Equal(4, said.Count);
     }
 
+    /// <summary>
+    /// Review of 15 December: a refused deletion was taken for said as soon as its notice was sent, so a desktop that
+    /// did not take it (no notification service just then) left it unsaid for good. It is said once the desktop takes
+    /// it, and offered again otherwise, though not at every word from the service.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_deletion_the_desktop_did_not_take_notice_of_is_offered_again_until_it_does()
+    {
+        var offered = new List<string>();
+        var takes = false;
+        Task Notify(string summary, string body) => Task.CompletedTask;
+        var notices = new DesktopNotices
+        {
+            RefusedDeletionTriedAgainAfter = TimeSpan.FromMilliseconds(200),
+            SayRefused = (summary, _) =>
+            {
+                lock (offered)
+                {
+                    offered.Add(summary);
+                }
+
+                return Task.FromResult(takes);
+            },
+        };
+        var state = FakeService.SignedOut() with { RefusedDeletions = [new RefusedDeletionInfo(2, "They went to the trash less than three days ago.", new DateTime(2026, 12, 15, 9, 0, 0, DateTimeKind.Utc))] };
+
+        // Not taken: not offered again at the next word from the service, but after a while.
+        notices.Update(state, Notify, Notify);
+        notices.Update(state, Notify, Notify);
+        Assert.Single(offered);
+        await Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
+        notices.Update(state, Notify, Notify);
+        Assert.Equal(2, offered.Count);
+
+        // Taken at last: said, and not again, here or in the tray it is handed on to.
+        takes = true;
+        await Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
+        notices.Update(state, Notify, Notify);
+        Assert.Equal(3, offered.Count);
+        notices.Update(state, Notify, Notify);
+        var tray = new DesktopNotices { SayRefused = notices.SayRefused };
+        tray.Restore(notices.Export());
+        tray.Update(state, Notify, Notify);
+        Assert.Equal(3, offered.Count);
+        Assert.All(offered, summary => Assert.Equal("DA Drive did not delete 2 items for good", summary));
+
+        // One whose sending fails outright is not taken either.
+        var failing = new DesktopNotices { SayRefused = (_, _) => throw new InvalidOperationException("No session bus") };
+        failing.Update(state, Notify, Notify);
+        Assert.DoesNotContain("|", failing.Export(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Each_invitation_is_said_once_on_the_desktop_also_after_the_window_goes_to_the_tray()
     {

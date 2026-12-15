@@ -23,19 +23,27 @@ happens.
   trashed again has been there since the second time. The trash page says the rule, asks only about what a
   yes deletes, says how many items stay, and where nothing can be deleted yet says from when instead of
   asking. This is not a setting, and there is no way round it in DA Drive. **To free space sooner, delete
-  the item in Proton's web app.** While this computer's clock is too far from Proton's, nothing is deleted
-  for good. Nor is anything moved into a folder that is in the trash, or below one.
+  the item in Proton's web app.** The days are counted by the earlier of this computer's clock and Proton's, so
+  a clock that runs a few minutes fast does not bring the day forward, and they are counted once more just
+  before anything is deleted. While this computer's clock is too far from Proton's, or Proton has not given its
+  time yet, nothing is deleted for good. Nor is anything moved into a folder that is in the trash, or below one.
 - **A request to delete for good that DA Drive refuses is said on the desktop**, with how many items it kept
   and why: they have not been in the trash for three days (and from when they can be deleted), one holds a
   sync folder of this computer, one is an encrypted folder's only header, the clock is wrong, the items were
   not among what the trash was shown with. It is said whoever asked: asked in the app, the Drive page says the
   same, and a notification you did not expect means a program on this computer asked the sync service behind
-  your back. It is also written to the log.
+  your back. Until the desktop has taken the notification it is offered again, and it also stays across the top
+  of DA Drive's window until you have seen it there. It is also written to the log.
 - **An encrypted folder's header that is gone from the Drive is put back every time.** DA Drive used to stop
   after putting a header back three times since it started, whether the header had been changed or was gone.
   One that is gone is now always put back (five minutes later if it goes again at once, then ten, up to six
   hours), and the folder's card says how many times. The limit of three stays for a header that keeps being
   *changed*, which is what two computers with different codes do to each other.
+- **The last header of an encrypted folder is not deleted for good, whichever way this computer has the
+  folder's key**: a folder it syncs, one opened on the Drive page with your DA Drive code, or one opened with a
+  code of its own for the session (an archive). An item in the trash that cannot be read on this computer, and
+  was in such a folder, is kept the same way, since it may be that header; it can be deleted once the folder
+  has a header in place.
 
 ### Added
 
@@ -48,6 +56,9 @@ happens.
   (a folder in the trash, a file whose versions from before Proton no longer keeps) is left out and listed, with
   what to do, and never guessed. It cannot know what was moved or renamed since (such a file is copied where it
   is now) or what was deleted for good. Encrypted folders are copied in plain on a computer that has the code.
+  Where nothing can be copied by itself (every file changed and then trashed, say), it says what is there and
+  gives the whole list, each item with what to do. Where two versions of a file were made in the same second,
+  it takes neither for the file as it was, and lists the file.
 - After a new encrypted folder is made, DA Drive says to **save the recovery sheet again**: the sheet holds a
   folder's header only from when the folder is made, so a sheet saved before does not open it.
 
@@ -76,6 +87,11 @@ happens.
   program gave the file its time at the very moment it was read, or the Drive could not be asked), the file was
   taken for a different one: renamed with "Name clash" in its name and uploaded beside the Drive's. Nothing was
   lost, but the file was there twice. Such a comparison is now made again, for up to half a minute.
+- **What is not synced in one folder is said whatever another folder has.** DA Drive kept track of at most a
+  thousand failing items for all sync folders together: one folder with that many left another's unrecorded,
+  and that other said nothing. Each folder is now kept track of by itself, and one with more failing items than
+  are kept says "or more". An item that fails for a lasting reason also stays named when a later try of it fails
+  for a passing one (Proton not reached just then).
 - **A folder Proton will take no more items in.** Proton lets one folder hold only so many items and says
   nowhere how many (others report about 30,000 files). DA Drive already did not call such a folder up to date;
   what it says is now plain: the folder's card says how many items are not synced, that Proton takes no more

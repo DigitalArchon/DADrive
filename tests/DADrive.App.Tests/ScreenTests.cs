@@ -303,6 +303,37 @@ public sealed class ScreenTests
         await Task.CompletedTask;
     });
 
+    /// <summary>
+    /// A request to delete for good that DA Drive refused stays across the top of the window until the user has seen it
+    /// there: the desktop's notification of it passes, and may not have been taken (review of 15 December).
+    /// </summary>
+    [Fact]
+    public Task A_refused_deletion_shows_across_the_top_until_it_is_seen_and_a_later_one_shows_again() => Headless.RunAsync(async () =>
+    {
+        var at = new DateTime(2026, 12, 15, 9, 0, 0, DateTimeKind.Utc);
+        var first = new RefusedDeletionInfo(12, "They went to the trash less than three days ago.", at);
+        var service = new FakeService { State = FakeService.Busy() with { RefusedDeletions = [first] } };
+        var (window, model) = Headless.Open(service);
+
+        var banner = Assert.Single(model.Banners);
+        Assert.StartsWith("DA Drive did not delete 12 items for good (", banner.Message, StringComparison.Ordinal);
+        Assert.Equal("It was asked to delete them from your Drive's trash. They went to the trash less than three days ago. If it was not you who asked, a program on this computer did.", banner.Detail);
+        Assert.Equal("I have seen this", banner.ActionLabel);
+        Headless.Screenshot(window, "04c-refused-deletion");
+
+        // Seen: gone, and not back with the next word from the service of the same one.
+        await banner.Action.ExecuteAsync(null);
+        Assert.Empty(model.Banners);
+        service.Set(service.State!);
+        Headless.Settle();
+        Assert.Empty(model.Banners);
+
+        // A later one shows again.
+        service.Set(service.State! with { RefusedDeletions = [new RefusedDeletionInfo(1, "It is, or may be, the header file of an encrypted folder.", at.AddMinutes(5)), first] });
+        Headless.Settle();
+        Assert.StartsWith("DA Drive did not delete an item for good (", Assert.Single(model.Banners).Message, StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task Held_removals_show_across_the_top_and_answering_one_tells_the_service() => Headless.RunAsync(async () =>
     {

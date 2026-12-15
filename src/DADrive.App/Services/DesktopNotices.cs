@@ -136,8 +136,23 @@ internal sealed class DesktopNotices
         }
     }
 
-    /// <summary>The newest refused request to delete for good that was said; older ones are not said again.</summary>
+    /// <summary>The newest refused request to delete for good that the desktop took a notice of; older ones are not said again. Under <see cref="_gate"/>.</summary>
     private DateTime _refusedDeletionSaid = DateTime.MinValue;
+
+    /// <summary>Whether a notice of a refused deletion is with the desktop just now, unanswered: none is sent beside it. Under <see cref="_gate"/>.</summary>
+    private bool _sayingRefusedDeletion;
+
+    /// <summary>When the desktop last did not take such a notice (<see cref="System.Diagnostics.Stopwatch"/>), or 0: it is not tried again at once. Under <see cref="_gate"/>.</summary>
+    private long _refusedDeletionNotTaken;
+
+    /// <summary>How long after the desktop did not take a notice of a refused deletion it is offered again, at the next word from the service.</summary>
+    internal TimeSpan RefusedDeletionTriedAgainAfter { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Sends a notice of a refused deletion and says whether the desktop took it; what <see cref="Update"/> is given to
+    /// notify with, taken for taking it, unless this is set (the app's own connection for notices says).
+    /// </summary>
+    internal Func<string, string, Task<bool>>? SayRefused { get; set; }
 
     /// <summary>
     /// Says on the desktop that DA Drive was asked to delete items in the Drive's trash for good and did not, and why.
@@ -145,22 +160,73 @@ internal sealed class DesktopNotices
     /// behind their back is told why in its answer, which the user never sees. Asked in the app, the Drive page says
     /// the same. The newest only, when several came at once.
     /// </summary>
+    /// <remarks>
+    /// Review of 15 December: it was taken for said as soon as it was sent. A desktop that did not take it (no
+    /// notification service just then, or none that answered) left it unsaid for good. It counts as said once the
+    /// desktop has taken it, and is offered again otherwise, no sooner than <see cref="RefusedDeletionTriedAgainAfter"/>;
+    /// the window shows it too, until the user has seen it there.
+    /// </remarks>
     private void SayRefusedDeletions(IReadOnlyList<RefusedDeletionInfo>? refused, Func<string, string, Task>? notify)
     {
+        if (notify is null)
+        {
+            return;
+        }
+
         RefusedDeletionInfo? newest;
         lock (_gate)
         {
             newest = (refused ?? []).Where(r => r.AtUtc > _refusedDeletionSaid).MaxBy(r => r.AtUtc);
-            if (newest is not null && notify is not null)
+            if (newest is null || _sayingRefusedDeletion
+                || (_refusedDeletionNotTaken != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_refusedDeletionNotTaken) < RefusedDeletionTriedAgainAfter))
             {
-                _refusedDeletionSaid = newest.AtUtc;
+                return;
             }
+
+            _sayingRefusedDeletion = true;
         }
 
-        if (newest is not null && notify is not null)
+        var (summary, body) = RefusedDeletionWords(newest);
+        Task<bool> saying;
+        try
         {
-            var (summary, body) = RefusedDeletionWords(newest);
-            _ = notify(summary, body);
+            saying = SayRefused is { } say ? say(summary, body) : Taken(notify(summary, body));
+        }
+        catch (Exception ex)
+        {
+            saying = Task.FromException<bool>(ex);
+        }
+
+        _ = saying.ContinueWith(
+            done =>
+            {
+                lock (_gate)
+                {
+                    _sayingRefusedDeletion = false;
+                    if (done.IsCompletedSuccessfully && done.Result)
+                    {
+                        _refusedDeletionNotTaken = 0;
+                        if (newest.AtUtc > _refusedDeletionSaid)
+                        {
+                            _refusedDeletionSaid = newest.AtUtc;
+                        }
+                    }
+                    else
+                    {
+                        _ = done.Exception;
+                        _refusedDeletionNotTaken = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        static async Task<bool> Taken(Task sent)
+        {
+            await sent.ConfigureAwait(false);
+
+            return true;
         }
     }
 
