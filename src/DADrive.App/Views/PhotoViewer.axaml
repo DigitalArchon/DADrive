@@ -12,10 +12,16 @@
         <TextBlock Name="Caption" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
         <TextBlock Name="Details" Foreground="#C3C7CF" FontSize="13" TextTrimming="CharacterEllipsis" />
       </StackPanel>
-      <Button Grid.Column="1" Content="Close" Click="CloseViewer" />
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+        <Button Name="Smaller" Content="−" Click="ZoomOut" ToolTip.Tip="Zoom out (−)" AutomationProperties.Name="Zoom out" />
+        <Button Name="Fit" Content="Fit" Click="FitPreview" MinWidth="58" HorizontalContentAlignment="Center"
+                ToolTip.Tip="Fit preview to window (0)" />
+        <Button Name="Larger" Content="+" Click="ZoomIn" ToolTip.Tip="Zoom in (+). Drag to pan." AutomationProperties.Name="Zoom in" />
+        <Button Margin="8,0,0,0" Content="Close" Click="CloseViewer" />
+      </StackPanel>
     </Grid>
-    <Panel Grid.Row="1">
-      <Image Name="Picture" Stretch="Uniform" />
+    <Panel Grid.Row="1" Name="Viewport" ClipToBounds="True" Background="Transparent">
+      <Image Name="Picture" Stretch="Uniform" RenderTransformOrigin="50%,50%" />
       <TextBlock Name="Message" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
     </Panel>
     <StackPanel Grid.Row="2" HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">

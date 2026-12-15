@@ -7,6 +7,7 @@ namespace DADrive.Core.Backend;
 /// <summary>A single file can say how many bytes it holds. Combined transfers still report a fraction.</summary>
 internal interface IFileProgress : IProgress<double>
 {
+    TransferPause? Pause => null;
     void StartFile(long size, bool checking = false);
 }
 
@@ -16,6 +17,8 @@ internal interface IFileProgress : IProgress<double>
 /// </summary>
 internal sealed class FileTransferProgress(Action<double, FileProgress?> publish, TimeProvider clock) : IFileProgress
 {
+    public TransferPause? Pause { get; init; }
+    private long _pausedAtStart;
     private readonly Lock _lock = new();
     private long _total;
     private bool _checking;
@@ -29,6 +32,7 @@ internal sealed class FileTransferProgress(Action<double, FileProgress?> publish
         lock (_lock)
         {
             _total = size;
+            _pausedAtStart = Pause?.PausedTicks ?? 0;
             _checking = checking;
             _start = _last = clock.GetTimestamp();
             _reported = 0;
@@ -52,7 +56,9 @@ internal sealed class FileTransferProgress(Action<double, FileProgress?> publish
             if (value <= _reported || (value < 1 && _reported > 0 && clock.GetElapsedTime(_last, now).TotalMilliseconds < 250)) return;
             _last = now;
             _reported = value;
-            var seconds = clock.GetElapsedTime(_start, now).TotalSeconds;
+            if (!_checking && value is > 0 and < 1) Pause?.Progress();
+            var paused = TimeSpan.FromTicks((Pause?.PausedTicks ?? 0) - _pausedAtStart);
+            var seconds = (clock.GetElapsedTime(_start, now) - paused).TotalSeconds;
             var speed = seconds < 1 || value >= 1 ? 0 : (long)(value * _total / seconds);
             publish(value, new FileProgress(_total, _checking, speed));
         }

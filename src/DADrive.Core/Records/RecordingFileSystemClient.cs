@@ -201,7 +201,7 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
             _hashing = new HashingStream(source, writing: false);
-            await inner.WriteContentAsync(_hashing, expectedChecksum, cancellationToken).ConfigureAwait(false);
+            await inner.WriteContentAsync(Backend.TransferPause.Through(source, _hashing), expectedChecksum, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)

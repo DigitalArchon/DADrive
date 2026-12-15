@@ -467,7 +467,7 @@ internal sealed class ProtonDriveBrowser(
             p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
             cancellationToken).ConfigureAwait(false);
 
-        await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
+        await revision.WriteContentAsync(TransferPause.For(content, content.Length, progress), checksum, cancellationToken).ConfigureAwait(false);
 
         var made = await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
@@ -757,7 +757,7 @@ internal sealed class ProtonDriveBrowser(
             p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
             cancellationToken).ConfigureAwait(false);
 
-        await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
+        await revision.WriteContentAsync(TransferPause.For(content, content.Length, progress), checksum, cancellationToken).ConfigureAwait(false);
 
         await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
@@ -818,7 +818,7 @@ internal sealed class ProtonDriveBrowser(
                 Sha1WriteStream.ThrowIfNoRoomFor(source.Size, room);
                 (progress as IFileProgress)?.StartFile(source.Size);
                 using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size), room);
-                await source.CopyContentToAsync(written, cancellationToken).ConfigureAwait(false);
+                await source.CopyContentToAsync(TransferPause.For(written, source.Size, progress), cancellationToken).ConfigureAwait(false);
 
                 // All of it has come (said only now: the size it was said to have is the server's word where the file
                 // has no signed details, and may be more or less than what comes): what is left is the disk's part.

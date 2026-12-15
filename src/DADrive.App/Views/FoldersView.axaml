@@ -217,8 +217,14 @@
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
                     <TextBlock Classes="wrap small" Text="{Binding OnDemandText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding IsOnDemand}" />
+                    <TextBlock Classes="wrap small" Text="{Binding SpaceText}" IsVisible="{Binding SpaceText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <WrapPanel Orientation="Horizontal" IsVisible="{Binding IsOnDemand}">
                       <Button Margin="0,0,8,6" Classes="accent" Content="Mount again" Command="{Binding MountAgainCommand}" IsVisible="{Binding CanMountAgain}" />
+                      <Button Margin="0,0,8,6" Content="Check space" Command="{Binding CheckSpaceCommand}"
+                              IsVisible="{Binding CanCheckSpace}" IsEnabled="{Binding !CheckingSpace}"
+                              ToolTip.Tip="Count file sizes here and online without downloading anything." />
+                      <Button Margin="0,0,8,6" Content="Trim cache" Command="{Binding TrimCacheCommand}" IsVisible="{Binding CanTrim}"
+                              ToolTip.Tip="Free older verified downloads down to your target. Open, changed and kept files stay here." />
                       <Button Margin="0,0,8,6" Content="Keep everything on this computer" Command="{Binding KeepAllCommand}"
                               ToolTip.Tip="Downloads every file in the folder, and keeps what arrives later, as in an ordinary sync folder." />
                       <Button Margin="0,0,8,6" Content="Free up space" Command="{Binding FreeUpSpaceCommand}"

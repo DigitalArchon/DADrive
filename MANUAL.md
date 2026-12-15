@@ -370,6 +370,12 @@ on this computer, stays the default.
   Before freeing space DA Drive reads the file again, compares its SHA-256 with that
   record and checks that the file stayed unchanged. Open, pinned, changed and hard-linked
   files and those without a matching record stay put. Disk use can exceed the target.
+- **Check space** on a mounted, up-to-date folder counts file sizes without fetching
+  any contents. The local total includes files kept offline. The other figures show
+  online-only files and downloads covered by the cache target. These are file sizes,
+  so disk allocation and free space may differ. A partial count means some entries
+  could not be counted. If downloads exceed the target, choose **Trim cache** to run
+  the same checks now. Use **Check space** again for a fresh count.
 - **What you do there goes to your Drive** as in any sync folder: new files and edits go up,
   renames and deletions are made on the Drive too (deletions to your Drive's trash, and many at
   once are held for your answer, as always). A file replaced whole (as a shell's `>` does) is
@@ -451,6 +457,13 @@ the first read for its checksum. **Uploading** starts a separate count. Single f
 a known size show the amount transferred and, as more arrives, the average speed and
 estimated time left for that step. **Saving to disk** can take a while on a slow disk.
 
+**Pause** appears once a supported single-file upload or download over 4 MiB has made
+progress. This includes downloads from Photos. Wait for **Paused**, then choose
+**Resume** within an hour to continue the same transfer. Paused time is left out of
+the speed estimate. The transfer keeps its place in the queue and the file open.
+Cancelling, signing out or stopping the service ends it. To transfer that single file
+afterwards, start again. Folder downloads have their own Resume option below.
+
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
 the download fails, saying so, and the file that was there is left as it was. A download
@@ -530,7 +543,9 @@ pictures and videos inside its second layer of encryption. A missing preview lea
 double-click it to open the viewer. Use the left and right arrows to move, Space for a
 five-second slideshow, F11 for full screen and Escape to close. DA Drive asks for a
 verified larger preview and falls back to the thumbnail if one is available. The viewer
-can show previews of RAW photos too. For the full resolution use **Download…**.
+can show previews of RAW photos too. Use **+**, **−** or the mouse wheel to zoom
+into the preview and drag to pan. Double-click to switch between 2× and fit, or
+press **0** to fit the picture. For full resolution use **Download…**.
 
 **Play video** opens a separate player. You can also double-click a video. Jump to a
 different point in the video to fetch just the blocks needed there. Close the player
@@ -909,6 +924,18 @@ under its name, and an album as a folder with its photos in it. Nothing of a fol
 folder, Rename, Move…) is offered there. The page keeps its own place: going to the Drive page
 and back finds it where you left it.
 
+- **Gallery** shows up to 24 previews a page. Use the arrows to change pages, or
+  **List** to return to the list. Search the current collection by filename or local
+  date, for example `2025-07`, and choose a media type to narrow the results. The
+  viewer and slideshow follow the filter. Changing the page, layout or filter clears
+  the selection.
+- **RAW + JPEG** groups pictures with the same filename before the extension and the
+  same day in the Taken column. **Possible duplicates** groups files of the same
+  size with matching verified SHA-1 metadata, even if they have different names.
+  A search that finds one member shows the whole group. The desktop receives a
+  session-specific match code. Grouping does not download the originals, merge
+  entries or delete anything. Some files lack the metadata. Treat a match as a
+  reason to compare the originals before removing a copy.
 - **Import photos…** and **Import a folder…** upload photos and videos from this computer (a
   folder's, the folders in it included). In an album, they go into that album too. A photo
   already in your Photos, of the same name and the same content (Proton's own check: its name

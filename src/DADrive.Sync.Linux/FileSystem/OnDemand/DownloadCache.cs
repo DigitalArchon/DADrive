@@ -26,13 +26,12 @@ internal static class DownloadCache
         _ = Libc.FRemoveXAttr(file.Value, Receipt);
     }
 
-    private static unsafe bool Eligible(OnDemandStore store, SafeFd file, NodeStat stat, out OnDemandState state,
+    private static unsafe bool Eligible(OnDemandStore store, SafeFd file, NodeStat stat, OnDemandState state,
         out (long RecordedTicks, byte[] Sha256) record)
     {
-        state = default;
         record = default;
         if (stat is not { Kind: NodeKind.File, LinkCount: 1, Size: > 0, MountRoot: false } ||
-            !OnDemandState.TryRead(file.Value, out state) || state.IsPlaceholder || state.Keep || state.Free ||
+            state.IsPlaceholder || state.Keep || state.Free ||
             !state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc)) return false;
         long ticks;
         if (Libc.FGetXAttr(file.Value, Receipt, (byte*)&ticks, sizeof(long)) != sizeof(long) ||
@@ -51,19 +50,31 @@ internal static class DownloadCache
     }
 
     internal static long Trim(OnDemandStore store, long rootId, long budget, Func<bool> stillCurrent, CancellationToken token)
+        => budget <= 0 ? 0 : Scan(store, rootId, budget, stillCurrent, token, inventory: false)?.Freed ?? 0;
+
+    internal sealed record Usage(long Local, long Kept, long Online, long Managed, long Freed, bool Partial);
+
+    // With no target this is a read-only inventory. Automatic trims skip placeholders as before.
+    internal static Usage? Scan(OnDemandStore store, long rootId, long? target, Func<bool> stillCurrent,
+        CancellationToken token, bool inventory)
     {
-        if (budget <= 0 || !stillCurrent()) return 0;
+        if (!stillCurrent()) return null;
         using var root = LinuxFs.Open(Libc.AT_FDCWD, store.StorePath, Directory, "open");
         var identity = LinuxFs.Describe(root);
-        if (identity.Id != rootId || identity.MountRoot) return 0;
+        if (identity.Id != rootId || identity.MountRoot) return null;
         // Keep only the oldest candidates in memory. Subsequent passes can free the rest.
         const int maxCandidates = 16384;
         var candidates = new PriorityQueue<Candidate, long>();
         var visited = 0;
+        long local = 0, kept = 0, online = 0;
+        var partial = false;
+        var stopped = false;
         long total = 0;
         long freed = 0;
         Collect(root, string.Empty, 0);
-        if (total <= budget) return 0;
+        if (stopped || !stillCurrent()) return null;
+        if (target is not > 0 || total <= target.Value) return new(local, kept, online, total, 0, partial);
+        var budget = target.Value;
         foreach (var item in candidates.UnorderedItems.Select(c => c.Element).OrderBy(c => c.Accessed))
         {
             token.ThrowIfCancellationRequested();
@@ -75,33 +86,51 @@ internal static class DownloadCache
             catch (Exception ex) when (ex is LinuxIoException or FileSystemClientException) { /* Gone or busy. */ }
         }
 
-        return freed;
+        return new(inventory ? local - freed : 0, kept, inventory ? Add(online, freed) : 0, total - freed, freed, partial);
+
+        static long Add(long sum, long size) => sum + Math.Clamp(size, 0, long.MaxValue - sum);
 
         void Collect(SafeFd parent, string relative, int depth)
         {
-            if (depth >= 128) return;
+            if (depth >= 128) { partial = true; return; }
             foreach (var name in LinuxFs.ReadNames(parent, cancellationToken: token))
             {
                 token.ThrowIfCancellationRequested();
-                if (++visited % 256 == 0 && !stillCurrent()) return;
+                if (stopped || (++visited % 256 == 0 && !stillCurrent())) { stopped = true; return; }
                 try
                 {
                     if (!LinuxFs.TryDescribeAt(parent.Value, name, out var entry, identity.Device) ||
-                        entry.Device != identity.Device || entry.MountRoot || entry.Kind == NodeKind.Other) continue;
-                    if (entry.Kind == NodeKind.File && entry.Size == 0) continue;
+                        entry.Device != identity.Device || entry.MountRoot || entry.Kind == NodeKind.Other) { partial = true; continue; }
+                    if (!inventory && entry.Kind == NodeKind.File && entry.Size == 0) continue;
                     using var child = LinuxFs.Open(parent.Value, name, entry.Kind == NodeKind.Directory ? Directory : Libc.O_RDONLY | FileFlags, "open");
                     var stat = LinuxFs.Describe(child);
-                    if (stat.Device != identity.Device || stat.MountRoot || stat.Id != entry.Id) continue;
-                    if (stat.Kind == NodeKind.Directory) Collect(child, Path.Combine(relative, name), depth + 1);
-                    else if (Eligible(store, child, stat, out _, out var record))
+                    if (stat.Device != identity.Device || stat.MountRoot || stat.Id != entry.Id) { partial = true; continue; }
+                    if (stat.Kind == NodeKind.Directory)
                     {
-                        total += stat.Size;
+                        Collect(child, Path.Combine(relative, name), depth + 1);
+                        continue;
+                    }
+                    if (!OnDemandState.TryRead(child.Value, out var state)) { partial = true; continue; }
+                    if (inventory)
+                    {
+                        if (state.DriveSize is { } size)
+                        {
+                            online = Add(online, size);
+                            continue;
+                        }
+                        local = Add(local, stat.Size);
+                        if (state.Keep) kept = Add(kept, stat.Size);
+                    }
+                    if (Eligible(store, child, stat, state, out var record))
+                    {
+                        total = Add(total, stat.Size);
+                        if (target is not > 0) continue;
                         var item = new Candidate(Path.Combine(relative, name), stat, LastUse(child), record.RecordedTicks);
                         if (candidates.Count < maxCandidates) candidates.Enqueue(item, -item.Accessed);
                         else candidates.EnqueueDequeue(item, -item.Accessed);
                     }
                 }
-                catch (Exception ex) when (ex is LinuxIoException or FileSystemClientException) { /* Leave uncertain entries alone. */ }
+                catch (Exception ex) when (ex is LinuxIoException or FileSystemClientException) { partial = true; }
             }
         }
     }
@@ -117,7 +146,8 @@ internal static class DownloadCache
         // Hash outside both locks. A reader does not have to wait behind a large file. Recheck ctime with
         // nanosecond precision under the locks, including a save which put the original size and mtime back.
         var changed = LinuxFs.ChangeTime(file.Value);
-        if (!Eligible(store, file, stat, out _, out var record) || record.RecordedTicks != item.RecordedTicks) return false;
+        if (!OnDemandState.TryRead(file.Value, out var before) ||
+            !Eligible(store, file, stat, before, out var record) || record.RecordedTicks != item.RecordedTicks) return false;
         var hashes = LinuxFileRevision.ComputeHashes(file, stat.Id, token);
         if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256)) return false;
         store.BeforeLettingGo?.Invoke(stat.Id);
@@ -130,7 +160,8 @@ internal static class DownloadCache
             {
                 token.ThrowIfCancellationRequested();
                 if (LinuxFs.ChangeTime(file.Value) != changed || LinuxFs.Describe(file) != stat ||
-                    !Eligible(store, file, stat, out var state, out var latest) || latest.RecordedTicks != item.RecordedTicks ||
+                    !OnDemandState.TryRead(file.Value, out var state) ||
+                    !Eligible(store, file, stat, state, out var latest) || latest.RecordedTicks != item.RecordedTicks ||
                     !hashes.Sha256.AsSpan().SequenceEqual(latest.Sha256) ||
                     store.IsFetching(stat.Id) || store.IsBeingWritten(stat.Id)) return false;
                 hold = store.Hold(stat.Id);

@@ -102,6 +102,26 @@ public sealed class PhotosTests : IDisposable
     private static TransferInfo Line(DADriveService service, int transfer) => service.GetState().Transfers.Single(t => t.Id == transfer);
 
     [Fact]
+    public async Task Duplicate_review_uses_verified_metadata_without_downloading_originals()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("copies");
+        var same = Jpeg("2025:07:14 09:30:00");
+        await File.WriteAllBytesAsync(Path.Combine(source, "original.jpg"), same, Ct);
+        await File.WriteAllBytesAsync(Path.Combine(source, "another name.jpg"), same, Ct);
+        await File.WriteAllBytesAsync(Path.Combine(source, "different.jpg"), Jpeg("2025:07:14 09:30:00"), Ct);
+        var transfer = await ImportAsync(service, [source]);
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        var before = _drive.Proton.Requests.Count;
+        var photos = (await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct)).ToDictionary(i => i.Name);
+        var match = photos["original.jpg"].PhotoMatch;
+        Assert.NotNull(match);
+        Assert.Equal(match, photos["another name.jpg"].PhotoMatch);
+        Assert.NotEqual(match, photos["different.jpg"].PhotoMatch);
+        Assert.DoesNotContain(_drive.Proton.Requests.Skip(before), r => r.Uri.Host == FakeDrive.StorageHost);
+    }
+
+    [Fact]
     public async Task An_account_without_Photos_lists_none_and_reading_makes_none()
     {
         await using var service = await _drive.StartServiceAsync();

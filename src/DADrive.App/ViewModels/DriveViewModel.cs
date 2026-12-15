@@ -26,6 +26,12 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
     public bool IsPicture => MayHaveThumbnail && !IsVideo &&
         System.IO.Path.GetExtension(Name).ToLowerInvariant() is not (".avi" or ".mpeg" or ".mpg" or ".ogv");
 
+    public bool IsRaw => IsPicture && System.IO.Path.GetExtension(Name).ToLowerInvariant() is
+        ".dng" or ".arw" or ".cr2" or ".cr3" or ".nef" or ".orf" or ".raf" or ".rw2";
+
+    public string? ReviewGroup { get; init; }
+    public string TileInfo => ReviewGroup ?? (IsHeld ? "Unreadable" : System.IO.Path.GetExtension(Name).TrimStart('.').ToUpperInvariant());
+
     internal bool MissingThumbnail { get; set; }
     internal WeakReference<byte[]>? CachedThumbnail { get; set; }
 
@@ -161,12 +167,14 @@ public sealed partial class TransferItemViewModel : ObservableObject
 {
     private readonly Func<Task> _cancel;
     private readonly Func<Task>? _resume;
+    private readonly Func<bool, Task>? _pause;
 
     /// <param name="resume">Starts a folder download that did not all arrive again from where it got to.</param>
-    public TransferItemViewModel(TransferInfo info, Func<Task> cancel, Func<Task>? resume = null)
+    public TransferItemViewModel(TransferInfo info, Func<Task> cancel, Func<Task>? resume = null, Func<bool, Task>? pause = null)
     {
         _cancel = cancel;
         _resume = resume;
+        _pause = pause;
         Id = info.Id;
         Name = info.Name;
         Icon = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
@@ -213,6 +221,27 @@ public sealed partial class TransferItemViewModel : ObservableObject
     [ObservableProperty]
     public partial bool CanResume { get; private set; }
 
+    [ObservableProperty]
+    public partial string? PauseButton { get; private set; }
+
+    [RelayCommand]
+    private async Task PauseOrContinueAsync()
+    {
+        if (_pause is not null && PauseButton is not null)
+        {
+            PauseButton = null;
+            await _pause(Info.Pause == PauseState.Running);
+            UpdatePauseButton();
+        }
+    }
+
+    private void UpdatePauseButton() => PauseButton = _pause is null || !InProgress ? null : Info.Pause switch
+    {
+        PauseState.Running => "Pause",
+        PauseState.Paused => "Resume",
+        _ => null,
+    };
+
     private static string DescribeFile(TransferInfo info, FileProgress file)
     {
         var uploading = info.Direction == TransferDirection.Upload;
@@ -241,11 +270,14 @@ public sealed partial class TransferItemViewModel : ObservableObject
             ActivityStatus.Failed => "Failed: " + info.Error,
             ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
             ActivityStatus.Waiting => "Waiting",
+            _ when info.Pause == PauseState.Pausing => "Pausing…",
+            _ when info.Pause == PauseState.Paused => $"Paused at {info.Progress:P0}",
             _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
             _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
         };
         Progress = info.Progress * 100;
         InProgress = info.Status == ActivityStatus.InProgress;
+        UpdatePauseButton();
         Failed = info.Status == ActivityStatus.Failed;
         CanCancel = info.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
         CanResume = info.CanResume && info.Status is ActivityStatus.Failed or ActivityStatus.Cancelled && _resume is not null;
@@ -2189,6 +2221,7 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             StopVideo();
             SignedOut?.Invoke();
+            ResetPhotoView();
             // Signed out: nothing of the account before is left for the next, a question half asked included.
             _loading?.Cancel();
             _deleting?.Cancel();
@@ -2216,7 +2249,8 @@ public sealed partial class DriveViewModel : PageViewModel
             id => new TransferItemViewModel(
                 shown.First(t => t.Id == id),
                 () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))),
-                () => TryAsync(() => Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id)))));
+                () => TryAsync(() => Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id))),
+                paused => TryAsync(() => Service.CallAsync(Methods.PauseTransfer, new PauseTransferRequest(id, paused)))));
         foreach (var line in Transfers)
         {
             line.Update(shown.First(t => t.Id == line.Id));
@@ -3130,6 +3164,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         IsLoading = true;
+        ResetPhotoView(CurrentId);
         IsEmpty = false;
         LoadingText = reading;
         OnPropertyChanged(nameof(CurrentId));
@@ -3237,6 +3272,7 @@ public sealed partial class DriveViewModel : PageViewModel
             {
                 IsLoading = false;
                 OnPropertyChanged(nameof(CanEmptyTrash));
+                if (InPhotoList) RefreshPhotoView();
             }
         }
 

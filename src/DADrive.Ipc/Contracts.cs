@@ -329,7 +329,9 @@ public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, 
 
 /// <summary>A download or upload started from the Drive browser.</summary>
 /// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null);
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable);
+
+public enum PauseState { Unavailable, Running, Pausing, Paused }
 
 /// <summary>One file during an upload check, upload or download. Speed is the average for this pass.</summary>
 public sealed record FileProgress(long TotalBytes, bool Checking, long BytesPerSecond);
@@ -621,7 +623,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// An encrypted folder whose key this computer does not have (its header does not open with the DA Drive code here):
 /// what is in it is held. One with a code of its own (an archive's) is opened with <see cref="Methods.UnlockDriveFolder"/>.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false, string? PhotoMatch = null);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -733,6 +735,8 @@ public static class Methods
 
     /// <summary>Mounts a folder with files on demand again (<see cref="FolderIdRequest"/>), after it was ejected or failed.</summary>
     public const string MountAgain = "mountAgain";
+
+    public const string CheckCache = "checkCache";
 
     /// <summary>Keep on this computer, free up space (<see cref="AvailabilityRequest"/>).</summary>
     public const string SetAvailability = "setAvailability";
@@ -1126,6 +1130,8 @@ public static class Methods
     /// <summary>Stops a transfer from the Drive page, running or waiting (<see cref="TransferIdRequest"/>).</summary>
     public const string CancelTransfer = "cancelTransfer";
 
+    public const string PauseTransfer = "pauseTransfer";
+
     /// <summary>Starts a folder download that did not all arrive again from where it got to (<see cref="TransferIdRequest"/>; returns the new transfer's ID).</summary>
     public const string ResumeTransfer = "resumeTransfer";
 
@@ -1240,7 +1246,14 @@ public sealed record FolderRequest(string LocalPath, string RemoteFolderId, stri
 /// </param>
 public sealed record FolderIdRequest(int FolderId, bool KeepFetched = true);
 
+public sealed record CacheRequest(int FolderId, bool Trim = false);
+
+public sealed record CacheUsageInfo(long LocalBytes, long KeptBytes, long OnlineBytes, long ManagedBytes,
+    long TargetBytes, long FreedBytes, bool Partial);
+
 public sealed record TransferIdRequest(int Id);
+
+public sealed record PauseTransferRequest(int Id, bool Paused);
 
 /// <param name="Name">The new Drive folder's name; it is made at the top of the Drive, and its own name is not encrypted.</param>
 public sealed record NewEncryptedFolderRequest(string LocalPath, string Name);

@@ -51,6 +51,13 @@ public sealed class DownloadCacheTests
         Directory.CreateSymbolicLink(root.Combine("loop"), directory);
         var id = TestFolder.IdOf(root.Path);
         long Trim(long budget, bool active = true) => DownloadCache.Trim(store, id, budget, () => active, Ct);
+        var usage = DownloadCache.Scan(store, id, null, () => true, Ct, inventory: true);
+        Assert.NotNull(usage);
+        Assert.Equal(32, usage.Kept);
+        Assert.Equal(32 * 10 + 3, usage.Local);
+        Assert.Equal(0, usage.Online);
+        Assert.True(usage.Partial); // The symbolic link was skipped.
+        Assert.Equal(0, usage.Freed);
         Assert.Equal(0, Trim(0));
         Assert.Equal(0, Trim(1, active: false));
         Assert.Equal(0, Trim(512));

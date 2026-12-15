@@ -38,25 +38,58 @@ public sealed partial class DADriveService
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    internal long TrimDownloadCache(int id, Func<long> budgetBytes, CancellationToken token)
+    private readonly HashSet<int> _checkingCaches = [];
+
+    internal async Task<CacheUsageInfo> CheckCacheAsync(CacheRequest request, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token, _stopping.Token);
+        limit.CancelAfter(TimeSpan.FromSeconds(90));
+        var ct = limit.Token;
+        try
+        {
+            return await Task.Run(() => ScanCache(request.FolderId, () => (long)_settings.CacheGiB << 30,
+                request.Trim, inventory: true, ct), ct).WaitAsync(ct).ConfigureAwait(false)
+                ?? throw new ServiceException("Check space again when this folder is mounted, up to date and idle.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !_stopping.IsCancellationRequested)
+        {
+            throw new ServiceException("Checking space took too long. Try again when the folder is idle.");
+        }
+    }
+
+    internal long TrimDownloadCache(int id, Func<long> budgetBytes, CancellationToken token) =>
+        ScanCache(id, budgetBytes, trim: true, inventory: false, token)?.FreedBytes ?? 0;
+
+    private CacheUsageInfo? ScanCache(int id, Func<long> budgetBytes, bool trim, bool inventory, CancellationToken token)
     {
         SyncFolder? folder;
         OnDemandStore? store;
         lock (_lock)
         {
             folder = _folders.Folders.FirstOrDefault(f => f.Id == id && f.OnDemand && f.Removing is null);
-            if (folder is null || !_stores.TryGetValue(id, out store)) return 0;
+            if (folder is null || !_stores.TryGetValue(id, out store) || !_checkingCaches.Add(id)) return null;
         }
 
-        var budget = budgetBytes();
-        return DownloadCache.Trim(store, folder.LocalFolderId, budget, Current, token);
+        long budget;
+        try
+        {
+            budget = budgetBytes();
+            if (trim && budget <= 0) return null;
+            var usage = DownloadCache.Scan(store, folder.LocalFolderId, trim ? budget : null, Current, token, inventory);
+            if (usage is null || (inventory && !Current())) return null;
+            return new(usage.Local, usage.Kept, usage.Online, usage.Managed, budget, usage.Freed, usage.Partial);
+        }
+        finally
+        {
+            lock (_lock) _checkingCaches.Remove(id);
+        }
 
         bool Current()
         {
             lock (_lock)
             {
                 return !token.IsCancellationRequested && _backendReady && _otherAccount is null &&
-                    _settings.CacheGiB > 0 && budget == budgetBytes() && store.IsConnected &&
+                    (!trim || _settings.CacheGiB > 0) && budget == budgetBytes() && store.IsConnected &&
                     _mounts.GetValueOrDefault(id)?.Status == MountStatus.Mounted &&
                     _stores.GetValueOrDefault(id) == store && _folders.Folders.Contains(folder) &&
                     FolderStatusOf(folder) == FolderStatus.UpToDate;

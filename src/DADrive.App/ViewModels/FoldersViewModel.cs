@@ -254,6 +254,45 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     [RelayCommand]
     private Task MountAgainAsync() => owner.MountAgainAsync(Info.Id);
 
+    public bool CanCheckSpace => Info is { OnDemand.Mount: MountState.Mounted, Status: FolderStatus.UpToDate, Paused: false };
+
+    [ObservableProperty]
+    public partial string? SpaceText { get; set; }
+
+    [ObservableProperty]
+    public partial bool CanTrim { get; set; }
+
+    [ObservableProperty]
+    public partial bool CheckingSpace { get; set; }
+
+    [RelayCommand]
+    private Task CheckSpaceAsync() => ShowCacheAsync(trim: false);
+
+    [RelayCommand]
+    private Task TrimCacheAsync() => ShowCacheAsync(trim: true);
+
+    private async Task ShowCacheAsync(bool trim)
+    {
+        if (CheckingSpace || !CanCheckSpace || (trim && !CanTrim)) return;
+        CheckingSpace = true;
+        CanTrim = false;
+        SpaceText = trim ? "Checking and freeing verified downloads…" : "Checking space…";
+        try
+        {
+            var usage = await owner.CheckCacheAsync(Info.Id, trim);
+            if (usage is null) { SpaceText = null; return; }
+            var limit = usage.TargetBytes > 0
+                ? $"{Desktop.Bytes(usage.ManagedBytes)} of {Desktop.Bytes(usage.TargetBytes)} cache target"
+                : "Cache limit off";
+            CanTrim = usage.TargetBytes > 0 && usage.ManagedBytes > usage.TargetBytes;
+            SpaceText = (usage.Partial ? "Partial count · " : "Last check · ") +
+                $"{Desktop.Bytes(usage.LocalBytes)} here ({Desktop.Bytes(usage.KeptBytes)} kept offline) · " +
+                $"{Desktop.Bytes(usage.OnlineBytes)} online only · {limit}" +
+                (trim ? $" · {Desktop.Bytes(usage.FreedBytes)} freed" : "");
+        }
+        finally { CheckingSpace = false; }
+    }
+
     /// <summary>Everything in the folder downloaded, and kept, as in an ordinary sync folder.</summary>
     [RelayCommand]
     private Task KeepAllAsync() => owner.SetAvailabilityAsync(Info.LocalPath, "keep");
@@ -969,6 +1008,14 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal Task SetPausedAsync(int id, bool paused) => TryAsync(() => Service.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(id, paused)));
 
     internal Task RemoveAsync(int id, bool keepFetched = true) => TryAsync(() => Service.CallAsync(Methods.RemoveFolder, new FolderIdRequest(id, keepFetched)));
+
+    internal async Task<CacheUsageInfo?> CheckCacheAsync(int id, bool trim)
+    {
+        CacheUsageInfo? result = null;
+        await TryAsync(async () => result = await Service.CallAsync<CacheUsageInfo>(
+            Methods.CheckCache, new CacheRequest(id, trim), TimeSpan.FromSeconds(100)));
+        return result;
+    }
 
     internal Task MountAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.MountAgain, new FolderIdRequest(id)));
 

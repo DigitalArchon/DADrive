@@ -517,6 +517,9 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
                   <ProgressBar Width="120" Value="{Binding Progress}" Maximum="100" IsVisible="{Binding InProgress}" VerticalAlignment="Center" />
                   <TextBlock Classes="small" Classes.muted="{Binding !Failed}" Text="{Binding What, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
+                  <Button Classes="link" Content="{Binding PauseButton}" Command="{Binding PauseOrContinueCommand}"
+                          IsVisible="{Binding PauseButton, Converter={x:Static ObjectConverters.IsNotNull}}" IsEnabled="{Binding !IsConfirmingCancel}"
+                          ToolTip.Tip="Resume in this session within an hour. Closing the service or signing out stops the transfer." />
                   <Button Classes="link" Content="Cancel" Command="{Binding CancelCommand}" IsVisible="{Binding ShowCancel}" />
                   <Button Classes="link" Content="Resume" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" ToolTip.Tip="Go on from where it got to: what arrived is kept, and only what is missing or changed is fetched." />
                   <!-- Asked once more: Keep takes Cancel's place, so a second click there by mistake keeps it going. -->
@@ -539,7 +542,18 @@
 
     <Border Classes="card" Padding="0">
       <DockPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding !IsEmpty}">
+        <StackPanel DockPanel.Dock="Top" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding !IsLoading}" Margin="12,10,12,4" Spacing="6">
+          <WrapPanel>
+            <TextBox Width="216" Margin="0,0,8,4" Watermark="Name or date (YYYY-MM-DD)" Text="{Binding PhotoSearch}" />
+            <ComboBox MinWidth="158" Margin="0,0,8,4" ItemsSource="{Binding PhotoViews}" SelectedIndex="{Binding PhotoView}" />
+            <Button Content="{Binding SwitchLayout}" Margin="0,0,10,4" Command="{Binding ToggleGalleryCommand}" />
+            <Button Content="←" Margin="0,0,8,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasNewerPage}" Command="{Binding PreviousPhotoPageCommand}" ToolTip.Tip="Previous page" />
+            <TextBlock Classes="small muted" VerticalAlignment="Center" Text="{Binding PhotoCount}" />
+            <Button Content="→" Margin="8,0,0,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasOlderPage}" Command="{Binding NextPhotoPageCommand}" ToolTip.Tip="Next page" />
+          </WrapPanel>
+          <TextBlock Classes="small muted wrap" Text="{Binding ReviewNote}" IsVisible="{Binding ReviewNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding !ShowingGallery}">
           <TextBlock Grid.Column="1" Classes="small muted" FontWeight="SemiBold" Text="Name" />
           <TextBlock Grid.Column="2" Classes="small muted" FontWeight="SemiBold" Text="Size" TextAlignment="Right" Margin="0,0,16,0" />
           <TextBlock Grid.Column="3" Classes="small muted" FontWeight="SemiBold" Text="{Binding DateColumn}" IsVisible="{Binding !InTrash}" />
@@ -556,7 +570,33 @@
             </Border>
           </StackPanel>
           <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
-          <ListBox x:Name="ItemList" Classes="files" ItemsSource="{Binding Items}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
+          <ListBox x:Name="PhotoGrid" ItemsSource="{Binding PhotoTiles}" IsVisible="{Binding ShowingGallery}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionMode="Multiple" SelectionChanged="SelectionChanged"
+                   DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:DriveItemViewModel">
+                <StackPanel Width="156" Spacing="4" ToolTip.Tip="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}">
+                  <Border Height="106" Background="#181B22" CornerRadius="5" ClipToBounds="True">
+                    <Panel>
+                      <PathIcon Data="{StaticResource FileIcon}" IsVisible="{Binding !IsVideo}" Foreground="#A1AABB" Width="24" Height="24" />
+                      <controls:DriveThumbnail Width="156" Height="106" Stretch="UniformToFill" />
+                      <Border VerticalAlignment="Top" HorizontalAlignment="Left" Background="#BB101114" Margin="5" CornerRadius="3" Padding="5,1">
+                        <TextBlock Classes="small" Text="{Binding TileInfo, Converter={x:Static services:DisplayText.Converter}}" Foreground="White" MaxWidth="110" TextTrimming="CharacterEllipsis" />
+                      </Border>
+                      <TextBlock Text="★" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" Foreground="#FFD264" IsVisible="{Binding Info.Favourite}" />
+                      <TextBlock Text="▶" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" FontSize="26" IsVisible="{Binding IsVideo}" />
+                    </Panel>
+                  </Border>
+                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="small muted" Text="{Binding ModifiedText}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <ListBox x:Name="ItemList" Classes="files" IsVisible="{Binding !ShowingGallery}" ItemsSource="{Binding ListItems}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:DriveItemViewModel">
                 <Grid ColumnDefinitions="32,*,110,170">
@@ -567,6 +607,7 @@
                     <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" Foreground="{DynamicResource WarnBrush}" />
                   </Panel>
                   <DockPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Left" Classes="small muted" Margin="0,0,10,0" Text="{Binding ReviewGroup}" IsVisible="{Binding ReviewGroup, Converter={x:Static ObjectConverters.IsNotNull}}" VerticalAlignment="Center" />
                     <TextBlock DockPanel.Dock="Right" Classes="small muted" Margin="8,0,8,0" Text="Shared" IsVisible="{Binding IsShared}" VerticalAlignment="Center" />
                     <TextBlock DockPanel.Dock="Right" Margin="8,0,8,0" Text="★" ToolTip.Tip="A favourite" IsVisible="{Binding Info.Favourite}" Foreground="{DynamicResource SystemAccentColor}" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

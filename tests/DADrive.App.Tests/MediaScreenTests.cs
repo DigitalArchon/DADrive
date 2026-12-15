@@ -11,6 +11,69 @@ namespace DADrive.App.Tests;
 public sealed class MediaScreenTests
 {
     [Fact]
+    public Task Gallery_pages_and_filters_never_leave_hidden_targets_selected() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var drive = new DriveViewModel(service, _ => { }, photos: true);
+        var date = new DateTime(2026, 2, 10, 12, 0, 0, DateTimeKind.Local);
+        DriveItemInfo Item(string name, string? match = null) =>
+            new("photo:" + name, PhotosIds.Timeline, name, false, 1500, date, PhotoMatch: match);
+        service.Drive[PhotosIds.Timeline] = [Item("bay.jpg", "a"), Item("BAY.NEF"), Item("other name.jpg", "a"),
+            Item("clip.MP4"), Item("held.jpg", "a") with { Held = true }, Item("bay.cr2") with { ModifiedUtc = date.AddDays(-1) },
+            .. Enumerable.Range(1, 25).Select(n => Item($"island-{n}.png"))];
+        await drive.ShownAsync();
+        var view = new DriveView { DataContext = drive };
+        var window = new Window { Width = 990, Height = 750, Content = view };
+        window.Show();
+        try
+        {
+            drive.ToggleGalleryCommand.Execute(null);
+            Headless.Settle();
+            var grid = view.FindControl<ListBox>("PhotoGrid")!;
+            Assert.True(grid.IsVisible);
+            Assert.Equal(24, grid.ItemCount);
+            grid.SelectedIndex = 0;
+            Assert.True(drive.HasSelection);
+            Headless.Screenshot(window, "photos-gallery");
+            drive.NextPhotoPageCommand.Execute(null);
+            Assert.Equal(7, grid.ItemCount);
+            Assert.False(drive.HasSelection);
+            drive.PhotoView = 4;
+            await Refresh();
+            Assert.Equal(["bay.jpg", "BAY.NEF"], drive.VisibleItems.Select(i => i.Name));
+            grid.SelectedIndex = 0;
+            drive.PhotoView = 5;
+            drive.PhotoSearch = "other name";
+            await Refresh();
+            Assert.Equal(["bay.jpg", "other name.jpg"], drive.VisibleItems.Select(i => i.Name));
+            Assert.False(drive.HasSelection);
+            Assert.All(drive.VisibleItems, i => Assert.Equal("Group 1", i.ReviewGroup));
+            await drive.RefreshCommand.ExecuteAsync(null);
+            await Refresh();
+            Assert.True(drive.ShowingGallery);
+            Assert.Equal(2, grid.ItemCount);
+            Assert.Equal("other name", drive.PhotoSearch);
+            drive.PhotoView = 2;
+            drive.PhotoSearch = "2026-02";
+            await Refresh();
+            Assert.Equal("clip.MP4", Assert.Single(drive.VisibleItems).Name);
+            drive.PhotoSearch = "island";
+            drive.Update(service.State with { Account = service.State.Account with { SignedIn = false } });
+            Assert.Empty(drive.VisibleItems);
+            Assert.False(drive.ShowingGallery);
+            Assert.Null(drive.PhotoSearch);
+        }
+        finally { window.Close(); }
+
+        async Task Refresh()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            while (drive.FindingPhotos) await Task.Delay(10, timeout.Token);
+            Headless.Settle();
+        }
+    });
+
+    [Fact]
     public Task Photos_support_navigation_and_slides_and_close_on_sign_out() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };
@@ -37,12 +100,63 @@ public sealed class MediaScreenTests
         Assert.Equal(0, strip.SelectedIndex);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (viewer.FindControl<Image>("Picture")!.Source is null) await Task.Delay(10, limit.Token);
+        var picture = viewer.FindControl<Image>("Picture")!;
+        var requests = service.Calls.Count(c => c.Method == Methods.DrivePreview);
+        viewer.FindControl<Button>("Larger")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.NotNull(picture.RenderTransform);
+        viewer.FindControl<Button>("Fit")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Null(picture.RenderTransform);
+        Assert.Equal(requests, service.Calls.Count(c => c.Method == Methods.DrivePreview));
         var slide = viewer.FindControl<Button>("Slide")!;
         slide.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal("Pause slideshow", slide.Content);
         Headless.Screenshot(viewer, "photos-preview");
         drive.Update(service.State with { Account = service.State.Account with { SignedIn = false } });
         Assert.False(viewer.IsVisible);
+    });
+
+    [Fact]
+    public async Task Single_file_pause_and_resume_use_the_live_transfer()
+    {
+        var requests = new List<bool>();
+        var transfer = new TransferInfo(1, "movie", TransferDirection.Download, ActivityStatus.InProgress,
+            0.6, null, Pause: PauseState.Running);
+        var row = new TransferItemViewModel(transfer, () => Task.CompletedTask,
+            pause: paused => { requests.Add(paused); return Task.CompletedTask; });
+        Assert.Equal("Pause", row.PauseButton);
+        await row.PauseOrContinueCommand.ExecuteAsync(null);
+        row.Update(transfer with { Pause = PauseState.Pausing });
+        Assert.Null(row.PauseButton);
+        row.Update(transfer with { Pause = PauseState.Paused });
+        Assert.Equal("Resume", row.PauseButton);
+        Assert.True(row.CanCancel);
+        Assert.False(row.CanResume);
+        await row.PauseOrContinueCommand.ExecuteAsync(null);
+        Assert.Equal([true, false], requests);
+        row.Update(transfer with { Status = ActivityStatus.Done });
+        Assert.Null(row.PauseButton);
+    }
+
+    [Fact]
+    public Task Checking_space_is_read_only_until_trim_is_chosen() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var owner = new FoldersViewModel(service, text => Assert.Fail(text));
+        var info = new FolderInfo(3, "/drive", "folder", "Drive", false, FolderStatus.UpToDate, null,
+            OnDemand: new OnDemandInfo(MountState.Mounted));
+        var card = new FolderItemViewModel(info, owner);
+        Assert.False(new FolderItemViewModel(info with { OnDemand = null }, owner).CanCheckSpace);
+        Assert.False(new FolderItemViewModel(info with { Status = FolderStatus.Syncing }, owner).CanCheckSpace);
+        Assert.True(card.CanCheckSpace);
+        Assert.False(card.CanTrim);
+        await card.CheckSpaceCommand.ExecuteAsync(null);
+        Assert.Equal(new CacheRequest(3, false), service.Calls.Last().Parameters);
+        Assert.True(card.CanTrim);
+        Assert.Contains("10 bytes kept offline", card.SpaceText);
+        await card.TrimCacheCommand.ExecuteAsync(null);
+        Assert.Equal(new CacheRequest(3, true), service.Calls.Last().Parameters);
+        Assert.False(card.CanTrim);
+        Assert.Contains("20 bytes freed", card.SpaceText);
     });
 
     [Fact]

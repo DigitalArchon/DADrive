@@ -348,7 +348,11 @@ internal sealed class ProtonPhotos(ProtonApi api)
         }
     }
 
-    private static DriveItem? Item(Node node, string listId, (string LinkId, DateTime? Captured, bool Favourite) entry)
+    // A session-local equality hint for reviewing possible duplicates. Never expose the digest itself
+    // to the desktop, or rely on it to discard a file, skip an import or authenticate bytes.
+    private readonly byte[] _matchKey = RandomNumberGenerator.GetBytes(32);
+
+    private DriveItem? Item(Node node, string listId, (string LinkId, DateTime? Captured, bool Favourite) entry)
     {
         var name = node.Name.TryGetValue(out var plain) ? plain : null;
         if (listId == AlbumsId)
@@ -364,7 +368,12 @@ internal sealed class ProtonPhotos(ProtonApi api)
         var captured = (node as PhotoNode)?.CaptureTime ?? entry.Captured ?? file.ActiveRevision.ClaimedModificationTime;
         var favourite = entry.Favourite || (node as PhotoNode)?.Tags.Contains(PhotoTag.Favorite) == true;
 
-        return new DriveItem(PhotoPrefix + entry.LinkId, listId, name ?? "Unreadable photo", false, file.ActiveRevision.ClaimedSize, captured?.ToUniversalTime(), Held: name is null, RevisionId: file.ActiveRevision.Uid.ToString(), Favourite: favourite);
+        var match = name is not null && file.ActiveRevision is
+            { ClaimedSize: > 0, ClaimedDigests: { Sha1Verified: true, Sha1: { Length: 20 } digest } }
+            ? Convert.ToHexString(HMACSHA256.HashData(_matchKey, digest.Span).AsSpan(0, 16))
+            : null;
+
+        return new DriveItem(PhotoPrefix + entry.LinkId, listId, name ?? "Unreadable photo", false, file.ActiveRevision.ClaimedSize, captured?.ToUniversalTime(), Held: name is null, RevisionId: file.ActiveRevision.Uid.ToString(), Favourite: favourite, PhotoMatch: match);
     }
 
     /// <summary>A failure that is about an item (it cannot be decrypted, or verified), not about reaching Proton.</summary>
@@ -424,7 +433,15 @@ internal sealed class ProtonPhotos(ProtonApi api)
                 using var written = new Sha1WriteStream(destination, Sha1WriteStream.AtMostFor(size), room);
                 await using (var controller = downloader.DownloadToStream(written, (done, total) => progress?.Report(total is > 0 ? Math.Clamp((double)done / total.Value, 0, 0.999) : 0), cancellationToken))
                 {
-                    await controller.Completion.ConfigureAwait(false);
+                    if (TransferPause.ForFile(size, progress) is { } pause)
+                    {
+                        await pause.WaitForCompletionAsync(() => controller.Completion, () => controller.IsPaused,
+                            controller.Pause, controller.Resume, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await controller.Completion.ConfigureAwait(false);
+                    }
                     if (controller.GetIsDownloadCompleteWithVerificationIssue())
                     {
                         throw new ServiceException("What came of this photo could not be checked as it should be (its signature did not verify), so it was not kept.");

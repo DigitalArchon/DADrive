@@ -97,6 +97,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
             }
 
+            case Methods.CheckCache:
+                return Protocol.ToNode(await service.CheckCacheAsync(Params<CacheRequest>(), ct));
+
             case Methods.MountAgain:
                 await service.MountAgainAsync(Params<FolderIdRequest>().FolderId, ct);
                 return null;
@@ -651,6 +654,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             {
                 var request = Params<EarlierCopyAnswer>();
                 await service.AnswerEarlierCopyAsync(request.FolderId, request.Choice, request.FilesToTrash, ct);
+                return null;
+            }
+
+            case Methods.PauseTransfer:
+            {
+                var request = Params<PauseTransferRequest>();
+                service.PauseTransfer(request.Id, request.Paused);
                 return null;
             }
 

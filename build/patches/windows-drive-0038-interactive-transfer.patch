@@ -1,0 +1,100 @@
+# DA Drive: permit an explicitly interactive stream to pause a single SDK controller. Sync and retry policy stay unchanged.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
+@@ -5,9 +5,15 @@
+
+ namespace Proton.Drive.Sdk.Sync.Client.Sdk;
+
++/// <summary>DA Drive: only explicitly interactive streams can supply a wait for a user pause.</summary>
++public interface IInteractiveTransfer
++{
++    Task WaitForCompletionAsync(Func<Task> completion, Func<bool> isPaused, Action pause, Action resume, CancellationToken cancellationToken);
++}
++
+ internal static class ResilienceExtensions
+ {
+-    public static async ValueTask ExecuteWithRetryAsync(this UploadController controller, int numberOfRetries, TimeSpan delay, ILogger logger, CancellationToken cancellationToken)
++    public static async ValueTask ExecuteWithRetryAsync(this UploadController controller, int numberOfRetries, TimeSpan delay, ILogger logger, CancellationToken cancellationToken, IInteractiveTransfer? interactive = null)
+     {
+         for (var attempt = 1; attempt <= 1 + numberOfRetries; attempt++)
+         {
+@@ -20,7 +26,20 @@
+
+             try
+             {
+-                await controller.Completion.ConfigureAwait(false);
++                if (interactive is null)
++                {
++                    await controller.Completion.ConfigureAwait(false);
++                }
++                else
++                {
++                    await interactive.WaitForCompletionAsync(
++                        () => controller.Completion,
++                        () => controller.IsPaused,
++                        controller.Pause,
++                        controller.Resume,
++                        cancellationToken).ConfigureAwait(false);
++                    return;
++                }
+             }
+             catch (Exception ex) when (ex is not OperationCanceledException)
+             {
+@@ -37,7 +56,7 @@
+         }
+     }
+
+-    public static async ValueTask ExecuteWithRetryAsync(this DownloadController controller, int numberOfRetries, TimeSpan delay, ILogger logger, CancellationToken cancellationToken)
++    public static async ValueTask ExecuteWithRetryAsync(this DownloadController controller, int numberOfRetries, TimeSpan delay, ILogger logger, CancellationToken cancellationToken, IInteractiveTransfer? interactive = null)
+     {
+         for (var attempt = 1; attempt <= 1 + numberOfRetries; attempt++)
+         {
+@@ -50,7 +69,20 @@
+
+             try
+             {
+-                await controller.Completion.ConfigureAwait(false);
++                if (interactive is null)
++                {
++                    await controller.Completion.ConfigureAwait(false);
++                }
++                else
++                {
++                    await interactive.WaitForCompletionAsync(
++                        () => controller.Completion,
++                        () => controller.IsPaused,
++                        controller.Pause,
++                        controller.Resume,
++                        cancellationToken).ConfigureAwait(false);
++                    return;
++                }
+             }
+             catch (Exception ex) when (ex is not OperationCanceledException && IsDecryptionFailure(ex))
+             {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+@@ -104,7 +104,8 @@
+                     _apiConfig.FileTransferNumberOfRetries,
+                     _apiConfig.FileTransferDelayBetweenRetries,
+                     _logger,
+-                    cancellationToken).ConfigureAwait(false);
++                    cancellationToken,
++                    destination as IInteractiveTransfer).ConfigureAwait(false);
+
+                 await controller.Completion.ConfigureAwait(false);
+             }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/FileUploading/SdkRemoteRevisionCreationProcess.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/FileUploading/SdkRemoteRevisionCreationProcess.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/FileUploading/SdkRemoteRevisionCreationProcess.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/FileUploading/SdkRemoteRevisionCreationProcess.cs
+@@ -72,6 +72,7 @@
+                     _apiConfig.FileTransferNumberOfRetries,
+                     _apiConfig.FileTransferDelayBetweenRetries,
+                     _logger,
+-                    cancellationToken).ConfigureAwait(false);
++                    cancellationToken,
++                    contentStream as IInteractiveTransfer).ConfigureAwait(false);
+
+                 var (fileNodeUid, fileRevisionUid) = await controller.Completion.ConfigureAwait(false);

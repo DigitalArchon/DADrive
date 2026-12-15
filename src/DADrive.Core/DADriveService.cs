@@ -219,6 +219,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private bool _foldersReadWhole;
 
     /// <summary>How to stop each transfer still running or waiting.</summary>
+    private readonly Dictionary<int, TransferPause> _transferPauses = [];
     private readonly Dictionary<int, CancellationTokenSource> _transferCancels = [];
 
     /// <summary>How many transfers from the Drive page run at once; the rest wait.</summary>
@@ -2303,7 +2304,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (!ProtonDriveBrowser.IsSharedWithMe(id)) throw new ServiceException("Choose a file shared with you.");
         var browser = Browser();
         return StartTransfer(Path.GetFileName(path), TransferDirection.Upload,
-            (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct));
+            (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct), interactive: true);
     }
 
     public int StartUpload(string localPath, string parentId)
@@ -2335,7 +2336,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ThrowIfHeaderName(Path.GetFileName(localPath));
 
             return browser.UploadAsync(localPath, parentId, progress, ct);
-        });
+        }, interactive: true);
     }
 
     /// <summary>
@@ -2364,7 +2365,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var named = new System.Runtime.CompilerServices.StrongBox<bool>();
 
             return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadAsync(id, target, watched, limited, _ => Volatile.Write(ref named.Value, true)), hasName: () => Volatile.Read(ref named.Value));
-        });
+        }, interactive: true);
     }
 
     /// <summary>
@@ -3106,14 +3107,20 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="canResume">Asked when the transfer was stopped or failed: whether it can be started again from where it got to.</param>
     /// <param name="asItIsNow">Given the line as it is said when the transfer was stopped or failed: the line as it is to read, if what it says has changed since.</param>
     /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null)
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false)
     {
         asItIsNow ??= static line => line;
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        TransferPause? pause = null;
         lock (_lock)
         {
             id = _nextTransferId++;
+            if (interactive)
+            {
+                pause = _transferPauses[id] = new TransferPause(state =>
+                    UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Pause = state } : t), TimeProvider.System);
+            }
             _transfers[id] = new TransferInfo(id, name, direction, ActivityStatus.Waiting, 0, null);
             _transferCancels[id] = cancel;
         }
@@ -3131,7 +3138,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value, File = file } : t);
-        }, TimeProvider.System);
+        }, TimeProvider.System) { Pause = pause };
         _ = Task.Run(async () =>
         {
             var hasSlot = false;
@@ -3190,7 +3197,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
                 var tooLate = pastStopping?.Invoke() == true;
                 var resumable = canResume?.Invoke() == true;
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? asItIsNow(t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }), CanResume = resumable }) : t);
+                var error = pause?.Expired == true
+                    ? "This file was paused for an hour. Start the transfer again."
+                    : Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null });
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? asItIsNow(t with { Status = ActivityStatus.Failed, Error = error, CanResume = resumable }) : t);
             }
             finally
             {
@@ -3202,6 +3212,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 lock (_lock)
                 {
                     _transferCancels.Remove(id);
+                    _transferPauses.Remove(id);
                 }
 
                 cancel.Dispose();
@@ -3215,6 +3226,13 @@ public sealed partial class DADriveService : IAsyncDisposable
         });
 
         return id;
+    }
+
+    internal void PauseTransfer(int id, bool paused)
+    {
+        TransferPause? control;
+        lock (_lock) control = _transferPauses.GetValueOrDefault(id);
+        control?.Request(paused);
     }
 
     /// <summary>
@@ -3277,6 +3295,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_transfers.TryGetValue(id, out var transfer))
             {
                 var changed = change(transfer);
+                if (IsOver(changed)) changed = changed with { Pause = PauseState.Unavailable };
                 _transfers[id] = changed;
                 ended = IsOver(changed) && !IsOver(transfer);
             }
@@ -6062,7 +6081,20 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Passes progress on, and puts off the limit each time some comes.</summary>
     private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, TimeSpan finishLimit, Action<double> report, IFileProgress? file = null) : IFileProgress
     {
-        public void StartFile(long size, bool checking = false) => file?.StartFile(size, checking);
+        public TransferPause? Pause => file?.Pause;
+
+        public void StartFile(long size, bool checking = false)
+        {
+            if (Pause is { } pause)
+            {
+                pause.Watch = paused =>
+                {
+                    try { limit.CancelAfter(paused ? Timeout.InfiniteTimeSpan : stallLimit); }
+                    catch (ObjectDisposedException) { }
+                };
+            }
+            file?.StartFile(size, checking);
+        }
 
         /// <summary>All of the content has come: what is left is the disk's part (see <see cref="DownloadFinishLimit"/>).</summary>
         public bool AllCame { get; private set; }

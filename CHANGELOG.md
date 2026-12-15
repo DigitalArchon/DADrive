@@ -15,6 +15,13 @@ happens.
 
 ### Added
 
+- **Pause** and **Resume** let you interrupt supported large single-file uploads
+  and downloads for up to an hour in the same session.
+- **Gallery** in Photos shows a page of previews at a time. Search by name or date,
+  filter by media type and review possible duplicates or RAW and JPEG pairs.
+  You can zoom and pan in the preview viewer.
+- **Check space** shows what is local, kept offline or online only in a folder
+  with files on demand. **Trim cache** runs the usual checks when over the target.
 - **Play video** in Drive and Photos starts playback without saving the whole file.
   You can seek ahead, including in an MP4 with its index at the end. Playback needs
   `libmpv.so.2` on this computer.

@@ -247,6 +247,24 @@ public sealed class OnDemandFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task Check_space_works_without_a_cache_target_but_trim_is_refused()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var (_, id) = await SetUpWithOneFileReadAsync(service);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        var dispatcher = new RequestDispatcher(service, () => { });
+        var result = await dispatcher.HandleAsync(Methods.CheckCache, Protocol.ToNode(new CacheRequest(id)), Ct);
+        Assert.Equal(new CacheUsageInfo("read once".Length, 0, "never read".Length, 0, 0, 0, false),
+            Protocol.FromNode<CacheUsageInfo>(result));
+        await Assert.ThrowsAsync<ServiceException>(() =>
+            dispatcher.HandleAsync(Methods.CheckCache, Protocol.ToNode(new CacheRequest(id, Trim: true)), Ct));
+        var store = _drive.Paths.OnDemandStoreOf(id);
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(store, "read.txt"), Ct));
+        Assert.Equal(0, new FileInfo(Path.Combine(store, "unread.txt")).Length);
+    }
+
+    [Fact]
     public async Task A_cache_limit_respects_open_handles_and_the_next_open_downloads_the_original_again()
     {
         Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
@@ -255,6 +273,10 @@ public sealed class OnDemandFolderTests : IDisposable
         var (shown, id) = await SetUpWithOneFileReadAsync(service);
         var path = Path.Combine(shown, "read.txt");
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        var usage = await service.CheckCacheAsync(new(id), Ct);
+        Assert.Equal(new CacheUsageInfo("read once".Length, 0, "never read".Length, "read once".Length, 1L << 30, 0, false), usage);
+        Assert.Equal(usage, await service.CheckCacheAsync(new(id, Trim: true), Ct));
+        Assert.Equal(0, new FileInfo(Path.Combine(_drive.Paths.OnDemandStoreOf(id), "unread.txt")).Length);
         using (var held = File.OpenRead(path))
         {
             Assert.Equal(0, service.TrimDownloadCache(id, () => 1, Ct));
@@ -264,6 +286,8 @@ public sealed class OnDemandFolderTests : IDisposable
         await _drive.WaitUntilAsync(() => service.TrimDownloadCache(id, () => 1, Ct) > 0, "the download freed after close");
         Assert.Equal("read once".Length, new FileInfo(path).Length);
         Assert.Equal(0, new FileInfo(Path.Combine(_drive.Paths.OnDemandStoreOf(id), "read.txt")).Length);
+        Assert.Equal(usage with { OnlineBytes = usage.OnlineBytes + usage.LocalBytes, LocalBytes = 0, ManagedBytes = 0 },
+            await service.CheckCacheAsync(new(id), Ct));
         Assert.Equal("read once", await File.ReadAllTextAsync(path, Ct));
         Assert.Empty(_drive.Proton.Unexpected);
     }

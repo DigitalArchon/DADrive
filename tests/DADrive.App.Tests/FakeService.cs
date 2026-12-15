@@ -149,6 +149,9 @@ internal sealed class FakeService : IServiceClient
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
+            Methods.CheckCache => ((CacheRequest)parameters!).Trim
+                ? new CacheUsageInfo(20, 10, 25, 10, 10, 20, false)
+                : new CacheUsageInfo(40, 10, 5, 30, 10, 0, false),
             Methods.ResumeTransfer => 9,
             Methods.SaveRestoreReport => new ReportSavedInfo(((ReportSaveRequest)parameters!).Path, ReportWrittenThrough),
             Methods.GetDriveLink => Links.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),

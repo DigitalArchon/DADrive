@@ -520,7 +520,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             var hashing = new HashingStream(destination, writing: true);
             try
             {
-                await inner.CopyContentToAsync(hashing, cancellationToken).ConfigureAwait(false);
+                await inner.CopyContentToAsync(Backend.TransferPause.Through(destination, hashing), cancellationToken).ConfigureAwait(false);
                 if (!arrived(hashing.Finish()!))
                 {
                     throw Differs();

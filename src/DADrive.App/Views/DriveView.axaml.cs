@@ -42,9 +42,12 @@ public sealed partial class DriveView : UserControl
     private DriveViewModel? Model => DataContext as DriveViewModel;
 
     /// <summary>The list's selection, one item or several, is the page's: what the buttons act on.</summary>
+    private ListBox ActiveList => Model?.ShowingGallery == true ? PhotoGrid : ItemList;
+
     private void SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (!_selectingFromModel && Model is { } model && ItemList.SelectedItems is { } selected)
+        if (sender != ActiveList) return;
+        if (!_selectingFromModel && Model is { } model && ActiveList.SelectedItems is { } selected)
         {
             model.SetSelection([.. selected.OfType<DriveItemViewModel>()]);
         }
@@ -53,7 +56,14 @@ public sealed partial class DriveView : UserControl
     /// <summary>And the other way: an item the page selects itself (it was opened at that item) shows as selected in the list.</summary>
     private void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(DriveViewModel.Selection) || sender is not DriveViewModel model || ItemList.SelectedItems is not { } selected)
+        if (e.PropertyName == nameof(DriveViewModel.PhotoTiles) && Model?.ShowingGallery == true)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (PhotoGrid.ItemCount > 0) PhotoGrid.ScrollIntoView(0);
+            }, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+        if (e.PropertyName != nameof(DriveViewModel.Selection) || sender is not DriveViewModel model || ActiveList.SelectedItems is not { } selected)
         {
             return;
         }
@@ -75,7 +85,7 @@ public sealed partial class DriveView : UserControl
 
             if (model.Selection.Count > 0)
             {
-                ItemList.ScrollIntoView(model.Selection[0]);
+                ActiveList.ScrollIntoView(model.Selection[0]);
             }
         }
         finally
@@ -97,7 +107,7 @@ public sealed partial class DriveView : UserControl
     private async void ViewPictures(object? sender, RoutedEventArgs e)
     {
         if (Model is not { CanViewPicture: true, Selected: { } item } drive || TopLevel.GetTopLevel(this) is not Window owner) return;
-        var photos = drive.Items.Where(i => i.IsPicture).ToList();
+        var photos = drive.VisibleItems.Where(i => i.IsPicture).ToList();
         if (photos.Contains(item)) await new PhotoViewer(drive, photos, item).ShowDialog(owner);
     }
 
