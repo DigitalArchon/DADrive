@@ -1091,6 +1091,11 @@ public sealed partial class FoldersViewModel : PageViewModel
         _ => true,
     };
 
+    /// <summary>What is said when a new encrypted folder has been made: the recovery sheet has one more header from now on.</summary>
+    internal static string NewEncryptedFolderMadeText(string name) =>
+        $"\"{DisplayText.Name(name)}\" is made, and what is in the local folder goes up encrypted. Save your recovery sheet again (Account, DA Drive code, Recovery sheet…): "
+        + "it now holds this folder's header as well, and a sheet you saved before does not. Should the header ever be gone from your Drive and from your computers, the code alone could not open the folder.";
+
     [RelayCommand(CanExecute = nameof(CanAddNow))]
     private async Task AddAsync()
     {
@@ -1104,9 +1109,17 @@ public sealed partial class FoldersViewModel : PageViewModel
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
                 _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand), Methods.AddFolderLimit, adding.Token),
             };
+            var kind = Kind;
+            var name = NewFolderName.Trim();
             if (await TryAsync(add) && !adding.IsCancellationRequested)
             {
                 Step = 0;
+                if (kind == FolderKind.NewEncrypted)
+                {
+                    // Said once the folder is made, and for every one: its header exists only from now on, and a
+                    // sheet saved before does not hold it. Without the header the code alone opens nothing.
+                    Report(NewEncryptedFolderMadeText(name));
+                }
             }
         }
         catch (OperationCanceledException) when (adding.IsCancellationRequested)

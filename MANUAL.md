@@ -1831,7 +1831,9 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   the computer is refused outright.
 - On the Account page, **DA Drive code**, **Recovery sheet** shows the code and each folder's
   header as text. Keep it with the code in your password manager: with it, a download of the
-  folder can be opened even if the Drive's copy of the header is gone.
+  folder can be opened even if the Drive's copy of the header is gone. **Save it again after
+  each new encrypted folder**: the sheet holds a folder's header only from when the folder is
+  made, so a sheet saved before does not open it. DA Drive says so each time one is made.
 - **If you lose the code and every computer that had it, the files in your encrypted folders
   are gone.** Proton cannot help. The same goes for losing the header together with every
   computer and every recovery sheet that had it.

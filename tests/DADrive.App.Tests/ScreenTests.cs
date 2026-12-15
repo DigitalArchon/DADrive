@@ -1909,6 +1909,14 @@ public sealed class ScreenTests
         await folders.AddCommand.ExecuteAsync(null);
         Assert.Equal((Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest("/home/jamie/Private", "Vault")), (service.Calls[^1].Method, (NewEncryptedFolderRequest)service.Calls[^1].Parameters!));
 
+        // Made: the recovery sheet holds one more header from now on, and one saved before does not. Said for every
+        // new encrypted folder, once its header exists.
+        Assert.Equal(FoldersViewModel.NewEncryptedFolderMadeText("Vault"), model.Message);
+        Assert.StartsWith("\"Vault\" is made, and what is in the local folder goes up encrypted. Save your recovery sheet again (Account, DA Drive code, Recovery sheet…)", model.Message, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "07g-folders-new-encrypted-made");
+        model.DismissMessageCommand.Execute(null);
+
         // With an encrypted folder set up already, a second one is not asked about: the user has been through it.
         var withOne = FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null) };
         service.Set(withOne with { Folders = [.. withOne.Folders, new FolderInfo(7, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true)] });
