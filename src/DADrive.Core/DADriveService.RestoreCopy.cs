@@ -109,6 +109,14 @@ public sealed partial class DADriveService
     /// </summary>
     public void StartCopy(int folderId, DateTime momentUtc, string copyTo, bool oldestIfGone = false)
     {
+        if (folderId == DriveCopyJobId)
+        {
+            // A copy of a Drive folder from the Drive's own versions: it has no sync folder.
+            StartDriveCopy(momentUtc.Kind == DateTimeKind.Local ? momentUtc.ToUniversalTime() : DateTime.SpecifyKind(momentUtc, DateTimeKind.Utc), copyTo, oldestIfGone);
+
+            return;
+        }
+
         RestoreJob job;
         CancellationToken token;
 
@@ -540,12 +548,23 @@ public sealed partial class DADriveService
     /// </summary>
     internal static string CopyName(SyncFolder folder, DateTime momentUtc)
     {
-        var local = momentUtc.ToLocalTime();
-        var when = $" as it was on {local.ToString("d MMM yyyy", CultureInfo.CurrentCulture)} at {local.ToString("HH.mm", CultureInfo.InvariantCulture)}";
         var own = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder.LocalPath));
         if (!NameValidator.IsValid(own))
         {
-            own = NameValidator.IsValid(folder.RemoteFolderName) ? folder.RemoteFolderName : "Sync folder";
+            own = folder.RemoteFolderName;
+        }
+
+        return CopyName(own, "Sync folder", momentUtc);
+    }
+
+    /// <param name="own">The folder's own name; <paramref name="otherwise"/> is used where it cannot be a name here.</param>
+    internal static string CopyName(string own, string otherwise, DateTime momentUtc)
+    {
+        var local = momentUtc.ToLocalTime();
+        var when = $" as it was on {local.ToString("d MMM yyyy", CultureInfo.CurrentCulture)} at {local.ToString("HH.mm", CultureInfo.InvariantCulture)}";
+        if (!NameValidator.IsValid(own))
+        {
+            own = otherwise;
         }
 
         var kept = new StringInfo(own);
@@ -554,7 +573,7 @@ public sealed partial class DADriveService
             kept = new StringInfo(kept.SubstringByTextElements(0, kept.LengthInTextElements - 1));
         }
 
-        return (kept.LengthInTextElements == 0 ? "Sync folder" : kept.String) + when;
+        return (kept.LengthInTextElements == 0 ? otherwise : kept.String) + when;
     }
 
     private static string CopyRecordKey(SyncFolder folder, RestoreJob job) =>

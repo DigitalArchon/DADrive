@@ -993,7 +993,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>A folder's items, read to the end; the Drive is given <see cref="stallLimit"/> for each next item.</summary>
-    private async Task<List<DriveItem>> ListAsync(string folderId, int most, CancellationToken cancellationToken)
+    internal async Task<List<DriveItem>> ListAsync(string folderId, int most, CancellationToken cancellationToken)
     {
         var listed = new List<DriveItem>();
         var enumerator = browser.EnumerateAsync(folderId, cancellationToken).GetAsyncEnumerator(cancellationToken);

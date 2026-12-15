@@ -407,7 +407,25 @@ public sealed record ServiceState(
 /// again ends with another list, of the same folder and moment). Given back with where to save it
 /// (<see cref="ReportSaveRequest"/>), so that the list saved is the one that was on show when the place was chosen.
 /// </param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0, string? ReportId = null, string? FolderName = null);
+/// <param name="FromDrive">
+/// A copy of a folder of the Drive, worked out from the versions and the trash Proton keeps
+/// (<see cref="Methods.LookForDriveCopy"/>), with no sync folder and no Drive history: <paramref name="FolderId"/> is
+/// then <see cref="DriveFolder"/>, and <paramref name="FolderName"/> the Drive folder's name once it is read. It is
+/// started, stopped and taken away like any copy (<see cref="Methods.StartCopy"/> with that folder number).
+/// </param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0, string? ReportId = null, string? FolderName = null, bool FromDrive = false)
+{
+    /// <summary>What <see cref="FolderId"/> is for a copy of a Drive folder (<see cref="FromDrive"/>): no sync folder has it.</summary>
+    public const int DriveFolder = -1;
+}
+
+/// <summary>
+/// A copy of a folder of the Drive as it was at a moment, from the versions and the trash Proton keeps
+/// (<see cref="Methods.LookForDriveCopy"/>).
+/// </summary>
+/// <param name="FolderId">The folder on the Drive: "My files" itself, or a folder in it.</param>
+/// <param name="CopyTo">The folder on this computer the copy is made in, as a new folder of its own.</param>
+public sealed record DriveCopyRequest(string FolderId, DateTime MomentUtc, string CopyTo);
 
 /// <summary>Putting a folder back in place as previewed.</summary>
 /// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
@@ -930,6 +948,15 @@ public static class Methods
     // Distinct methods keep a copy request from becoming an in-place restore on an older daemon.
     public const string LookForCopy = "lookForCopy";
     public const string StartCopy = "startCopy";
+
+    /// <summary>
+    /// Works out what a copy of a folder of the Drive as it was at a moment would hold (<see cref="DriveCopyRequest"/>),
+    /// from the versions and the trash Proton keeps: no Drive history and no sync folder is needed. The answer comes in
+    /// <see cref="ServiceState.Restore"/> (<see cref="RestoreInfo.FromDrive"/>); the copy is made with
+    /// <see cref="StartCopy"/>. Nothing on the Drive is changed by either. A method of its own: an older service
+    /// refuses it, and does nothing.
+    /// </summary>
+    public const string LookForDriveCopy = "lookForDriveCopy";
 
     /// <summary>Does what <see cref="LookForRestore"/> found, for the folder it was for (<see cref="RestoreStartRequest"/>).</summary>
     public const string StartRestore = "startRestore";

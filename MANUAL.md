@@ -654,6 +654,12 @@ the file. Only for a version: an earlier *name* put back is never yours (a renam
 the name anew), and has no such button. (And for a file in an encrypted folder, the web app
 can only hand you the encrypted bytes.)
 
+**A copy of a folder as it was.** Select a folder (or nothing, for the folder you are in) and
+choose **A copy as it was…** to have a copy of it as it was at an earlier day and time made
+in a folder on this computer, from the versions and the trash Proton keeps. Nothing on your
+Drive is changed. See
+[A copy of a folder as it was, without the Drive history](#a-copy-of-a-folder-as-it-was-without-the-drive-history).
+
 **The trash.** What is removed from your Drive goes to Proton's trash: files you removed in
 a sync folder, items moved to the trash on the Drive page, and what you removed on your phone
 or in Proton's web app. It stays there, and counts against your Drive's space, until it is
@@ -1254,8 +1260,10 @@ does not, and what to do.
 - **An encrypted folder's header stays on the Drive.** Without it your code opens nothing.
   DA Drive refuses to remove it, puts it back whenever it is gone, and does not delete its
   last copy for good (see **The key** under [Encrypted folders](#encrypted-folders)).
-- **With the [Drive history](#the-drive-history) on, a whole folder can be put back as it
-  was** at a moment you choose, or copied as it was into another folder.
+- **A whole folder can be copied as it was at a moment you choose**, onto a disk of yours,
+  from any computer signed in to your account: see
+  [A copy of a folder as it was, without the Drive history](#a-copy-of-a-folder-as-it-was-without-the-drive-history).
+  With the [Drive history](#the-drive-history) on, it can also be put back in place.
 - **A file from the Drive is never made executable** here, so a harmful program does not
   arrive ready to run through sync.
 
@@ -1278,10 +1286,12 @@ does not, and what to do.
   file, which slows that down and does not stop it.
 - **A second computer is not a backup.** It receives the damage, held above the limit, with
   what was replaced in its Trash.
-- **Without the Drive history, files are put back one at a time** (**Versions…** on the
-  Drive page, and **Restore** in the trash). The history is off unless you turn it on, and
-  is kept on the computer that records it: if that is the computer that was hit, do not
-  count on it.
+- **Without the Drive history, a folder cannot be put back in place.** What there is then is
+  [a copy of it as it was](#a-copy-of-a-folder-as-it-was-without-the-drive-history), made on
+  a disk of yours from Proton's versions and trash, which cannot know what was moved,
+  renamed or deleted for good; and single files (**Versions…** on the Drive page, **Restore**
+  in the trash). The history is off unless you turn it on, and is kept on the computer that
+  records it: if that is the computer that was hit, do not count on it.
 
 **Before anything happens.**
 
@@ -1302,12 +1312,16 @@ does not, and what to do.
 2. Empty nothing: not the Drive's trash, and not the desktop Trash on any computer.
 3. From a computer or phone that was not hit, change your Proton password and end every other
    session in Proton's account settings. That ends a session the program may have taken.
-4. Put the files back from a computer that was not hit. With the Drive history:
-   [put the folder back as it was](#putting-a-folder-back-as-it-was), or
-   [make a copy of it as it was](#a-copy-of-a-folder-as-it-was-in-another-folder) and look at
-   the copy first. Without it: **Versions…** for each file on the Drive page, **Restore** in
-   the trash, and the desktop Trash of your other computers. Do it soon: the versions are
-   kept only as long as your plan says.
+4. Get the files back from a computer that was not hit. Without the Drive history, and from
+   any computer: [a copy of each folder as it was](#a-copy-of-a-folder-as-it-was-without-the-drive-history),
+   made from Proton's own versions and trash onto a disk of yours, with nothing on the Drive
+   changed. With the Drive history:
+   [a copy from the history](#a-copy-of-a-folder-as-it-was-in-another-folder), which also
+   knows what was moved or renamed, or
+   [put the folder back as it was](#putting-a-folder-back-as-it-was) once you have looked at
+   a copy. Single files: **Versions…** on the Drive page, **Restore** in the trash, and the
+   desktop Trash of your other computers. Do it soon: the versions are kept only as long as
+   your plan says.
 5. Check what you got back before anything syncs again. Set the computer that was hit up
    afresh before DA Drive runs on it again.
 
@@ -1538,6 +1552,61 @@ old state before deciding to put the folder itself back.
 - **Open the copy** opens it in the file manager once it is made. **Save the full list…** saves
   every file the copy left out, gave another version or could not fetch (see
   [The full list](#the-full-list)).
+
+#### A copy of a folder as it was, without the Drive history
+
+The copy above needs the Drive history, which is off unless you turned it on, and is kept on
+the computer that recorded it. After an attack that is often the computer you can no longer
+use. So the Drive page can make such a copy from what Proton itself keeps, **on any computer
+signed in to your account**, one set up afterwards included: it needs no Drive history and no
+sync folder.
+
+On the Drive page, select a folder (or select nothing, for the folder you are in) and choose
+**A copy as it was…**. Choose the day and time, and **Choose folder…** for where the copy
+goes, for example a USB stick or a folder outside your sync folders. **Look** takes you to the
+Folders page, where every put-back and copy is shown: it says how many files the copy would
+hold and what it cannot, before anything is fetched. **Make the copy** fetches it into a new
+folder named after the folder and the moment. It can be stopped and taken up again, and
+**Save the full list…** saves every file it left out, with why. **Nothing on your Drive is
+changed**, whatever the look finds.
+
+How it works out what the folder held then, from what Proton says now:
+
+- **A file that has not changed since** (its version was made by then) is copied as it is.
+  It is fetched at the very version it had when you looked, so a file written over while the
+  copy is made still comes as it was.
+- **A file changed since** has its versions listed as its turn comes, and the newest one
+  from before the moment is fetched. If Proton no longer keeps one (it keeps so many
+  versions, for so long, by your plan: the panel says how many for your account), the file is
+  left out and listed, with the date of the oldest version there is. Tick the box under the
+  look to be given that oldest version instead; such files are listed too, as they may not be
+  as they were.
+- **A file made since** was not there then, and is not in the copy. This goes by when Proton
+  says the file itself was made, never by its versions: a file whose older versions are gone
+  is not taken for a new one.
+- **A file moved to the trash since**, as it was by then, is copied from the trash.
+- **What cannot be told is left out and listed, with what to do**, never guessed:
+  - a folder that went to the trash since: what is in a folder in the trash cannot be listed
+    while it is there. Restore the folder (**Open the trash**), then look again;
+  - a file changed since and then moved to the trash: Proton lists no earlier versions of a
+    file in its trash. Restore it, then look again;
+  - a file for which Proton's list of versions is not whole, or gives no time for one of
+    them: which version it had then cannot be told. Its versions are under **Versions…**;
+  - an item that cannot be read or does not check out on this computer.
+- An [encrypted folder](#encrypted-folders) is copied in plain, with its own names, on a
+  computer that has its key: paste your DA Drive code first (Account page), or use **Open
+  with its code…** for a folder with a code of its own.
+
+What it cannot know, which a copy from the Drive history does:
+
+- **What was moved or renamed since.** Such a file is copied where it is, and as it is named,
+  now. Ransomware that renames every file leaves you the right content under the new names.
+- **What was deleted from the Drive for good.** It is not there to be seen.
+- **Exactly what was in each folder.** The times are Proton's word for when each item and
+  version was made, not a record of the folder moment by moment.
+
+A Proton Doc or Sheet has no content here: the copy holds the line that stands for it, and
+its own history is in Proton's editor. Look through a copy before you rely on it.
 
 ## Silent corruption
 

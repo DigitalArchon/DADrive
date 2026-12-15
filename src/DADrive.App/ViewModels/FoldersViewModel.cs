@@ -767,9 +767,11 @@ public sealed partial class FoldersViewModel : PageViewModel
             }
 
             DetachedRestore.SetRestore(state.Settings.JournalEnabled, detached);
-            DetachedRestoreTitle = detached.FolderName is { Length: > 0 } name
-                ? $"{name} (no longer on the sync list)"
-                : "A folder that is no longer on the sync list";
+            DetachedRestoreTitle = detached.FromDrive
+                ? detached.FolderName is { Length: > 0 } onDrive ? $"{onDrive}, on your Drive: a copy as it was, from Proton's versions and trash" : "A folder on your Drive: a copy as it was, from Proton's versions and trash"
+                : detached.FolderName is { Length: > 0 } name
+                    ? $"{name} (no longer on the sync list)"
+                    : "A folder that is no longer on the sync list";
         }
         else
         {

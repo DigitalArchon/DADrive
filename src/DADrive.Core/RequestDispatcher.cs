@@ -274,6 +274,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(await service.SaveRestoreReportAsync(request.Path, request.ReportId, ct));
             }
 
+            case Methods.LookForDriveCopy:
+            {
+                var request = Params<DriveCopyRequest>();
+                service.LookForDriveCopy(request.FolderId, request.MomentUtc, request.CopyTo);
+                return null;
+            }
+
             case Methods.StartCopy:
             {
                 var request = Params<CopyStartRequest>();

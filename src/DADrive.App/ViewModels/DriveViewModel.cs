@@ -335,7 +335,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder)])
+            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
             {
                 OnPropertyChanged(name);
             }
@@ -966,7 +966,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked), nameof(CanCopyAsItWas))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -997,7 +997,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum), nameof(SelectedIsLocked), nameof(CanCopyAsItWas)])
         {
             OnPropertyChanged(name);
         }
@@ -1018,8 +1018,123 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete", "empty" or "visit" (a public link someone gave).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(IsChoosingAlbum), nameof(IsConfirmingDeleteAlbum), nameof(IsUnlockingFolder), nameof(UnlockQuestion))]
+    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(IsChoosingAlbum), nameof(IsConfirmingDeleteAlbum), nameof(IsUnlockingFolder), nameof(UnlockQuestion), nameof(IsPickingAsItWas), nameof(CanCopyAsItWas))]
     public partial string Mode { get; set; } = string.Empty;
+
+    // --- A copy of a folder as it was at an earlier moment, from the versions and the trash Proton keeps.
+
+    /// <summary>
+    /// Called once a look for such a copy has begun: what it finds, the copy's progress and its list are shown where
+    /// every put-back and copy is, on the Folders page.
+    /// </summary>
+    internal Action? CopyLookBegun { get; set; }
+
+    /// <summary>The moment is being chosen for a copy of a folder as it was (<see cref="StartAsItWasCommand"/>).</summary>
+    public bool IsPickingAsItWas => Mode == "as-it-was";
+
+    /// <summary>
+    /// A copy as it was can be made of the folder selected, or with nothing selected of the folder shown: one of the
+    /// user's own Drive that can be read here. (The service says more where it cannot: a locked folder, a file.)
+    /// </summary>
+    public bool CanCopyAsItWas => InOwnFolder && !IsPrompting && Path.Count > 0
+        && (Selection.Count == 0 ? !InLockedFolder : !HasSeveralSelected && Selected is { IsFolder: true, IsHeld: false, IsNotOurs: false, Info.Locked: false });
+
+    /// <summary>The folder the copy is of, taken when the moment began to be chosen: its ID on the Drive and its name.</summary>
+    private (string Id, string Name) _asItWasOf;
+
+    public string AsItWasHeading =>
+        $"A copy of \"{DisplayText.Name(_asItWasOf.Name ?? string.Empty)}\" as it was at an earlier moment, in a folder on this computer. "
+        + "DA Drive works it out from the versions and the trash Proton keeps: it needs no Drive history and no sync folder, so it can be done from any computer. "
+        + "Nothing on your Drive is changed, and you see what the copy would hold before it is made.";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AsItWasWarning))]
+    public partial DateTime? AsItWasDate { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AsItWasWarning))]
+    public partial TimeSpan? AsItWasTime { get; set; }
+
+    /// <summary>The folder on this computer the copy is made in, once chosen.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AsItWasToText))]
+    public partial string? AsItWasTo { get; set; }
+
+    public string AsItWasToText => AsItWasTo is { } place ? $"Into a new folder in {DisplayText.Safe(place)}" : "Choose the folder to make the copy in.";
+
+    /// <summary>What Proton keeps of old versions for the account, as it said; null if it did not.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AsItWasLimitsText), nameof(AsItWasWarning))]
+    public partial VersionLimitsInfo? AsItWasLimits { get; set; }
+
+    public string? AsItWasLimitsText => AsItWasLimits is { } limits && (limits.Days is not null || limits.MaxVersions is not null)
+        ? "Proton keeps " + string.Join(", ", new[]
+        {
+            limits.Days is { } days ? days == 0 ? "no old versions" : $"old versions for {days:N0} {(days == 1 ? "day" : "days")}" : null,
+            limits.MaxVersions is { } most ? $"at most {most:N0} old {(most == 1 ? "version" : "versions")} of a file" : null,
+        }.Where(p => p is not null)) + " for your account. A file changed since the moment you choose can be copied as it was only while Proton still keeps a version from before."
+        : null;
+
+    /// <summary>Said when the moment chosen is longer ago than Proton keeps old versions; null otherwise.</summary>
+    public string? AsItWasWarning => AsItWasLimits?.Days is { } days && AsItWasDate is { } date && date.Date + (AsItWasTime ?? TimeSpan.Zero) < UtcNow().ToLocalTime() - TimeSpan.FromDays(days)
+        ? $"That is longer ago than Proton keeps old versions ({days:N0} {(days == 1 ? "day" : "days")}): files changed since then may have no version from then left. The look says which."
+        : null;
+
+    [RelayCommand]
+    private async Task StartAsItWasAsync()
+    {
+        if (!CanCopyAsItWas)
+        {
+            return;
+        }
+
+        _asItWasOf = Selected is { } folder ? (folder.Info.Id, folder.Name) : (CurrentId, Path[^1].Name);
+        var now = UtcNow().ToLocalTime();
+        AsItWasDate = now.Date;
+        AsItWasTime = new TimeSpan(now.Hour, now.Minute, 0);
+        AsItWasLimits = null;
+        OnPropertyChanged(nameof(AsItWasHeading));
+        Mode = "as-it-was";
+
+        // What Proton keeps of old versions: said, not needed; a look goes on without it.
+        VersionLimitsInfo? limits = null;
+        await TryAsync(async () => limits = await Service.CallAsync<VersionLimitsInfo?>(Methods.VersionLimits));
+        if (IsPickingAsItWas)
+        {
+            AsItWasLimits = limits;
+        }
+    }
+
+    [RelayCommand]
+    private async Task LookAsItWasAsync()
+    {
+        if (!IsPickingAsItWas)
+        {
+            return;
+        }
+
+        if (AsItWasDate is not { } date)
+        {
+            Report("Choose the day the copy is to be of.");
+
+            return;
+        }
+
+        if (AsItWasTo is not { } place)
+        {
+            Report("Choose the folder to make the copy in.");
+
+            return;
+        }
+
+        var local = DateTime.SpecifyKind(date.Date + (AsItWasTime ?? TimeSpan.Zero), DateTimeKind.Local);
+        var of = _asItWasOf.Id;
+        if (await TryAsync(() => Service.CallAsync(Methods.LookForDriveCopy, new DriveCopyRequest(of, local.ToUniversalTime(), place))))
+        {
+            CancelMode();
+            CopyLookBegun?.Invoke();
+        }
+    }
 
     // --- An encrypted folder that does not open with the DA Drive code here (an archive with a code of its own).
 

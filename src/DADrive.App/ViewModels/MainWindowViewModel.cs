@@ -147,6 +147,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
             return Drive.ShowAsync(item.ParentId, item.Id);
         });
+
+        // A copy of a Drive folder as it was is asked for on the Drive page, and shown where every put-back and copy is.
+        Drive.CopyLookBegun = () => SelectedPage = Folders;
         Settings = new SettingsViewModel(service, ShowMessage);
 
         // What the switches of this computer show is read from the user's folders: never on the window's thread.

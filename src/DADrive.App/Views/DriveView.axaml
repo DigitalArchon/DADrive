@@ -111,6 +111,8 @@
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Export as Markdown…" Click="ExportDocument" IsVisible="{Binding SelectedCanExport}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="A copy as it was…" Command="{Binding StartAsItWasCommand}" IsEnabled="{Binding CanCopyAsItWas}" IsVisible="{Binding InOwnFolder}"
+                ToolTip.Tip="A copy of the selected folder (or, with nothing selected, of this folder) as it was at an earlier moment, made on this computer from the versions and the trash Proton keeps. Nothing on your Drive is changed." />
         <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding CanShareHere}" />
         <Button Margin="0,0,8,6" Content="Upload a new version…" Click="UploadSharedVersion" IsVisible="{Binding CanUploadSharedVersion}" />
         <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedCanRename}" IsVisible="{Binding ShowsWriteActions}" />
@@ -298,6 +300,28 @@
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
             <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
             <Button Classes="accent" Content="Open" Command="{Binding ConfirmUnlockFolderCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- A copy of a folder as it was at an earlier moment, from Proton's versions and trash: the moment and the place. -->
+      <Border Classes="notice" IsVisible="{Binding IsPickingAsItWas}">
+        <StackPanel Spacing="10">
+          <TextBlock Classes="wrap" Text="{Binding AsItWasHeading}" />
+          <TextBlock Classes="wrap small muted" Text="{Binding AsItWasLimitsText}" IsVisible="{Binding AsItWasLimitsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <WrapPanel Orientation="Horizontal">
+            <!-- As dates are written everywhere else in DA Drive ("1 Dec 2026"), not in the system's short form. -->
+            <CalendarDatePicker SelectedDate="{Binding AsItWasDate}" SelectedDateFormat="Custom" CustomDateFormatString="d MMM yyyy" Margin="0,0,8,8" />
+            <TimePicker SelectedTime="{Binding AsItWasTime}" ClockIdentifier="24HourClock" Margin="0,0,8,8" />
+          </WrapPanel>
+          <TextBlock Classes="wrap small" Text="{Binding AsItWasWarning}" IsVisible="{Binding AsItWasWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding AsItWasToText}" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose folder…" Click="ChooseAsItWasPlace" />
+          </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Look" Command="{Binding LookAsItWasCommand}" />
           </StackPanel>
         </StackPanel>
       </Border>

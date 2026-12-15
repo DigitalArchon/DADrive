@@ -39,8 +39,17 @@ public sealed partial class DADriveService
     {
         public int FolderId { get; } = folderId;
 
-        /// <summary>The sync folder's name on this computer when it was looked at: what the job is shown by once the folder is off the list.</summary>
-        public string? FolderName { get; } = folderName;
+        /// <summary>
+        /// For a copy of a folder of the Drive from the Drive's own versions (<see cref="LookForDriveCopy"/>): that
+        /// folder. Null for a put-back or a copy of a sync folder from the Drive history.
+        /// </summary>
+        public string? DriveFolderId { get; init; }
+
+        /// <summary>
+        /// The sync folder's name on this computer when it was looked at: what the job is shown by once the folder is
+        /// off the list. For a copy of a Drive folder: that folder's name, once it is read.
+        /// </summary>
+        public string? FolderName { get; set; } = folderName;
 
         /// <summary>Putting back in place, while it runs: waited for (briefly) when its folder is taken off the list.</summary>
         public Task? Run { get; set; }
@@ -48,7 +57,7 @@ public sealed partial class DADriveService
         public DateTime MomentUtc { get; } = momentUtc;
 
         // A report still names the source's files after the user stops syncing that folder.
-        public bool Encrypted { get; } = encrypted;
+        public bool Encrypted { get; set; } = encrypted;
 
         /// <summary>For a copy of the folder as it was: the folder on this computer it is made in (see <see cref="StartCopy"/>).</summary>
         public string? CopyTo { get; } = copyTo;
@@ -386,7 +395,7 @@ public sealed partial class DADriveService
 
         // A copy that did not all arrive can be gone on with only for a folder still on the list: said, where the
         // text offers it, rather than offered and then refused.
-        var listed = _folders.Folders.Any(f => f.Id == job.FolderId);
+        var listed = job.DriveFolderId is not null || _folders.Folders.Any(f => f.Id == job.FolderId);
         var resumable = job.CanResume && job.Stage is "stopped" or "failed";
         var text = resumable && !listed ? job.Text + " The folder it is a copy of is no longer on the sync list, so it cannot be resumed." : job.Text;
         var info = job.Stage == "ready"
@@ -396,6 +405,7 @@ public sealed partial class DADriveService
         return info with
         {
             FolderName = job.FolderName,
+            FromDrive = job.DriveFolderId is not null,
             CopyTo = job.CopyTo,
             CopyPath = job.CopyPath,
             CanResume = resumable && listed,

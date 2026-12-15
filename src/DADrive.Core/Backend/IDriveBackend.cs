@@ -162,6 +162,15 @@ public sealed class DriveVersionList(IReadOnlyList<DriveVersion> versions, bool 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => versions.GetEnumerator();
 }
 
+/// <summary>
+/// When an item was made on the Drive, and for a file which version it has now and when that was made. The Drive's
+/// word, unsigned: used to tell what a folder held at a moment for a copy on this computer, never to change the Drive.
+/// </summary>
+/// <param name="CreatedUtc">When the item itself was made (not its current version); null if the Drive does not say.</param>
+/// <param name="RevisionId">A file's current version; null for a folder.</param>
+/// <param name="RevisionCreatedUtc">When that version was made; null for a folder, or if the Drive does not say.</param>
+public sealed record DriveItemTimes(string Id, DateTime? CreatedUtc, string? RevisionId = null, DateTime? RevisionCreatedUtc = null);
+
 /// <summary>How long, and how many, old versions of a file the Drive keeps for the account; null where it does not say.</summary>
 /// <param name="Days">Old versions are kept this many days (the account's setting, within what its plan allows); 0 keeps none.</param>
 /// <param name="MaxVersions">At most this many old versions of one file are kept, besides its current one.</param>
@@ -174,6 +183,13 @@ public interface IDriveBrowser
 
     /// <summary>How long, and how many, old versions the Drive keeps for this account; null where it cannot say.</summary>
     Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken) => Task.FromResult<VersionLimits?>(null);
+
+    /// <summary>
+    /// When each of the items was made, and each file's current version: in the Drive or in its trash. An item that
+    /// cannot be read is not among the answers. Null where this Drive does not say such things.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, DriveItemTimes>?> ItemTimesAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyDictionary<string, DriveItemTimes>?>(null);
 
     /// <summary>The versions the Drive keeps of a file, the newest first; null where the Drive has none to list.</summary>
     Task<DriveVersionList?> ListVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<DriveVersionList?>(null);

@@ -28,6 +28,9 @@ internal interface IDriveVersions
 
     /// <summary>Writes one version's content to the stream, as Proton stores it for the file (for an encrypted folder: still DA Drive's encryption).</summary>
     Task DownloadAsync(string fileId, string versionId, Stream destination, IProgress<double>? progress, CancellationToken cancellationToken);
+
+    /// <summary>When each item was made, and each file's current version (see <see cref="IDriveBrowser.ItemTimesAsync"/>).</summary>
+    Task<IReadOnlyDictionary<string, DriveItemTimes>> TimesAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -157,6 +160,93 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
 
         // The newest first; the one the file has now at the top whatever its time says.
         return new DriveVersionList([.. listed.OrderByDescending(v => v.Current).ThenByDescending(v => v.CreatedUtc ?? DateTime.MinValue)], whole);
+    }
+
+    /// <summary>How many items' details are asked for in one request: the SDK's own batch.</summary>
+    private const int TimesBatch = 50;
+
+    /// <summary>
+    /// Read with Proton's SDK, which reads an item's details whether it is in use or in the trash, many in one request
+    /// (Proton's sync client gives neither time, and nothing of an item in the trash). An item the SDK refuses (it does
+    /// not check out) fails the whole answer it is in: those are then asked for one by one, and that item left out.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, DriveItemTimes>> TimesAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var client = api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
+        var times = new Dictionary<string, DriveItemTimes>(StringComparer.Ordinal);
+        var uids = new List<(string Id, NodeUid Uid)>(ids.Count);
+        foreach (var id in ids.Distinct(StringComparer.Ordinal))
+        {
+            if (id.Length is > 0 and <= LongestId && NodeUid.TryParse($"{volumeId}~{id}", out var parsed) && parsed is { } uid && IdOf(uid) == id)
+            {
+                uids.Add((id, uid));
+            }
+        }
+
+        foreach (var batch in uids.Chunk(TimesBatch))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = new List<Node>(batch.Length);
+            try
+            {
+                await foreach (var node in client.EnumerateNodesAsync(batch.Select(b => b.Uid).ToAsyncEnumerable(), cancellationToken).ConfigureAwait(false))
+                {
+                    read.Add(node);
+                }
+            }
+            catch (Exception ex) when (ProtonDriveTrash.IsOfOneItem(ex))
+            {
+                read.Clear();
+                foreach (var (_, uid) in batch)
+                {
+                    try
+                    {
+                        if (await client.GetNodeAsync(uid, cancellationToken).ConfigureAwait(false) is { } node)
+                        {
+                            read.Add(node);
+                        }
+                    }
+                    catch (Exception one) when (ProtonDriveTrash.IsOfOneItem(one))
+                    {
+                        // Cannot be read, or does not check out: nothing is said of it.
+                    }
+                }
+            }
+
+            foreach (var node in read)
+            {
+                if (IdOf(node.Uid) is not { } id)
+                {
+                    continue;
+                }
+
+                var revision = (node as FileNode)?.ActiveRevision;
+                var revisionId = revision is null ? null : RevisionIdOf(revision.Uid, id);
+                times[id] = new DriveItemTimes(id, Plausible(node.CreationTime), revisionId, revisionId is null ? null : Plausible(revision!.CreationTime));
+            }
+        }
+
+        return times;
+
+        static DateTime? Plausible(DateTime time) => time.Year is > 2000 and < 9999 ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
+    }
+
+    /// <summary>The item's ID within this account's Drive; null for one of another volume.</summary>
+    private string? IdOf(NodeUid uid)
+    {
+        var text = uid.ToString();
+        var prefix = volumeId + "~";
+
+        return text.StartsWith(prefix, StringComparison.Ordinal) && text.Length - prefix.Length is > 0 and <= LongestId ? text[prefix.Length..] : null;
+    }
+
+    /// <summary>A version's ID as the Drive names it, from the SDK's name for it (volume, file, version); null if it is not this file's.</summary>
+    private string? RevisionIdOf(RevisionUid uid, string fileId)
+    {
+        var text = uid.ToString();
+        var prefix = $"{volumeId}~{fileId}~";
+
+        return text.StartsWith(prefix, StringComparison.Ordinal) && text.Length - prefix.Length is > 0 and <= LongestId ? text[prefix.Length..] : null;
     }
 
     /// <summary>The most a version's download is said to be done before its content has ended.</summary>

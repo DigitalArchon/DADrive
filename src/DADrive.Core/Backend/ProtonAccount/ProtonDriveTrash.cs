@@ -403,7 +403,7 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     }
 
     /// <summary>A failure that is about an item (it cannot be decrypted, or verified), not about reaching Proton.</summary>
-    private static bool IsOfOneItem(Exception exception) =>
+    internal static bool IsOfOneItem(Exception exception) =>
         exception is not (OperationCanceledException or HttpRequestException or TimeoutException or ProtonApiException or IOException);
 
     private TrashedNode? ToTrashed(Node node)

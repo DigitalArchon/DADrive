@@ -33,6 +33,15 @@ happens.
 
 ### Added
 
+- **A copy of a folder as it was, without the Drive history**: on the Drive page, **A copy as it was…** makes a
+  copy of a folder of your Drive as it was at a day and time you choose, in a folder on this computer, from the
+  versions and the trash Proton itself keeps. It needs no Drive history and no sync folder, so it works on any
+  computer signed in to your account, one set up after the others were lost included. Nothing on your Drive is
+  changed. A file unchanged since then is copied as it is; one changed since gets its newest version from
+  before; one moved to the trash since is copied from there; one made since is left out. What cannot be told
+  (a folder in the trash, a file whose versions from before Proton no longer keeps) is left out and listed, with
+  what to do, and never guessed. It cannot know what was moved or renamed since (such a file is copied where it
+  is now) or what was deleted for good. Encrypted folders are copied in plain on a computer that has the code.
 - After a new encrypted folder is made, DA Drive says to **save the recovery sheet again**: the sheet holds a
   folder's header only from when the folder is made, so a sheet saved before does not open it.
 

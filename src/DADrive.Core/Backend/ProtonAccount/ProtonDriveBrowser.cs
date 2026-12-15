@@ -254,6 +254,18 @@ internal sealed class ProtonDriveBrowser(
         return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeTrashDelete(f.Error)))];
     }
 
+    public async Task<IReadOnlyDictionary<string, DriveItemTimes>?> ItemTimesAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        if (versions is null)
+        {
+            return null;
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await versions.TimesAsync(ids, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken)
     {
         if (versions is null)

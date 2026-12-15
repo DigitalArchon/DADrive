@@ -155,6 +155,21 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    /// <summary>Where a copy of a folder as it was is made: a folder on this computer, in which the copy is a new folder of its own.</summary>
+    private async void ChooseAsItWasPlace(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { IsPickingAsItWas: true } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        var chosen = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose where to make the copy", AllowMultiple = false });
+        if (chosen.Count == 1 && chosen[0].TryGetLocalPath() is { } path && model.IsPickingAsItWas)
+        {
+            model.AsItWasTo = path;
+        }
+    }
+
     private async void DownloadVisit(object? sender, RoutedEventArgs e)
     {
         if (Model is not { CanDownloadVisit: true } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
