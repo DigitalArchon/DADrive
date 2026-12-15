@@ -34,8 +34,8 @@ public sealed class DriveCopyTests : IDisposable
         _drive.Dispose();
     }
 
-    /// <summary>A sync folder on the first computer holding the tree, synced; all of it made ten days ago, as far as the Drive says.</summary>
-    private async Task<(DADriveService Service, string Local, string Remote, DateTime Moment)> SyncedTenDaysAgoAsync(SortedDictionary<string, string?> tree)
+    /// <summary>A sync folder on the first computer holding the tree, synced; and a moment after all of it was made, before anything that follows.</summary>
+    private async Task<(DADriveService Service, string Local, string Remote, DateTime Moment)> SyncedBeforeAsync(SortedDictionary<string, string?> tree)
     {
         var service = await _drive.StartServiceAsync();
         var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
@@ -57,9 +57,8 @@ public sealed class DriveCopyTests : IDisposable
         await _drive.WaitUntilAsync(
             async () => service.GetState().Status == OverallStatus.UpToDate && (await RestoreCopySteps.DriveTreeAsync(service, remote)).Count == tree.Count,
             "the folder synced up");
-        DriveCopySteps.MadeEarlier(_drive.Proton.Drive, TimeSpan.FromDays(10));
 
-        return (service, local, remote, DateTime.UtcNow.AddDays(-5));
+        return (service, local, remote, await DriveCopySteps.MomentBetweenAsync(_drive));
     }
 
     [Fact]
@@ -78,7 +77,7 @@ public sealed class DriveCopyTests : IDisposable
             ["keep.txt"] = "untouched",
             ["rename.txt"] = "renamed later",
         };
-        var (a, local, remote, moment) = await SyncedTenDaysAgoAsync(before);
+        var (a, local, remote, moment) = await SyncedBeforeAsync(before);
         await using var _a = a;
         var timesThen = before.Where(p => p.Value is not null).ToDictionary(p => p.Key, p => File.GetLastWriteTimeUtc(Path.Combine(local, p.Key)));
         var atFirst = await a.ListDriveAsync(remote, Ct);
@@ -162,13 +161,14 @@ public sealed class DriveCopyTests : IDisposable
         Assert.Equal(expected, RestoreCopySteps.Snapshot(done.CopyPath!));
 
         // A file that was not changed, or came from the trash, has the time it had; one whose version from then was
-        // fetched has the time that version was made on the Drive (ten days ago, here).
+        // fetched has the time that version was made on the Drive (when it first went up, here).
         foreach (var path in (string[])["keep.txt", "Sub/s.txt", "gone.txt"])
         {
             Assert.InRange(File.GetLastWriteTimeUtc(Path.Combine(done.CopyPath!, path)), timesThen[path].AddSeconds(-1), timesThen[path].AddSeconds(1));
         }
 
-        Assert.InRange(File.GetLastWriteTimeUtc(Path.Combine(done.CopyPath!, "edit.txt")), DateTime.UtcNow.AddDays(-10).AddMinutes(-10), DateTime.UtcNow.AddDays(-10).AddMinutes(10));
+        Assert.InRange(File.GetLastWriteTimeUtc(Path.Combine(done.CopyPath!, "edit.txt")), moment.AddMinutes(-10), moment);
+        Assert.NotInRange(File.GetLastWriteTimeUtc(Path.Combine(done.CopyPath!, "edit.txt")), timesThen["edit.txt"].AddSeconds(-1), timesThen["edit.txt"].AddSeconds(1));
 
         // Nothing on the Drive is other than it was, and nothing was deleted from it.
         Assert.Equal(onDrive, DriveCopySteps.AsTheDriveHasIt(_drive.Proton.Drive));
@@ -195,7 +195,7 @@ public sealed class DriveCopyTests : IDisposable
     [Trait("Attack", "Ransomware")]
     public async Task A_file_whose_versions_from_before_are_no_longer_kept_is_listed_and_given_the_oldest_only_on_the_users_word()
     {
-        var (a, local, remote, moment) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["kept.txt"] = "kept", ["report.txt"] = "the version from then" });
+        var (a, local, remote, moment) = await SyncedBeforeAsync(new(StringComparer.Ordinal) { ["kept.txt"] = "kept", ["report.txt"] = "the version from then" });
         await using var _a = a;
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "a later version, the oldest still kept");
         var report = (await a.ListDriveAsync(remote, Ct)).Single(i => i.Name == "report.txt");
@@ -243,7 +243,7 @@ public sealed class DriveCopyTests : IDisposable
     [Trait("Attack", "Ransomware")]
     public async Task A_file_written_over_and_trashed_is_listed_and_one_saved_again_while_the_copy_is_made_comes_as_it_was_looked_at()
     {
-        var (a, _, remote, moment) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["steady.txt"] = "as it was", ["over.txt"] = "the version from then", ["odd.txt"] = "not to be read later" });
+        var (a, _, remote, moment) = await SyncedBeforeAsync(new(StringComparer.Ordinal) { ["steady.txt"] = "as it was", ["over.txt"] = "the version from then", ["odd.txt"] = "not to be read later" });
         await using var _a = a;
         var web = await _drive.SignInAsync();
         await using var _web = web;
@@ -301,7 +301,7 @@ public sealed class DriveCopyTests : IDisposable
     [Fact]
     public async Task When_items_were_made_is_read_for_all_that_check_out_and_names_the_version_the_listing_does()
     {
-        var (a, _, remote, _) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["one.txt"] = "one", ["two.txt"] = "two", ["bad.txt"] = "bad", ["Sub"] = null });
+        var (a, _, remote, _) = await SyncedBeforeAsync(new(StringComparer.Ordinal) { ["one.txt"] = "one", ["two.txt"] = "two", ["bad.txt"] = "bad", ["Sub"] = null });
         await using var _a = a;
         var web = await _drive.SignInAsync();
         await using var _web = web;
@@ -315,7 +315,7 @@ public sealed class DriveCopyTests : IDisposable
         foreach (var item in listed.Where(i => i.Id != bad.Id))
         {
             var known = times[item.Id];
-            Assert.InRange(known.CreatedUtc!.Value, DateTime.UtcNow.AddDays(-10).AddMinutes(-10), DateTime.UtcNow.AddDays(-10).AddMinutes(10));
+            Assert.InRange(known.CreatedUtc!.Value, DateTime.UtcNow.AddMinutes(-10), DateTime.UtcNow.AddSeconds(1));
             Assert.Equal(item.IsFolder ? null : item.RevisionId, known.RevisionId);
             Assert.Equal(item.IsFolder, known.RevisionCreatedUtc is null);
         }
@@ -373,14 +373,13 @@ public sealed class EncryptedDriveCopyTests : EncryptedFolderSyncBase
         await using var _a = a;
 
         // All of it on the Drive first (not only "up to date", which the folder also says before its first upload
-        // begins): what went up after the times were set back would be made "now", and so after the moment.
+        // begins): what went up after the moment was taken would be made after it.
         await A.WaitUntilAsync(
             async () => a.GetState().Status == OverallStatus.UpToDate
                 && (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).SequenceEqual(["Plans", "gone.txt", "notes.txt"])
                 && (await a.ListDriveAsync((await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Plans").Id, Ct)).Select(i => i.Name).SequenceEqual(["plan.txt"]),
             "the folder on the Drive, all of it");
-        DriveCopySteps.MadeEarlier(A.Proton.Drive, TimeSpan.FromDays(10));
-        var moment = DateTime.UtcNow.AddDays(-5);
+        var moment = await DriveCopySteps.MomentBetweenAsync(A);
 
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "ENCRYPTED BY SOMEONE ELSE");
         File.Delete(Path.Combine(local, "gone.txt"));
@@ -422,21 +421,21 @@ public sealed class EncryptedDriveCopyTests : EncryptedFolderSyncBase
 
 internal static class DriveCopySteps
 {
-    /// <summary>Everything on the stand-in Drive as if it had happened that much earlier: when each item and each version was made, and when what is in the trash went there.</summary>
-    public static void MadeEarlier(FakeDrive drive, TimeSpan ago)
+    /// <summary>
+    /// A moment after everything that is on the Drive so far and before anything made from now on, by the Drive's
+    /// own count of time, which is in whole seconds: it lies in a second of its own. The stand-in's items are left
+    /// with the times they have. (They were first set back by days, as the sync engine watched them: no server changes
+    /// an item's times without a new version of it, and the engine at times took that for the files having been
+    /// edited on the Drive, and then would not upload what the test changed here: one test in a full run.)
+    /// </summary>
+    public static async Task<DateTime> MomentBetweenAsync(ProtonDriveHarness drive)
     {
-        var seconds = (long)ago.TotalSeconds;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        foreach (var node in drive.All)
-        {
-            node.CreateTime -= seconds;
-            node.ModifyTime -= seconds;
-            node.TrashTime -= seconds;
-            foreach (var revision in node.Revisions)
-            {
-                revision.CreateTime = (revision.CreateTime == 0 ? now : revision.CreateTime) - seconds;
-            }
-        }
+        var made = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await drive.WaitUntilAsync(() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() > made + 1, "a second of its own for the moment");
+        var moment = DateTimeOffset.FromUnixTimeSeconds(made + 1).UtcDateTime.AddMilliseconds(500);
+        await drive.WaitUntilAsync(() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() > made + 2, "the second after the moment");
+
+        return moment;
     }
 
     /// <summary>Whether a file has that many versions (not counting one still being uploaded).</summary>
