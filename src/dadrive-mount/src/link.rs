@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The helper's line to DA Drive's service: its standard input and output, one JSON object per line. Only the service
+//! The helper's line to DA Drive's service: its standard input and output, one JSON object per line,
+//! followed by exactly N raw bytes for a range reply with "bytes":N. Only the service
 //! that started the helper holds the other ends, so nothing else can ask anything of it, or be asked.
 //!
 //! Sent to the service:
-//! - `{"fetch":ID,"inode":N,"path":"a/b","pid":P,"program":"name"}`: a program opens a file whose content is not here.
+//! - `{"fetch":ID,"inode":N,"path":"a/b","pid":P,"program":"name","video":true}`: a program opens a file whose content is not here.
+//! - `{"read":ID,"video":OPEN,"offset":N,"size":COUNT}`: read a range from a streaming open.
 //! - `{"empty":ID,"inode":N,"path":"a/b"}`: a program opens such a file only to replace it.
 //! - `{"givenUp":ID}`: the program that asked no longer waits (it was killed, or ended).
 //! - `{"writing":N,"open":true}`: a program has a file open for writing (false: the last one closed it).
@@ -12,6 +14,8 @@
 //!
 //! Sent by the service:
 //! - `{"id":ID,"done":true}`: the file's content is here, and checked.
+//! - `{"id":ID,"video":SIZE}`: read by range until givenUp for this open.
+//! - `{"id":ID,"bytes":N}`: the next N bytes answer a read.
 //! - `{"id":ID,"errno":E}`: it is not, and the program is told E.
 //! - `{"id":ID,"progress":true}`: the fetch goes on (the helper's limit on waiting starts again).
 //! - `{"changed":{"parent":N,"name":"x","inode":M,"gone":false}}`: DA Drive changed the store behind the mount.
@@ -19,7 +23,7 @@
 //! - `{"quit":true}`: unmount and end.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,6 +33,8 @@ use serde_json::{json, Value};
 /// What the service says of one fetch.
 pub enum Answer {
     Done,
+    Video(u64),
+    Data(Vec<u8>),
     Failed(i32),
     Progress,
 }
@@ -194,8 +200,12 @@ impl Link {
     }
 
     /// Asks for a file's content.
-    pub fn fetch(&self, inode: u64, path: &str, pid: u32, program: &str) -> Option<(u64, Receiver<Answer>)> {
-        self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program }))
+    pub fn fetch(&self, inode: u64, path: &str, pid: u32, program: &str, video: bool) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program, "video": video }))
+    }
+
+    pub fn range(&self, video: u64, offset: u64, size: u32) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "read": id, "video": video, "offset": offset, "size": size }))
     }
 
     /// Asks for a file whose content is not here to be made an empty file of the user's (a program replaces it).
@@ -266,7 +276,16 @@ impl Link {
                 continue;
             };
 
-            let answer = if message.get("done").and_then(Value::as_bool) == Some(true) {
+            // Consume the entire payload even if the request has since been given up.
+            let answer = if let Some(length) = message.get("bytes") {
+                let Ok(bytes) = read_bytes(&mut input, length) else {
+                    self.fail_all();
+                    return Ending::LineClosed;
+                };
+                Answer::Data(bytes)
+            } else if let Some(size) = message.get("video").and_then(Value::as_u64) {
+                Answer::Video(size)
+            } else if message.get("done").and_then(Value::as_bool) == Some(true) {
                 Answer::Done
             } else if message.get("progress").and_then(Value::as_bool) == Some(true) {
                 Answer::Progress
@@ -285,6 +304,14 @@ impl Link {
             }
         }
     }
+}
+
+fn read_bytes(input: &mut impl Read, length: &Value) -> io::Result<Vec<u8>> {
+    let count = length.as_u64().filter(|n| *n > 0 && *n <= u64::from(crate::video::MAX_READ))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mut bytes = vec![0; count as usize];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// One line, without its line break, refused when longer than `MOST_LINE`. False at the end of the input.
@@ -319,6 +346,17 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_payload_is_bounded_and_leaves_the_next_header_intact() {
+        let mut input = &b"\x00\n\xff{}\n"[..];
+        assert_eq!(read_bytes(&mut input, &json!(3)).unwrap(), b"\x00\n\xff");
+        assert_eq!(input, b"{}\n");
+        for bad in [json!(-1), json!(0), json!(crate::video::MAX_READ + 1), json!("1")] {
+            assert!(read_bytes(&mut input, &bad).is_err());
+        }
+        assert!(read_bytes(&mut input, &json!(4)).is_err());
+    }
 
     #[test]
     fn requests_are_refused_past_what_is_held_and_a_given_up_one_is_still_said() {

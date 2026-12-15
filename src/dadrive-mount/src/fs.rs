@@ -2,7 +2,7 @@
 
 //! The mount: DA Drive's store of an on-demand folder, passed through as it is, with one exception. A file whose
 //! content is not here yet (a placeholder: an empty file in the store, its Drive size in an extended attribute) shows
-//! its Drive size, and opening it waits until DA Drive has fetched and checked the whole file. Nothing ever reads a
+//! its Drive size, and waits for the checked file, or reads verified video ranges on a separate handle. Nothing reads a
 //! placeholder as a file full of zeros, and nothing sees a file while it is being fetched.
 //!
 //! Every item the kernel knows is held by an `O_PATH` descriptor, so a rename in the store (DA Drive's, or one made
@@ -39,6 +39,7 @@ use crate::announce::Op;
 use crate::link::{Answer, Link};
 use crate::readers::{self, Reader};
 use crate::sys;
+use crate::video::Video;
 
 /// What DA Drive knows of an item (DADrive.Sync.Linux's OnDemandState): `v1`, then words; `p=SIZE:TICKS` while the
 /// content is not here, SIZE and the time (in .NET ticks) being the Drive's.
@@ -101,6 +102,7 @@ impl Budget {
 const FORGET_AT_ONCE: usize = 1024;
 
 struct Handle {
+    video: Option<Video>,
     fd: OwnedFd,
     /// The store inode of a file open for writing through this handle.
     writing: Option<u64>,
@@ -478,13 +480,13 @@ impl Store {
         self.handles.lock().unwrap_or_else(|e| e.into_inner()).get(&fh.0).cloned().ok_or(Errno::EBADF)
     }
 
-    fn add_handle(&self, fd: OwnedFd, flags: i32) -> FileHandle {
+    fn add_handle(&self, fd: OwnedFd, flags: i32, video: Option<Video>) -> FileHandle {
         let id = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let writing = (flags & libc::O_ACCMODE != libc::O_RDONLY).then(|| sys::stat_fd(fd.as_raw_fd()).map(|st| st.st_ino).ok()).flatten();
         if let Some(inode) = writing {
             self.note_writer(inode, true);
         }
-        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Handle { fd, writing }));
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Handle { fd, writing, video }));
         FileHandle(id)
     }
 
@@ -655,19 +657,20 @@ impl Store {
     /// A placeholder is fetched first, on a thread of its own; the kernel thread that asked is free meanwhile.
     fn when_here<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, then: F)
     where
-        F: FnOnce(Result<OwnedFd, Errno>) + Send + 'static,
+        F: FnOnce(Result<(OwnedFd, Option<Video>), Errno>) + Send + 'static,
     {
         // Opened only to be replaced: made an empty file of the user's, with nothing downloaded.
         let replaced = flags & libc::O_TRUNC != 0 && flags & libc::O_ACCMODE != libc::O_RDONLY;
-        self.when_here_or_emptied(req, node, flags, replaced, then);
+        let can_stream = flags & (libc::O_ACCMODE | libc::O_TRUNC | libc::O_CREAT) == libc::O_RDONLY;
+        self.when_here_or_emptied(req, node, flags, replaced, can_stream, then);
     }
 
-    fn when_here_or_emptied<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, replaced: bool, then: F)
+    fn when_here_or_emptied<F>(self: &Arc<Self>, req: &Request, node: Arc<OwnedFd>, flags: i32, replaced: bool, can_stream: bool, then: F)
     where
-        F: FnOnce(Result<OwnedFd, Errno>) + Send + 'static,
+        F: FnOnce(Result<(OwnedFd, Option<Video>), Errno>) + Send + 'static,
     {
         match self.open_present(&node, flags) {
-            Ok(Some(fd)) => return then(Ok(fd)),
+            Ok(Some(fd)) => return then(Ok((fd, None))),
             Ok(None) => {}
             Err(e) => return then(Err(e)),
         }
@@ -696,19 +699,24 @@ impl Store {
         let store = self.clone();
         let pid = req.pid();
         let spawned = std::thread::Builder::new().name("fetch".into()).spawn(move || {
-            let fetched = if replaced { store.empty(&node) } else { store.fetch(&node, pid) };
-            if fetched.is_ok() {
+            let fetched = if replaced { store.empty(&node).map(|_| None) } else { store.fetch(&node, pid, can_stream) };
+            if matches!(fetched, Ok(None)) {
                 // What the kernel holds of the file's attributes is dropped: should the Drive's file have turned out longer
                 // or shorter than it said, the first read is not cut to the size shown before.
                 if let (Some(notifier), Ok(st)) = (store.notifier.get(), sys::stat_fd(node.as_raw_fd())) {
                     let _ = notifier.inval_inode(INodeNo(store.to_kernel(st.st_ino)), -1, 0);
                 }
             }
-            let result = fetched.and_then(|()| match store.open_present(&node, flags) {
-                Ok(Some(fd)) => Ok(fd),
+            let result = fetched.and_then(|video| {
+                if let Some(video) = video {
+                    let fd = sys::reopen(node.as_raw_fd(), libc::O_RDONLY).map_err(errno)?;
+                    if placeholder_size(node.as_raw_fd()) != Some(video.size) {
+                        return Err(Errno::EAGAIN);
+                    }
+                    return Ok((fd, Some(video)));
+                }
                 // Emptied again at once (space freed): the program is told, rather than waiting on.
-                Ok(None) => Err(Errno::EAGAIN),
-                Err(e) => Err(e),
+                store.open_present(&node, flags)?.map(|fd| (fd, None)).ok_or(Errno::EAGAIN)
             });
             store.waiting.fetch_sub(1, Ordering::AcqRel);
             then(result);
@@ -744,7 +752,7 @@ impl Store {
 
     /// Asks the service for a placeholder's content and waits for it: while the service says it is on its way, and
     /// while the program waiting still wants it.
-    fn fetch(&self, node: &OwnedFd, pid: u32) -> Result<(), Errno> {
+    fn fetch(&self, node: &OwnedFd, pid: u32, can_stream: bool) -> Result<Option<Video>, Errno> {
         let Some(path) = self.relative_path(node.as_raw_fd()) else {
             return Err(Errno::ENOENT);
         };
@@ -752,13 +760,18 @@ impl Store {
         // The service is told the program's process (a thread's own name can be anything), for its brake and block list.
         let process = readers::process_of(pid).unwrap_or(pid);
         // The service has not read what was asked of it before: the program is told to try again, as when too many wait.
-        let Some((id, answers)) = self.link.fetch(st.st_ino, &path, process, &readers::name_of(process)) else {
+        let Some((id, answers)) = self.link.fetch(st.st_ino, &path, process, &readers::name_of(process), can_stream) else {
             return Err(Errno::EAGAIN);
         };
         let mut last_word = Instant::now();
         loop {
             match answers.recv_timeout(LOOK_EVERY) {
-                Ok(Answer::Done) => return Ok(()),
+                Ok(Answer::Done) => return Ok(None),
+                Ok(Answer::Video(size)) if can_stream && size <= i64::MAX as u64 => return Video::new(self.link.clone(), id, size).map(Some),
+                Ok(Answer::Data(_) | Answer::Video(_)) => {
+                    self.link.give_up(id);
+                    return Err(Errno::EIO);
+                }
                 Ok(Answer::Failed(code)) => return Err(Errno::from_i32(code)),
                 Ok(Answer::Progress) => last_word = Instant::now(),
                 Err(RecvTimeoutError::Disconnected) => return Err(Errno::EIO),
@@ -789,7 +802,7 @@ impl Store {
         match answers.recv_timeout(Duration::from_secs(30)) {
             Ok(Answer::Done) => Ok(()),
             Ok(Answer::Failed(code)) => Err(Errno::from_i32(code)),
-            Ok(Answer::Progress) | Err(_) => {
+            Ok(_) | Err(_) => {
                 self.link.give_up(id);
                 Err(Errno::EIO)
             }
@@ -1009,7 +1022,7 @@ impl Filesystem for Mount {
             let flags = if size.is_some() { libc::O_WRONLY } else { libc::O_RDONLY };
             // Cut to nothing: emptied, not fetched (truncate(1), a program that saves in place).
             let emptied = size == Some(0);
-            store.when_here_or_emptied(req, node, flags, emptied, move |opened| match opened.and_then(|fd| finish(Some(&fd))) {
+            store.when_here_or_emptied(req, node, flags, emptied, false, move |opened| match opened.and_then(|(fd, _)| finish(Some(&fd))) {
                 Ok(attr) => reply.attr(&TTL, &attr),
                 Err(e) => reply.error(e),
             });
@@ -1152,21 +1165,27 @@ impl Filesystem for Mount {
         };
         let registered = store.clone();
         store.when_here(req, node, flags.0, move |opened| match opened {
-            Ok(fd) => reply.opened(registered.add_handle(fd, flags.0), FopenFlags::empty()),
+            Ok((fd, video)) => {
+                // A stream must never populate the inode's shared page cache with a partial revision.
+                let mode = if video.is_some() { FopenFlags::FOPEN_DIRECT_IO } else { FopenFlags::empty() };
+                reply.opened(registered.add_handle(fd, flags.0, video), mode);
+            }
             Err(e) => reply.error(e),
         });
     }
 
     fn read(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, size: u32, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyData) {
-        let result = self.0.handle(fh).and_then(|handle| {
-            let mut buffer = vec![0u8; size as usize];
-            let length = sys::pread(handle.fd.as_raw_fd(), &mut buffer, offset).map_err(errno)?;
-            buffer.truncate(length);
-            Ok(buffer)
-        });
-        match result {
-            Ok(data) => reply.data(&data),
-            Err(e) => reply.error(e),
+        let handle = match self.0.handle(fh) {
+            Ok(handle) => handle,
+            Err(e) => return reply.error(e),
+        };
+        if let Some(video) = &handle.video {
+            return video.read(offset, size, reply);
+        }
+        let mut buffer = vec![0u8; size as usize];
+        match sys::pread(handle.fd.as_raw_fd(), &mut buffer, offset) {
+            Ok(length) => reply.data(&buffer[..length]),
+            Err(e) => reply.error(errno(e)),
         }
     }
 
@@ -1361,7 +1380,7 @@ impl Filesystem for Mount {
             if flags & libc::O_TRUNC != 0 {
                 cut_to_nothing(&fd, flags)?;
             }
-            Ok((attr, store.add_handle(fd, flags)))
+            Ok((attr, store.add_handle(fd, flags, None)))
         })();
         match result {
             Ok((attr, fh)) => reply.created(&TTL, &attr, Generation(0), fh, FopenFlags::empty()),
@@ -1377,7 +1396,10 @@ impl Filesystem for Mount {
     }
 
     fn lseek(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: i64, whence: i32, reply: ReplyLseek) {
-        match self.0.handle(fh).and_then(|handle| sys::lseek(handle.fd.as_raw_fd(), offset, whence).map_err(errno)) {
+        match self.0.handle(fh).and_then(|handle| match &handle.video {
+            Some(video) => video.seek(offset, whence),
+            None => sys::lseek(handle.fd.as_raw_fd(), offset, whence).map_err(errno),
+        }) {
             Ok(at) => reply.offset(at),
             Err(e) => reply.error(e),
         }

@@ -14,6 +14,7 @@ mod announce;
 mod link;
 mod readers;
 mod sys;
+mod video;
 
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;

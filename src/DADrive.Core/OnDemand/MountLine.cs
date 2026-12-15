@@ -46,7 +46,8 @@ internal sealed class MountLine
     private readonly int _mostChanges;
     private readonly int _mostChangeBytes;
     private readonly Lock _gate = new();
-    private readonly Queue<(long Id, int Errno, long Queued)> _answers = new();
+    private readonly Queue<(long Id, int Errno, long Queued, long VideoSize, ReadOnlyMemory<byte> Data)> _answers = new();
+    private ReadOnlyMemory<byte> _payload;
     private readonly Queue<long> _progress = new();
     private readonly HashSet<long> _progressOf = [];
     private readonly Queue<Change> _changes = new();
@@ -124,7 +125,7 @@ internal sealed class MountLine
     }
 
     /// <summary>The answer to a fetch: done (0), or the error the program is told.</summary>
-    public void Answer(long id, int errno)
+    public void Answer(long id, int errno, long videoSize = 0, ReadOnlyMemory<byte> data = default)
     {
         lock (_gate)
         {
@@ -135,7 +136,7 @@ internal sealed class MountLine
 
             // Word that it goes on, still to be written, says nothing any more.
             _progressOf.Remove(id);
-            _answers.Enqueue((id, errno, Stopwatch.GetTimestamp()));
+            _answers.Enqueue((id, errno, Stopwatch.GetTimestamp(), videoSize, data));
             Start();
         }
     }
@@ -267,6 +268,11 @@ internal sealed class MountLine
         // Never on the caller's thread, even where the stream writes at once.
         await Task.Yield();
         await _output.WriteAsync(_buffer.WrittenMemory).ConfigureAwait(false);
+        if (!_payload.IsEmpty)
+        {
+            await _output.WriteAsync(_payload).ConfigureAwait(false);
+            _payload = default;
+        }
         await _output.FlushAsync().ConfigureAwait(false);
     }
 
@@ -301,7 +307,19 @@ internal sealed class MountLine
         {
             json.WriteStartObject();
             json.WriteNumber("id"u8, answer.Id);
-            if (answer.Errno == 0)
+            if (!answer.Data.IsEmpty)
+            {
+                // Binary follows the newline immediately. This writer finishes it before taking another header.
+                json.WriteNumber("bytes"u8, answer.Data.Length);
+                End(json);
+                _payload = answer.Data;
+                return;
+            }
+            if (answer.VideoSize > 0)
+            {
+                json.WriteNumber("video"u8, answer.VideoSize);
+            }
+            else if (answer.Errno == 0)
             {
                 json.WriteBoolean("done"u8, true);
             }

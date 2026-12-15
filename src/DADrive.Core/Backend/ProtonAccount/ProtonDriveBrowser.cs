@@ -486,6 +486,19 @@ internal sealed class ProtonDriveBrowser(
         return await Sharing().PreviewAsync(uid, token).ConfigureAwait(false);
     }
 
+    internal async Task<VideoReader> OpenMountedVideoAsync(string id, string revision, CancellationToken token)
+    {
+        var client = await clientAsync(token).ConfigureAwait(false);
+        if (IsSharedWithMe(id) || ProtonPhotos.Owns(id)
+            || (await CurrentAsync(client, id, token).ConfigureAwait(false)).RevisionId != revision)
+        {
+            throw new ServiceException("The video has changed. Wait for the folder to sync and open it again.");
+        }
+
+        var uid = Sharing().OwnUid(id);
+        return await Sharing().VideoAsync(uid, $"{uid}~{revision}", token).ConfigureAwait(false);
+    }
+
     internal async Task<VideoBlock> OpenVideoAsync(string id, CancellationToken token)
     {
         var client = await clientAsync(token).ConfigureAwait(false);

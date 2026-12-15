@@ -664,6 +664,15 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>Can a reader receive verified ranges without checking or recording a whole-file checksum?</summary>
+    internal bool CanStream(UInt128 item, UInt128 version)
+    {
+        lock (_lock)
+        {
+            return !_held.ContainsKey(item) && ExpectedContent(item, version) is { Allowed: true, Sha256: null, RecordAfter: false };
+        }
+    }
+
     /// <summary>What a download of this version of a file (null: the version recorded as current) must hold.</summary>
     public ContentExpectation ExpectedContent(UInt128 item, UInt128? version)
     {

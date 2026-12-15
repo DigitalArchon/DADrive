@@ -14,6 +14,21 @@ public sealed class MountLineTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Range_bytes_stay_between_their_header_and_the_next_message()
+    {
+        using var output = new MemoryStream();
+        var line = new MountLine(output, () => { });
+        byte[] binary = [0, 10, 255, 13, 123, 125];
+        line.Answer(4, 0, videoSize: 8L * 1024 * 1024 * 1024);
+        line.Answer(5, 0, data: binary);
+        line.Answer(6, 5);
+        await line.Written.WaitAsync(Ct);
+
+        byte[] expected = [.. "{\"id\":4,\"video\":8589934592}\n{\"id\":5,\"bytes\":6}\n"u8, .. binary, .. "{\"id\":6,\"errno\":5}\n"u8];
+        Assert.Equal(expected, output.ToArray());
+    }
+
+    [Fact]
     public async Task Answers_and_word_that_a_fetch_goes_on_are_written_before_changes_and_that_word_once_for_each_fetch()
     {
         var reader = new Reader(held: true);

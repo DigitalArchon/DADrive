@@ -234,6 +234,10 @@ public sealed class ChangeRecordsTests
         Assert.False(records.ExpectedContent(IdKey.Of("file"), IdKey.Of("v9")).Allowed, "a version no one recorded");
         Assert.Equal(new ContentExpectation(true, null, false), records.ExpectedContent(IdKey.Of("old"), IdKey.Of("v0")));
 
+        Assert.True(records.CanStream(IdKey.Of("old"), IdKey.Of("v0")));
+        Assert.False(records.CanStream(IdKey.Of("file"), IdKey.Of("v1")));
+        Assert.False(records.CanStream(IdKey.Of("file"), IdKey.Of("v9")));
+
         records.ContentDiffers("file", 1, Seen("file", "root", "a.txt", "v1"), "a.txt");
         Assert.False(records.ExpectedContent(IdKey.Of("file"), IdKey.Of("v1")).Allowed, "found not to match once: not downloaded again");
         Assert.Equal(HeldChangeKind.ContentDiffers, Assert.Single(records.Held).Kind);
@@ -349,6 +353,7 @@ public sealed class ChangeRecordsTests
         Assert.True(records.Vouches(Seen("file", "root", "a.txt", "v2")));
         var expected = records.ExpectedContent(IdKey.Of("file"), IdKey.Of("v2"));
         Assert.Equal(new ContentExpectation(true, null, true), expected);
+        Assert.False(records.CanStream(IdKey.Of("file"), IdKey.Of("v2")));
         Assert.DoesNotContain(records.NextFiles().SelectMany(f => f.Entries), e => e.Item == IdKey.Of("file"));
 
         // A download of another version (one accepted before, ending late) records nothing for this one.

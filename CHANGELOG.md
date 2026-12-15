@@ -18,6 +18,9 @@ happens.
 - **Play video** in Drive and Photos starts playback without saving the whole file.
   You can seek ahead, including in an MP4 with its index at the end. Playback needs
   `libmpv.so.2` on this computer.
+- **Files on demand** can stream large videos straight to your usual player.
+  Open a video in your file manager and seek without waiting for the whole download.
+  Choose **Keep on this computer** for offline playback.
 - **View photos** opens a filmstrip with larger verified previews, a full-screen view
   and a slideshow. Arrow keys move between pictures.
 - **Download cache per folder** lets you set a space target for files on demand.

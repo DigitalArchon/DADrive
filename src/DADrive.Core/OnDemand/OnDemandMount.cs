@@ -22,8 +22,8 @@ public sealed record MountOpen(string Path, int ProcessId, string Program);
 /// <summary>
 /// The mount of one folder with files on demand: dadrive-mount, started on the folder's store at the place the user
 /// chose, and the service's side of its line (its standard input and output). A program that opens a file whose content
-/// is not here waits while the store fetches it (<see cref="OnDemandStore.FetchAsync"/>); what the file layer changes in
-/// the store behind the mount is passed on, so that the mount drops what it knew of it.
+/// is not here waits while the store fetches it (<see cref="OnDemandStore.FetchAsync"/>). A read-only video can
+/// instead receive verified ranges. The helper is told of changes to the store so it can invalidate stale entries.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -50,6 +50,9 @@ public sealed class OnDemandMount : IAsyncDisposable
     private readonly string _mountPath;
     private readonly string _helperPath;
     private readonly ILogger _logger;
+    internal OpenMountedVideo? OpenVideo { get; init; }
+    private readonly ConcurrentDictionary<long, MountedVideo> _videos = new();
+    private int _videosClosed;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _fetches = new();
 
     /// <summary>When each fetch under way was asked for (<see cref="Stopwatch.GetTimestamp"/>).</summary>
@@ -218,6 +221,7 @@ public sealed class OnDemandMount : IAsyncDisposable
 
         _store.Changed -= OnStoreChanged;
         _store.MountPath = null;
+        CloseVideos();
         foreach (var fetch in _fetches.Values)
         {
             Cancel(fetch);
@@ -300,6 +304,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             }
             _store.Changed -= OnStoreChanged;
             _store.MountPath = null;
+            CloseVideos();
             foreach (var fetch in _fetches.Values)
             {
                 Cancel(fetch);
@@ -374,6 +379,21 @@ public sealed class OnDemandMount : IAsyncDisposable
             {
                 Cancel(fetch);
             }
+            CloseVideo(given);
+        }
+        else if (message["read"]?.GetValueKind() == JsonValueKind.Number)
+        {
+            var id = message["read"]!.GetValue<long>();
+            if (message["video"] is JsonValue handleNode && handleNode.TryGetValue<long>(out var handle)
+                && message["offset"] is JsonValue offsetNode && offsetNode.TryGetValue<long>(out var offset)
+                && message["size"] is JsonValue sizeNode && sizeNode.TryGetValue<int>(out var size))
+            {
+                _ = Task.Run(() => ReadVideoAsync(id, handle, offset, size));
+            }
+            else
+            {
+                _line?.Answer(id, Errno.Invalid);
+            }
         }
         else if (message["writing"]?.GetValueKind() == JsonValueKind.Number)
         {
@@ -410,14 +430,61 @@ public sealed class OnDemandMount : IAsyncDisposable
 
             _asked[id] = Stopwatch.GetTimestamp();
 
-            _ = FetchAsync(id, new MountOpen(path, pid, program), inode, cancel);
+            var canStream = message["video"]?.GetValueKind() == JsonValueKind.True;
+            _ = FetchAsync(id, new MountOpen(path, pid, program), inode, canStream, cancel);
         }
     }
 
-    private async Task FetchAsync(long id, MountOpen open, ulong inode, CancellationTokenSource cancel)
+    private void CloseVideo(long handle)
+    {
+        if (_videos.TryRemove(handle, out var video)) video.Dispose();
+    }
+
+    private void CloseVideos()
+    {
+        Volatile.Write(ref _videosClosed, 1);
+        foreach (var handle in _videos.Keys) CloseVideo(handle);
+    }
+
+    private async Task ReadVideoAsync(long id, long handle, long offset, int size)
+    {
+        using var cancel = new CancellationTokenSource();
+        if (!_fetches.TryAdd(id, cancel)) return;
+        try
+        {
+            if (_videos.TryGetValue(handle, out var video))
+            {
+                var bytes = await video.ReadAsync(offset, size, cancel.Token).ConfigureAwait(false);
+                cancel.Token.ThrowIfCancellationRequested();
+                if (_videos.ContainsKey(handle))
+                {
+                    _line?.Answer(id, 0, data: bytes);
+                    return;
+                }
+            }
+            _line?.Answer(id, Errno.IO);
+        }
+        catch (Exception ex)
+        {
+            _line?.Answer(id, Errno.IO);
+            if (_videos.TryRemove(handle, out var failed))
+            {
+                failed.Dispose();
+                _logger.LogWarning("A video on the mount could not be read: {ExceptionType}", ex.GetType().Name);
+                Failed?.Invoke(failed.Open, "DA Drive could not verify the next part of the video. Playback stopped.");
+            }
+        }
+        finally
+        {
+            _fetches.TryRemove(id, out _);
+        }
+    }
+
+    private async Task FetchAsync(long id, MountOpen open, ulong inode, bool canStream, CancellationTokenSource cancel)
     {
         // "Done" is said only of a fetch that ended well: whatever else happens, the program is told an error.
         var answer = Errno.IO;
+        long videoSize = 0;
         try
         {
             // Word goes on while the open waits, for the user's answer as for the engine and the bytes.
@@ -428,6 +495,46 @@ public sealed class OnDemandMount : IAsyncDisposable
                 Opened?.Invoke(open, refusal);
 
                 return;
+            }
+
+            if (canStream && OpenVideo is { } start)
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+                limit.CancelAfter(MountedVideo.Limit);
+                var token = limit.Token;
+                var opening = Task.Run(() => start(open, inode, token), token);
+                MountedVideo? video;
+                try
+                {
+                    video = await opening.WaitAsync(token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // A late answer must never take a slot or reach a program that already gave up.
+                    _ = opening.ContinueWith(static task =>
+                    {
+                        if (task.IsCompletedSuccessfully) task.Result?.Dispose();
+                        else _ = task.Exception;
+                    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                    throw;
+                }
+                if (video is not null)
+                {
+                    if (!_videos.TryAdd(id, video))
+                    {
+                        video.Dispose();
+                        return;
+                    }
+                    if (limit.IsCancellationRequested || Volatile.Read(ref _videosClosed) != 0)
+                    {
+                        CloseVideo(id);
+                        return;
+                    }
+                    videoSize = video.Size;
+                    answer = 0;
+                    Opened?.Invoke(open, null);
+                    return;
+                }
             }
 
             var lastWord = Stopwatch.GetTimestamp();
@@ -480,7 +587,7 @@ public sealed class OnDemandMount : IAsyncDisposable
                 }
             }
 
-            _line?.Answer(id, answer);
+            _line?.Answer(id, answer, videoSize);
         }
     }
 

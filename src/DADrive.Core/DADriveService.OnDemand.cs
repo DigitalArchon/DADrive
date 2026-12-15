@@ -266,7 +266,10 @@ public sealed partial class DADriveService
                     (open, ct) => brake.RefuseAsync(open, shown, ct),
                     (open, refusal) => OnFileOpened(shown, open, refusal),
                     OnChanged,
-                    MountHelperPath);
+                    MountHelperPath)
+                {
+                    OpenVideo = (open, inode, ct) => OpenMountedVideoAsync(session, folder, open, inode, ct),
+                };
                 keeper.Failed += (open, why) => OnFetchFailed(shown, open, why);
                 _mounts[folder.Id] = keeper;
 
@@ -1206,12 +1209,18 @@ public sealed partial class DADriveService
     /// what is mounted inside the store, which is not the store's (a folder asked for by name inside such a mount was
     /// opened, and the items in it marked. Review of 12 December, finding 1).
     /// </summary>
-    private static SafeFd OpenInStore(string root, string folder)
+    private static SafeFd OpenInStore(string root, string folder, SyncFolder? expectedRoot = null)
     {
         const int step = Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
         var current = LinuxFs.Open(Libc.AT_FDCWD, root, step, "open");
         try
         {
+            if (expectedRoot is not null && (!LinuxFs.TryGetId(current.Value, out var id, out _) || id != expectedRoot.LocalFolderId
+                || (expectedRoot.LocalFileSystemId != 0 && LinuxFs.GetFileSystemId(current) != expectedRoot.LocalFileSystemId)))
+            {
+                throw new LinuxIoException(Libc.EXDEV, "open");
+            }
+
             var device = LinuxFs.StatRaw(current).Device;
             foreach (var name in Path.GetRelativePath(root, folder).Split('/', StringSplitOptions.RemoveEmptyEntries))
             {

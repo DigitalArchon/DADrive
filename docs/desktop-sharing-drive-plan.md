@@ -460,16 +460,30 @@ and the helper stays small enough to read in one sitting.
   passes everything through, with one exception: the first open of a placeholder waits for the
   service to fetch the file. A separate program because a mount must keep answering when the
   service is busy or gone, and because it can be killed.
-- **An open:** the helper asks the service; the engine downloads into a temporary file; it is
-  checked whole (the signed digest, the blocks, the size limits, as for any download today);
-  only then does it take the placeholder's place, and the open returns. A file that fails is
-  held as today and the reader gets an error.
-- **Video playback** (updated 15 December 2026). The exception applies to **Play video**
-  in Drive and Photos. The mount continues to require a complete download. The SDK
-  checks the signed revision details and the ordered block manifest before supplying
-  any bytes. A seek fetches the block at the requested offset, including a final MP4
-  index. A mismatched block ends the session. A complete sequential pass also checks
-  the signed whole-file SHA-1. No partial content enters the store.
+- **Opening a file.** The helper asks the service. Normally the engine downloads and
+  checks the complete file before the program can read it. A file that fails stays
+  a placeholder and the reader gets an error.
+- **Video playback** (updated 15 December 2026). Both **Play video** and read-only
+  opens of supported videos on the mount use the SDK's verified reader. The general
+  idea of mapping offsets to blocks and reading ahead also appears in
+  [narrrl's read path](https://github.com/narrrl/proton-drive-linux/blob/main/docs/ARCHITECTURE.md#3-read-path).
+  DA Drive uses its own implementation.
+  - The mount checks the calling program first. For an unpinned placeholder larger
+    than 4 MiB, the service checks the store identity, inode and sync state. The sync
+    engine supplies the mapped file and revision. The current Drive revision must
+    match. A known SHA-256 or a requirement to record one still needs a full download.
+  - The SDK checks signed details and the ordered manifest, including the thumbnail
+    boundary, before fetching the first block. The header must identify a supported
+    container. A seek fetches the block at the requested offset. A mismatched block
+    ends the session. A complete sequential pass also checks the signed SHA-1.
+  - The helper reads ranges over its private pipes. Each reply carries at most 1 MiB
+    after a length header. Direct I/O keeps the bytes out of the shared inode page
+    cache. The store receives no partial content. The service limits streaming to
+    eight opens across mounts. Each keeps two recently used blocks and may fetch one
+    more after sequential reads. Closing a handle cancels the outstanding work.
+  - A player that needs a memory-mapped local file may need **Keep on this computer**.
+    Pausing the folder, changing the placeholder or a failed check can end playback.
+    External players choose how to interpret media and handle their own settings.
 - **Optional space target.** At zero all downloads stay until the user frees them.
   With a limit, the service can return an unchanged download to a placeholder. It
   checks the checksum recorded on fetch, the file identity and the mount's open-file
@@ -747,8 +761,10 @@ release):
   the tests that run no engine (the removal gate's rules, the journal's own, the engine's rules,
   a traversal's scheduler).
 - *Video playback* has been tried against the stand-in Drive and Photos. Tests cover
-  a reordered manifest and substituted blocks. The player has also been tried with
-  generated clips using libmpv without a desktop. A live account remains to be tried.
+  a reordered manifest and substituted blocks. The built-in player has been tried
+  with generated clips using libmpv without a desktop. External mpv and FFmpeg
+  have also sought into a generated MP4 through the real mount with its index at the
+  end. Testing streaming with a live account remains to be done.
 - *Size:* the mount was measured over 500,000 placeholders (above, "Measured on a large
   store"), on its own; a Drive of 500,000 items synced by the engine in on-demand mode, through
   the service, has not been.

@@ -339,15 +339,27 @@ on this computer, stays the default.
   by default on Mint, Ubuntu, Fedora and CachyOS). DA Drive keeps its own copy of the folder in
   its data folder (`~/.local/share/dadrive/ondemand/`), which it syncs as any sync folder: what
   you see is that copy.
-- **Opening a file** that is on the Drive only downloads it whole and checks it as every
-  download (the signatures, each block, the size), and only then lets the program read it. The
-  program waits meanwhile, as long as the download takes. A program you close or end while it
-  waits gives the download up; if nothing arrives for a minute, the open fails.
-- **By default a file you opened stays here.** **Keep on this computer** downloads a file, or a whole folder,
-  and keeps what arrives in the folder later; **Free up space** lets go of what was downloaded:
-  the file stays listed, and is downloaded again when it is opened. Both are on the folder's
-  card (for the whole folder), in your file manager's DA Drive menu, and on the command line.
-  Open files and local changes stay here.
+- **Opening a file** usually downloads and checks the whole file before the program
+  can read it. Closing the program while it waits gives up the download. If nothing
+  arrives for a minute, the open fails.
+- **Watching a video in your usual player.** Open the video from the file manager.
+  For a supported video larger than 4 MiB, DA Drive can check the signed block list,
+  fetch the start and let the player ask for the parts it needs. Seeking can skip
+  the middle. DA Drive checks each block before returning any of its bytes. The video
+  stays on the Drive only, even after you watch it all. Closing the player releases
+  the blocks held in memory.
+
+  This applies to programs that open the file for reading, including programs that
+  copy it. It works with MP4, M4V, MOV, Matroska, WebM and MPEG transport streams
+  with a recognised header. The player supplies its own codecs. Opening for editing
+  or checking a whole-file checksum in your change records still needs a full download.
+  If a player needs a local file, choose **Keep on this computer** and reopen the video.
+- **Keeping a file offline.** Ordinary downloads stay here by default.
+  **Keep on this computer** downloads a file or a whole folder and keeps what arrives
+  in the folder later. **Free up space** removes the local copy. The file stays
+  listed and can be opened again when you are online. Both options are on the
+  folder's card (for the whole folder), in your file manager's DA Drive menu and
+  on the command line. Open files and local changes stay here.
 - **Download cache per folder (GiB)** in Settings sets an optional target for each folder
   with files on demand. Zero turns it off. To keep a file available offline regardless of
   the target, choose **Keep on this computer**. A file larger than the target may need
@@ -403,8 +415,8 @@ on this computer, stays the default.
   of empty files.
 
 Encrypted folders and folders shared with you are not offered with files on demand, and will
-not be. To watch a video without waiting for the whole download, use **Play video** on the
-Drive or Photos page. An ordinary file open still waits for the complete, checked file.
+not be. You can also watch videos with **Play video** on the Drive or Photos page
+without setting up a folder with files on demand.
 
 ### The Drive page
 
@@ -1853,7 +1865,13 @@ in your sync folder. So is one that is not as its signed details say: each block
 its uploader made it, and the whole file as long, and with the same SHA-1. (The block list's
 signature covers a picture's thumbnails and then its blocks, in one run, so without this a
 server could list a thumbnail as the first block and have it put in front of the file.) This
-holds for every download: sync, the Drive page, and an earlier version.
+holds for downloads by sync, downloads from the Drive page and downloads of earlier versions.
+
+**Streaming video** checks the signed manifest and the size and hash of each block
+it reads. A complete sequential pass also checks the signed whole-file SHA-1.
+After a seek, DA Drive cannot check a checksum covering parts it never received.
+If a later block fails a check, the player may already have shown earlier verified
+blocks. DA Drive stops the stream and leaves the file on the Drive.
 
 **The network is fixed.** Every request goes over HTTPS to `proton.me` or a subdomain of it,
 whatever address the server hands out for file blocks. Anything else is refused before it is

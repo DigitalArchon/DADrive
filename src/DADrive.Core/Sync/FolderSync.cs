@@ -1178,6 +1178,13 @@ public sealed class FolderSync : IAsyncDisposable
         }
     }
 
+    internal async Task<(string Id, string Revision)?> SyncedRevisionAsync(long fileId, long size, DateTime time, CancellationToken token)
+    {
+        if (_agent is not { } agent) return null;
+        var result = await QueryAsync(agent, a => a.GetSyncedRevisionAsync((LocalVolumeId, fileId), size, time, token)).ConfigureAwait(false);
+        return ReferenceEquals(_agent, agent) ? result : null;
+    }
+
     /// <summary>
     /// The Drive item that a file or folder inside this sync folder is synced with, as the engine has it. Null when
     /// it has none for it (not synced yet, not in the folder, or the engine is not running), or when the path cannot

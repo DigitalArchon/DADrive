@@ -1,0 +1,71 @@
+# DA Drive: read the revision that the engine mapped to one synced placeholder. No path or latest-version fallback.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -553,6 +553,28 @@
+         _fileSyncStateHandler?.Dispose();
+     }
+
++    /// <summary>DA Drive: copy just the file identity and content metadata while on the adapter scheduler.</summary>
++    public Task<(LooseCompoundAltIdentity<TAltId> AltId, long Version, string? Revision, long Size, DateTime Time)?> GetSyncedFileAsync(
++        TId id,
++        CancellationToken cancellationToken)
++    {
++        return SyncScheduler.Schedule<(LooseCompoundAltIdentity<TAltId>, long, string?, long, DateTime)?>(
++            () =>
++            {
++                var node = _adapterTreeRepository.NodeById(id);
++                if (node is null || node.Type != Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.File
++                    || (node.Status & AdapterNodeStatus.DirtyMask) != 0
++                    // Only the local replica maintains this flag. The engine tracks both sides.
++                    || (_syncedStateHandler is not null && !node.Status.HasFlag(AdapterNodeStatus.Synced)))
++                {
++                    return null;
++                }
++
++                return (node.AltId, node.ContentVersion, node.RevisionId, node.Size, node.LastWriteTime);
++            },
++            cancellationToken);
++    }
++
+     public Task<LooseCompoundAltIdentity<TAltId>?> GetNodeAltIdByIdOrDefaultAsync(TId id, CancellationToken cancellationToken)
+     {
+         return SyncScheduler.Schedule(() => _adapterTreeRepository.NodeById(id)?.AltId, cancellationToken);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+@@ -285,6 +285,33 @@
+         return true;
+     }
+
++    /// <summary>DA Drive: the remote revision matching a local placeholder, only while both replicas agree.</summary>
++    public async Task<(string Id, string Revision)?> GetSyncedRevisionAsync(
++        LooseCompoundAltIdentity<long> localAltId,
++        long size,
++        DateTime time,
++        CancellationToken cancellationToken)
++    {
++        if (await _localAdapter.GetNodeIdByAltIdOrDefaultAsync(localAltId, cancellationToken).ConfigureAwait(false) is not { } localId
++            || await _localAdapter.GetSyncedFileAsync(localId, cancellationToken).ConfigureAwait(false) is not { } local
++            || !local.AltId.Equals(localAltId) || local.Size != size || local.Time != time)
++        {
++            return null;
++        }
++
++        var states = await _syncEngine.GetSyncStatesAsync(Replica.Local, [localId], cancellationToken).ConfigureAwait(false);
++        if (!states[0].Synced || states[0].Pending
++            || await _syncEngine.GetMappedNodeIdOrDefaultAsync(Replica.Local, localId, cancellationToken).ConfigureAwait(false) is not { } remoteId
++            || await _remoteAdapter.GetSyncedFileAsync(remoteId, cancellationToken).ConfigureAwait(false) is not { } remote
++            || remote.Version != local.Version || remote.Size != size
++            || remote.AltId.ItemId is not { Length: > 0 } id || remote.Revision is not { Length: > 0 } revision)
++        {
++            return null;
++        }
++
++        return (id, revision);
++    }
++
+     public async Task<LooseCompoundAltIdentity<string>?> GetRemoteIdFromLocalIdOrDefaultAsync(
+         LooseCompoundAltIdentity<long> localAltId,
+         CancellationToken cancellationToken)

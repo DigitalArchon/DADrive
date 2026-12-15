@@ -10,7 +10,7 @@ namespace DADrive.Core.Backend.ProtonAccount;
 
 /// <summary>
 /// A playback belongs to one signed-in browser, never to a path. A seek never resolves a name or switches
-/// revisions. Only the player gets these blocks. The store, change records and downloads still require whole files.
+/// revisions. The player and read-only video handles can request these blocks. The store, change records and downloads still require whole files.
 /// </summary>
 internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnlyMemory<byte> sha1)
 {
@@ -39,7 +39,15 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
         }
     }
 
-    public async Task<VideoBlock> ReadAsync(long position, CancellationToken token)
+    public async Task<VideoBlock> ReadAsync(long position, CancellationToken token) =>
+        await ReadBlockAsync(position, token).ConfigureAwait(false)
+            ?? throw new ServiceException("This format cannot be streamed. Download the file to play it.");
+
+    // A genuine, checked first block of an unsupported type may go back through normal hydration.
+    // Authentication failures propagate to the caller, including when probing a new handle.
+    internal Task<VideoBlock?> ProbeAsync(CancellationToken token) => ReadBlockAsync(0, token);
+
+    private async Task<VideoBlock?> ReadBlockAsync(long position, CancellationToken token)
     {
         lock (_lock)
         {
@@ -57,7 +65,11 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
             if (index < 0) index = ~index - 1;
             var bytes = await media.ReadBlock(index, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            _format ??= Identify(bytes) ?? throw new ServiceException("This format cannot be streamed. Download the file to play it.");
+            if ((_format ??= Identify(bytes)) is not { } format)
+            {
+                Close();
+                return null;
+            }
 
             // Keep the additional whole-file check for a sequential pass. Seeks rely on the signed block list.
             var start = media.Offsets[index];
@@ -82,7 +94,7 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
             {
                 if (_closed) throw new ServiceException("This playback has ended.");
             }
-            return new VideoBlock(_session, media.Offsets[^1], _format, start, bytes);
+            return new VideoBlock(_session, media.Offsets[^1], format, start, bytes);
         }
         catch
         {

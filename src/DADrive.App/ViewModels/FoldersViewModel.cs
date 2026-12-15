@@ -234,7 +234,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public string? OnDemandText => Info.OnDemand switch
     {
         null => null,
-        { Mount: MountState.Mounted } => "Files on demand: everything in the Drive folder is listed here, and a file is downloaded when a program opens it.",
+        { Mount: MountState.Mounted } => "All files are listed here and download when you open them. Supported videos can play directly from your Drive.",
         { Mount: MountState.Starting } => "Files on demand: being mounted…",
         { Mount: MountState.Ejected } => "Files on demand: unmounted outside DA Drive. Mount it again to see its files here.",
         { Mount: MountState.Failed, Problem: { } problem } => $"Files on demand: not mounted. {problem}",
@@ -1058,7 +1058,7 @@ public sealed partial class FoldersViewModel : PageViewModel
                 // Nothing to compare: the place is empty, and the service says so when it is not.
                 PreviewProblem = null;
                 PreviewText = $"Everything in \"{DisplayText.Name(ChosenLabel)}\" is listed in this folder, with its size and date, and nothing is downloaded yet. "
-                    + "A file is downloaded, and checked whole, when a program opens it; it then stays here until you free up its space. What you save or change here goes up as in any sync folder.\n\n"
+                    + "Opening a file usually downloads and checks it in full. Large videos can play directly from your Drive. Choose Keep on this computer to watch offline. What you save or change here goes up as in any sync folder.\n\n"
                     + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
                     + "Showing the folder needs your distribution's fuse3 package.";
                 CanAdd = true;

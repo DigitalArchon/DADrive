@@ -45,6 +45,8 @@ internal sealed class MountKeeper : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private OnDemandMount? _mount;
 
+    internal OpenMountedVideo? OpenVideo { get; init; }
+
     public MountKeeper(OnDemandStore store, string mountPath, ILogger logger, Func<MountOpen, CancellationToken, Task<string?>> refuse, Action<MountOpen, string?> opened, Action changed, string? helperPath = null)
     {
         _store = store;
@@ -103,7 +105,7 @@ internal sealed class MountKeeper : IAsyncDisposable
                 _changed();
             }
 
-            var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse };
+            var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse, OpenVideo = OpenVideo };
             mount.Opened += _opened;
             mount.Failed += (open, why) => Failed?.Invoke(open, why);
             try
