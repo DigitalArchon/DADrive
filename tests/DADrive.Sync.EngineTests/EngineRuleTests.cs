@@ -30,10 +30,11 @@ public sealed class EngineRuleTests
     public void The_temporary_names_left_out_are_the_engines(string name, bool isFolder)
     {
         var filterType = Type.GetType("Proton.Drive.Sdk.Sync.Adapter.UpdateDetection.ItemExclusionFilter, Proton.Drive.Sdk.Sync.Adapter", throwOnError: true)!;
-        var filter = Activator.CreateInstance(filterType, [(IReadOnlyCollection<string>)[]])!;
-        var method = filterType.GetMethods().Single(m => m.Name == "ShouldBeIgnored" && m.GetParameters().Length == 4);
+        // With no rules of the user's (patch 0039 adds them, and the folder's place for them): the engine's own only.
+        var filter = Activator.CreateInstance(filterType, [(IReadOnlyCollection<string>)[], null])!;
+        var method = filterType.GetMethods().Single(m => m.Name == "ShouldBeIgnored" && m.GetParameters().Length == 5);
         var placeholderState = Enum.ToObject(method.GetParameters()[2].ParameterType, 0);
-        var engine = (bool)method.Invoke(filter, [name, isFolder ? FileAttributes.Directory : FileAttributes.Normal, placeholderState, false])!;
+        var engine = (bool)method.Invoke(filter, [name, isFolder ? FileAttributes.Directory : FileAttributes.Normal, placeholderState, false, null])!;
 
         Assert.Equal(engine, NeverSynced.IsLeftOutByTheEngine(name, isFolder));
     }

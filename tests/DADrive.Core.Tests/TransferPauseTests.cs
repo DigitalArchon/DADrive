@@ -221,7 +221,9 @@ public sealed class TransferPauseTests : HostileServerTestsBase
         gate.Request(true);
         await paused.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         gate.Request(false);
-        await WaitAsync(() => { lock (states) return states.Contains(PauseState.Resuming); });
+
+        // (The state says "resuming" a moment before the place is asked for: waited for both, not the first alone.)
+        await WaitAsync(() => { lock (states) lock (events) return states.Contains(PauseState.Resuming) && events.Count == 2; });
         lock (events) Assert.Equal(["gave up its place", "asked for a place"], events);
 
         // Not resumed until it has a place; then it runs again, and ends.
