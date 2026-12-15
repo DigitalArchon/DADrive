@@ -709,16 +709,20 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         var forged = Web.Folder.Combine(FolderHeader.FileName);
         await File.WriteAllBytesAsync(forged, FolderHeader.Seal(DADriveCode.Parse(code)!, FolderKey.New()), Ct);
         var forgedBytes = await File.ReadAllBytesAsync(forged, Ct);
-        for (var round = 0; Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) != true; round++)
+        // Counted: the times the forged header got there. A header found gone (between the two steps below) is put
+        // back however often, and is not one of them.
+        for (int changed = 0, round = 0; Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) != true; round++)
         {
-            Assert.True(round < 6, "DA Drive went on putting the header back");
+            Assert.True(changed < 6, "DA Drive went on putting the header back over the changed one");
+            Assert.True(round < 30, "the forged header never got there");
             try
             {
                 var current = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
                 await web.Browser.TrashAsync(current.Id, Ct);
                 await web.Browser.UploadAsync(forged, folder.RemoteFolderId, null, Ct);
+                changed++;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && round < 5)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // DA Drive put its header back between the two steps (it looks every second or two here): once more.
                 continue;

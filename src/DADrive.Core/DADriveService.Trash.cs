@@ -98,7 +98,8 @@ public sealed partial class DADriveService
 
     /// <summary>
     /// Deletes items in the Drive's trash for good: each only if it is in the trash as the trash was shown with it, read
-    /// afresh just before, and only if no sync folder of this computer is it or is in it.
+    /// afresh just before, and only if no sync folder of this computer is it or is in it. The header file of an
+    /// encrypted folder whose key is here is deleted only if the folder has a header in place.
     /// </summary>
     /// <remarks>
     /// Public beta review of 7 December, second check: an item was deleted on the strength of having been shown, though
@@ -109,12 +110,16 @@ public sealed partial class DADriveService
     /// </remarks>
     public async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        var asked = ListedInTrash(ids);
+        var asked = ListedInTrash(ids, out var headerNamed);
         Dictionary<string, ListedTrash> shown;
         lock (_lock)
         {
             shown = asked.ToDictionary(id => id, id => _listedInTrash[id], StringComparer.Ordinal);
         }
+
+        // An encrypted folder's header that is in the trash (removed in Proton's web app, or by the server) is not
+        // deleted for good while the folder has no other: see OnlyHeadersAsync.
+        var onlyHeaders = headerNamed.Count > 0 ? await OnlyHeadersAsync(headerNamed, cancellationToken).ConfigureAwait(false) : [];
 
         // As each is now: still in the trash, put there when it was as shown.
         var now = await Browse(browser => browser.TrashedNowAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false)
@@ -149,6 +154,10 @@ public sealed partial class DADriveService
                 kept.Add(new TrashFailureInfo(id, synced.RemoteFolderId == id
                     ? $"That Drive folder is synced with {synced.LocalPath} on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page)."
                     : $"It holds the Drive folder synced with {synced.LocalPath} on this computer. Restore it to sync again, or take that folder off the list of sync folders first (Folders page)."));
+            }
+            else if (onlyHeaders.TryGetValue(id, out var onlyHeader))
+            {
+                kept.Add(new TrashFailureInfo(id, onlyHeader));
             }
             else if (unknownAbove && shown[id].IsFolder)
             {

@@ -68,11 +68,22 @@ public sealed partial class DADriveService
     /// <summary>What is said on an encrypted folder's card of its header, when something had to be done about it; and whether that is still to be done.</summary>
     private readonly Dictionary<int, (string Text, bool Unsettled)> _headerNotices = [];
 
-    /// <summary>How many times each folder's header was put back on the Drive since the service started.</summary>
+    /// <summary>How many times each folder's header was put back over another on the Drive since the service started.</summary>
     private readonly Dictionary<int, int> _headerPutBack = [];
 
-    /// <summary>How many times a header is put back before DA Drive stops: something else keeps changing it.</summary>
+    /// <summary>
+    /// How many times a header is put back over one that does not give the folder's key before DA Drive stops: something
+    /// else keeps changing it, and two computers do not write over each other's header for ever.
+    /// </summary>
     private const int HeaderPutBackAtMost = 3;
+
+    /// <summary>
+    /// How many times each folder's header was found gone from the Drive and put back since the service started, and
+    /// when it last was (a tick count). A header that is gone is always put back: no computer of the user's removes one,
+    /// so there is nobody to give way to, and without it the code alone opens nothing. Only the time left between two
+    /// tries grows (<see cref="HeaderPauseAfter"/>).
+    /// </summary>
+    private readonly Dictionary<int, (int Times, long At)> _headerGonePutBack = [];
 
     /// <summary>How long after a reason to look at a header the look is taken: several reasons in a row make one look.</summary>
     private static readonly TimeSpan HeaderCheckDelay = TimeSpan.FromSeconds(2);
@@ -494,6 +505,7 @@ public sealed partial class DADriveService
             if (forget)
             {
                 _headerPutBack.Clear();
+                _headerGonePutBack.Clear();
             }
         }
 
@@ -882,6 +894,7 @@ public sealed partial class DADriveService
             _notOursShown.Remove(removed.Id);
             _headerNotices.Remove(removed.Id);
             _headerPutBack.Remove(removed.Id);
+            _headerGonePutBack.Remove(removed.Id);
         }
 
         _insideOf.Clear();
@@ -1632,6 +1645,7 @@ public sealed partial class DADriveService
         IDriveBackend? backend;
         DADriveCode? code;
         int putBack;
+        (int Times, long At) gone;
         lock (_lock)
         {
             folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId && f.Encrypted);
@@ -1639,6 +1653,7 @@ public sealed partial class DADriveService
             backend = _backendReady ? _backend : null;
             code = _code;
             putBack = _headerPutBack.GetValueOrDefault(folderId);
+            gone = _headerGonePutBack.GetValueOrDefault(folderId);
         }
 
         if (folder is null || kept is null || backend is null)
@@ -1686,24 +1701,44 @@ public sealed partial class DADriveService
                 }
             }
 
-            if (putBack >= HeaderPutBackAtMost)
+            if (found is not null && putBack >= HeaderPutBackAtMost)
             {
                 // Something keeps undoing it: another computer that holds another key for this folder, or the server.
-                Say($"This folder's header file on the Drive keeps going missing or being changed after DA Drive puts this computer's copy back ({putBack} times since DA Drive started), so it is no longer put back. Keep the recovery sheet (Account, DA Drive code) somewhere safe: it holds this header. If another of your computers syncs this folder, check that it shows the same four letters for the code.", unsettled: true);
+                Say($"This folder's header file on the Drive keeps being changed after DA Drive puts this computer's copy back ({putBack} times since DA Drive started), so it is no longer put back over the one that is there. Keep the recovery sheet (Account, DA Drive code) somewhere safe: it holds this header. If another of your computers syncs this folder, check that it shows the same four letters for the code.", unsettled: true);
 
                 return every;
+            }
+
+            var left = found is null && gone.Times > 0 ? HeaderPauseAfter(gone.Times, every) - System.Diagnostics.Stopwatch.GetElapsedTime(gone.At) : TimeSpan.Zero;
+            if (left > TimeSpan.Zero)
+            {
+                // Gone again soon after it was put back: something is taking it away. It is put back every time, with
+                // longer left between two tries each time, so that whatever removes it cannot have DA Drive upload
+                // without end.
+                Say($"This folder's header file is gone from the Drive again, after DA Drive put it back {Times(gone.Times)} since it started: something keeps removing it (in Proton's web app, another program with your Proton account, or the server). DA Drive puts this computer's copy back again in about {Roughly(left)}, and goes on doing so. Without the header your code alone cannot open the folder: keep the recovery sheet (Account, DA Drive code) somewhere safe.", unsettled: true);
+
+                return left;
             }
 
             await UploadAsync(drive, folder.RemoteFolderId, found?.File, FolderHeader.FileName, kept.Header, limit.Token).ConfigureAwait(false);
             var when = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
             lock (_lock)
             {
-                _headerPutBack[folderId] = putBack + 1;
+                if (found is null)
+                {
+                    _headerGonePutBack[folderId] = (gone.Times + 1, System.Diagnostics.Stopwatch.GetTimestamp());
+                }
+                else
+                {
+                    _headerPutBack[folderId] = putBack + 1;
+                }
             }
 
             Say(
                 found is null
-                    ? $"This folder's header file was gone from the Drive (removed on the web, or by the server). DA Drive put it back from this computer's copy on {when} UTC: without it your code alone could not open the folder."
+                    ? gone.Times == 0
+                        ? $"This folder's header file was gone from the Drive (removed on the web, or by the server). DA Drive put it back from this computer's copy on {when} UTC: without it your code alone could not open the folder."
+                        : $"This folder's header file was gone from the Drive again: DA Drive put it back from this computer's copy on {when} UTC, {Times(gone.Times + 1)} now since it started. Something keeps removing it (in Proton's web app, another program with your Proton account, or the server). Keep the recovery sheet (Account, DA Drive code) somewhere safe: without the header your code alone cannot open the folder."
                     : $"This folder's header file on the Drive had been changed, not by DA Drive. DA Drive put this computer's copy back on {when} UTC.",
                 unsettled: false);
             _logger.LogWarning("The header of encrypted sync folder {FolderId} was {What} on the Drive; this computer's copy was put back", folderId, found is null ? "missing" : "changed");
@@ -1766,6 +1801,120 @@ public sealed partial class DADriveService
     }
 
     private TimeSpan HeaderRetry => _folderOptions.EncryptedHeaderRetry ?? HeaderRetryAfter;
+
+    /// <summary>How long deleting for good waits for a look at whether an encrypted folder has its header in place.</summary>
+    private static readonly TimeSpan HeaderInPlaceLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Of the files in the Drive's trash that have the header's name, those that are not to be deleted for good, each
+    /// with why: the folder it was in is an encrypted folder whose key is on this computer, and that folder has no
+    /// header in place on the Drive that gives its key (or whether it has could not be read). Such a file may be the
+    /// folder's only header: without it, and with this computer's keys gone, only a recovery sheet opens the folder.
+    /// Restore puts it back; once the folder has its header again (restored, or put back by
+    /// <see cref="LookAtHeaderAsync"/>), a copy left in the trash is deleted like anything else.
+    /// </summary>
+    /// <param name="headerNamed">The files with the header's name, each with the folder it was in.</param>
+    private async Task<Dictionary<string, string>> OnlyHeadersAsync(IReadOnlyDictionary<string, string> headerNamed, CancellationToken cancellationToken)
+    {
+        var keep = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var inFolder in headerNamed.GroupBy(named => named.Value, named => named.Key, StringComparer.Ordinal))
+        {
+            KeptEncryptedFolder? kept;
+            IDriveBackend? backend;
+            DADriveCode? code;
+            lock (_lock)
+            {
+                kept = _encrypted.GetValueOrDefault(inFolder.Key);
+                backend = _backendReady ? _backend : null;
+                code = _code;
+            }
+
+            if (kept is null)
+            {
+                // Not an encrypted folder this computer has the key of: nothing is known of the file here.
+                continue;
+            }
+
+            bool? inPlace = null;
+            if (backend is not null)
+            {
+                try
+                {
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    limit.CancelAfter(HeaderInPlaceLimit);
+                    var look = InPlaceAsync(RawClient(backend), kept, code, inFolder.Key, limit.Token);
+
+                    // Not waited for past its limit, whatever the request does with its cancellation.
+                    inPlace = await look.WaitAsync(HeaderInPlaceLimit + TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogInformation("Whether an encrypted folder has its header in place could not be read before deleting for good: {ExceptionType}", ex.GetType().Name);
+                }
+            }
+
+            if (inPlace == true)
+            {
+                continue;
+            }
+
+            foreach (var id in inFolder)
+            {
+                keep[id] = inPlace is null
+                    ? "This is the header file of one of your encrypted folders, and whether that folder has its header in place on the Drive could not be read just now. It was not deleted: without a header your code alone cannot open the folder. Try again in a moment."
+                    : "This is the header file of one of your encrypted folders, and that folder has no header in place on the Drive now. It was not deleted: without it your code alone cannot open the folder. Restore it instead. (To remove the whole encrypted folder, take it off the list on the Folders page and move the folder itself to the trash.)";
+            }
+        }
+
+        return keep;
+
+        static async Task<bool> InPlaceAsync(IFileSystemClient<string> drive, KeptEncryptedFolder kept, DADriveCode? code, string folderId, CancellationToken cancellationToken)
+        {
+            if (await ReadHeaderAsync(drive, folderId, cancellationToken).ConfigureAwait(false) is not { } onDrive)
+            {
+                return false;
+            }
+
+            if (onDrive.Content.AsSpan().SequenceEqual(kept.Header))
+            {
+                return true;
+            }
+
+            try
+            {
+                // Another of the user's computers may have put its copy there: other bytes, the same key.
+                return code is not null && FolderHeader.Open(code, onDrive.Content, cancellationToken).Matches(kept.Folder.Key);
+            }
+            catch (FolderHeaderException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// How long after a header was put back in place of one that was gone it is put back again, if it is gone again:
+    /// as long as a failed try waits the first time, twice that the next, and so on up to the time between two looks
+    /// with no reason to. A header gone once in a while is back at once; one taken away over and over costs a few
+    /// uploads a day.
+    /// </summary>
+    /// <param name="times">How many times it was put back so far.</param>
+    private TimeSpan HeaderPauseAfter(int times, TimeSpan every)
+    {
+        var pause = HeaderRetry * Math.Pow(2, Math.Clamp(times - 1, 0, 16));
+
+        return pause < every ? pause : every;
+    }
+
+    private static string Times(int times) => times == 1 ? "once" : times == 2 ? "twice" : $"{times} times";
+
+    /// <summary>A wait in words: to the minute, or the hour.</summary>
+    private static string Roughly(TimeSpan wait) => wait switch
+    {
+        _ when wait < TimeSpan.FromSeconds(90) => "a minute",
+        _ when wait < TimeSpan.FromMinutes(90) => $"{Math.Round(wait.TotalMinutes):0} minutes",
+        _ => $"{Math.Round(wait.TotalHours):0} hours",
+    };
 
     /// <summary>The Drive page's view of encrypted folders, for the session signed in.</summary>
     private BrowsingEncryptedFolders? _browsing;

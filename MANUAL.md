@@ -680,7 +680,8 @@ rather than show a trash that looks whole.
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
   a sync folder that is on this computer's list is not deleted while it is on the list, nor
   is a folder in the trash that holds one: restore it, or take the sync folder off the list
-  first. Just before deleting, DA Drive reads each item afresh: one put back and moved to
+  first. Nor is the header file of an [encrypted folder](#encrypted-folders) of this
+  computer's, while that folder has no header in place: restore it. Just before deleting, DA Drive reads each item afresh: one put back and moved to
   the trash again since it was shown (from another computer, say, with more in it by then)
   is not deleted, and DA Drive says to open the trash again and look. Proton keeps the time
   an item went to the trash to the second, so this cannot tell apart an item put back and
@@ -1788,9 +1789,21 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   is removed from the Drive or replaced there, DA Drive puts its copy back and says so on the
   folder's card. It looks when the folder's sync starts, when the Drive reports a change to
   the header, and every few hours. If it cannot put the header back, the card says that
-  too, and it keeps trying. If the header keeps being changed after it is put back (three
-  times since DA Drive started), DA Drive stops and says so: check that your other
-  computers show the same four letters for the code.
+  too, and it keeps trying. A header that is gone is put back every time, however often it
+  goes: none of your computers removes one, so there is nobody to give way to. If it goes
+  again soon after, DA Drive leaves longer before each try (five minutes, then ten, up to
+  six hours), and the card says how many times it has been. If the header keeps being
+  *changed* after it is put back (three times since DA Drive started), DA Drive stops
+  writing over the one that is there and says so: check that your other computers show the
+  same four letters for the code.
+- On a computer that has the folder's key, nothing asked of DA Drive takes the header away
+  from its folder. Its file is not listed on the Drive page, and a request to move it to the
+  trash, move it elsewhere or rename it is refused, whichever program sends it. A header
+  that is in your Drive's trash (removed in Proton's web app) can be restored from there; it
+  is deleted for good only once the folder has a header in place again, so the last copy on
+  the Drive is never deleted through DA Drive. To remove a whole encrypted folder, take it
+  off the list of sync folders and move the folder itself to the trash: its header goes with
+  it.
 - If a computer loses a folder's key (but still has the code), it gets the key again from
   the header on the Drive when the folder's sync next starts, and only from that folder's
   own header: each computer writes down which encrypted folder a sync folder is when it is
