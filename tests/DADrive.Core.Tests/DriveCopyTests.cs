@@ -81,6 +81,8 @@ public sealed class DriveCopyTests : IDisposable
         var (a, local, remote, moment) = await SyncedTenDaysAgoAsync(before);
         await using var _a = a;
         var timesThen = before.Where(p => p.Value is not null).ToDictionary(p => p.Key, p => File.GetLastWriteTimeUtc(Path.Combine(local, p.Key)));
+        var atFirst = await a.ListDriveAsync(remote, Ct);
+        string[] toTrash = [atFirst.Single(i => i.Name == "gone.txt").Id, atFirst.Single(i => i.Name == "Album").Id];
 
         // Hit, as ransomware does it: files written over, files replaced by scrambled ones and deleted, a folder
         // removed, a note left. All of it synced up, and on from there to wherever else the folder is synced.
@@ -94,7 +96,7 @@ public sealed class DriveCopyTests : IDisposable
         await _drive.WaitUntilAsync(
             async () => a.GetState().Status == OverallStatus.UpToDate
                 && (await RestoreCopySteps.DriveTreeAsync(a, remote)).Keys.Order(StringComparer.Ordinal).SequenceEqual(["README_DECRYPT.txt", "Sub", "Sub/deep.txt", "Sub/s.txt", "edit.txt", "gone.txt.locked", "keep.txt", "rename.txt.locked"])
-                && _drive.Proton.Drive.All.Count(n => n.State == FakeDrive.LinkState.Trashed) == 2,
+                && toTrash.All(id => _drive.Proton.Drive.Find(id)!.State == FakeDrive.LinkState.Trashed),
             "the damage synced up");
         var onDrive = DriveCopySteps.AsTheDriveHasIt(_drive.Proton.Drive);
 
@@ -241,7 +243,7 @@ public sealed class DriveCopyTests : IDisposable
     [Trait("Attack", "Ransomware")]
     public async Task A_file_written_over_and_trashed_is_listed_and_one_saved_again_while_the_copy_is_made_comes_as_it_was_looked_at()
     {
-        var (a, _, remote, moment) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["steady.txt"] = "as it was", ["over.txt"] = "the version from then" });
+        var (a, _, remote, moment) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["steady.txt"] = "as it was", ["over.txt"] = "the version from then", ["odd.txt"] = "not to be read later" });
         await using var _a = a;
         var web = await _drive.SignInAsync();
         await using var _web = web;
@@ -250,6 +252,8 @@ public sealed class DriveCopyTests : IDisposable
         await File.WriteAllTextAsync(later, "SCRAMBLED", Ct);
         await web.Browser.UploadNewVersionAsync(items.Single(i => i.Name == "over.txt").Id, later, null, Ct);
         await web.Browser.TrashAsync(items.Single(i => i.Name == "over.txt").Id, Ct);
+        await web.Browser.TrashAsync(items.Single(i => i.Name == "odd.txt").Id, Ct);
+        _drive.Proton.Drive.Find(items.Single(i => i.Name == "odd.txt").Id)!.NameSignatureEmail = "someone-else@example.com";
 
         var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
         a.LookForDriveCopy(remote, moment, copies);
@@ -257,13 +261,64 @@ public sealed class DriveCopyTests : IDisposable
         Assert.True(looked.Stage == "ready" && looked.Text.Contains("1 file has not changed since then", StringComparison.Ordinal), looked.Text);
         Assert.Contains(looked.Details, d => d == "Not in the copy: over.txt: " + DADrive.Core.Restore.VersionsCopyPlanner.ChangedThenTrashed);
 
-        // Written over between the look and the copy (whatever damaged the folder is still at work).
-        await web.Browser.UploadNewVersionAsync(items.Single(i => i.Name == "steady.txt").Id, later, null, Ct);
+        // An item in the trash that cannot be read here (its name is not signed by the account) is in no folder as
+        // far as this computer can tell: said, as it may have been in this one, and not passed over.
+        Assert.Contains(looked.Details, d => d.StartsWith("Not in the copy: (1 item in the Drive's trash): cannot be read on this computer, so where it was cannot be told", StringComparison.Ordinal));
+
+        // Written over as the copy is being made, after the copy has read the folder again (whatever damaged the
+        // folder is still at work): the file comes as it was read, by its version's name, not as it is by then.
+        var steady = _drive.Proton.Drive.Find(items.Single(i => i.Name == "steady.txt").Id)!;
+        var asRead = steady.ActiveRevisionId!;
+        var writtenOver = 0;
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith($"/files/{steady.Id}/revisions/{asRead}", StringComparison.Ordinal) && Interlocked.Exchange(ref writtenOver, 1) == 0)
+            {
+                // On the stand-in itself: a newer version becomes the file's own, and the one asked for an old one.
+                var was = steady.Revisions.Single(r => r.Id == asRead);
+                was.State = FakeDrive.RevisionState.Obsolete;
+                steady.Revisions.Add(new FakeDrive.Revision { Id = "written-over-meanwhile", State = FakeDrive.RevisionState.Active, CreateTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), VerificationCode = was.VerificationCode });
+                steady.ActiveRevisionId = "written-over-meanwhile";
+            }
+
+            return null;
+        };
         a.StartCopy(RestoreInfo.DriveFolder, moment, copies);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, a, "done", "failed", "stopped");
+        _drive.Proton.AnswerWith = null;
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(1, writtenOver);
+        Assert.Equal("written-over-meanwhile", steady.ActiveRevisionId);
         Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["steady.txt"] = "as it was" }, RestoreCopySteps.Snapshot(done.CopyPath!));
         Assert.Contains(done.Details, d => d.StartsWith("over.txt: it was changed after then and is in the Drive's trash now", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// When each item and version was made is read many at a time; one that does not check out fails the answer it is
+    /// in, and the rest are then asked for one by one. Nothing is said of the one, and what is said of a file names the
+    /// version the folder's own listing gives for it.
+    /// </summary>
+    [Fact]
+    public async Task When_items_were_made_is_read_for_all_that_check_out_and_names_the_version_the_listing_does()
+    {
+        var (a, _, remote, _) = await SyncedTenDaysAgoAsync(new(StringComparer.Ordinal) { ["one.txt"] = "one", ["two.txt"] = "two", ["bad.txt"] = "bad", ["Sub"] = null });
+        await using var _a = a;
+        var web = await _drive.SignInAsync();
+        await using var _web = web;
+        var listed = await web.Browser.ListAsync(remote, Ct);
+        var bad = listed.Single(i => i.Name == "bad.txt");
+        _drive.Proton.Drive.Find(bad.Id)!.NameSignatureEmail = "someone-else@example.com";
+
+        var times = await web.Browser.ItemTimesAsync([.. listed.Select(i => i.Id), "no-such-item"], Ct);
+        Assert.NotNull(times);
+        Assert.Equal(listed.Where(i => i.Id != bad.Id).Select(i => i.Id).Order(StringComparer.Ordinal), times.Keys.Order(StringComparer.Ordinal));
+        foreach (var item in listed.Where(i => i.Id != bad.Id))
+        {
+            var known = times[item.Id];
+            Assert.InRange(known.CreatedUtc!.Value, DateTime.UtcNow.AddDays(-10).AddMinutes(-10), DateTime.UtcNow.AddDays(-10).AddMinutes(10));
+            Assert.Equal(item.IsFolder ? null : item.RevisionId, known.RevisionId);
+            Assert.Equal(item.IsFolder, known.RevisionCreatedUtc is null);
+        }
     }
 
     [Fact]
@@ -316,6 +371,14 @@ public sealed class EncryptedDriveCopyTests : EncryptedFolderSyncBase
     {
         var (a, local, folder, code) = await FirstComputerAsync(("Plans/plan.txt", Secret + "plan"), ("notes.txt", Secret + "notes"), ("gone.txt", Secret + "gone"));
         await using var _a = a;
+
+        // All of it on the Drive first (not only "up to date", which the folder also says before its first upload
+        // begins): what went up after the times were set back would be made "now", and so after the moment.
+        await A.WaitUntilAsync(
+            async () => a.GetState().Status == OverallStatus.UpToDate
+                && (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).SequenceEqual(["Plans", "gone.txt", "notes.txt"])
+                && (await a.ListDriveAsync((await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Plans").Id, Ct)).Select(i => i.Name).SequenceEqual(["plan.txt"]),
+            "the folder on the Drive, all of it");
         DriveCopySteps.MadeEarlier(A.Proton.Drive, TimeSpan.FromDays(10));
         var moment = DateTime.UtcNow.AddDays(-5);
 

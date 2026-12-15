@@ -111,6 +111,29 @@ public sealed class VersionsCopyPlannerTests
         Assert.Contains("its name cannot be read", plan.LeftOut.Single(l => l.Path.EndsWith("cannot be read)", StringComparison.Ordinal)).Why, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Review of 15 December: a file from the trash was planned at the place of a folder that is there now, and the copy
+    /// could then never be finished; an item listed twice (moved while the folder was read) ended the run with an error.
+    /// </summary>
+    [Fact]
+    public void No_file_takes_a_folders_place_no_item_is_planned_twice_and_a_document_in_the_trash_is_listed()
+    {
+        var plan = Plan(
+            [Folder("d", "notes"), File("in", "notes/page.txt"), File("twice", "a/moved.txt"), Folder("a", "a"), Folder("b", "b"), File("twice", "b/moved.txt"), File("back", "back.txt")],
+            [Times("d", After, null), Times("in", Before), Times("twice", Before), Times("a", Before, null), Times("b", Before, null), Times("back", Before), Times("was", Before), Times("doc", Before)],
+            new TrashedNow("was", "notes", string.Empty, false, After, 5, Before),
+            new TrashedNow("back", "back.txt", string.Empty, false, After, 5, Before),
+            new TrashedNow("doc", "plan.protondoc", string.Empty, false, After, 0, Before, LooksLikeDocument: true));
+
+        Assert.Equal(["a/moved.txt", "back.txt", "notes/page.txt"], plan.Files.Select(f => f.Relative).Order(StringComparer.Ordinal));
+        Assert.Equal(plan.Files.Count, plan.Files.Select(f => f.Id).Distinct().Count());
+        Assert.False(plan.Files.Single(f => f.Id == "back").InTrash);
+        Assert.Contains("a folder has its name and place now", plan.LeftOut.Single(l => l.Path == "notes (the file in the trash)").Why, StringComparison.Ordinal);
+        Assert.Contains("listed it in two places", plan.LeftOut.Single(l => l.Path == "b/moved.txt").Why, StringComparison.Ordinal);
+        Assert.Contains("Proton Doc or Sheet in the Drive's trash", plan.LeftOut.Single(l => l.Path == "plan.protondoc").Why, StringComparison.Ordinal);
+        Assert.Equal(3, plan.LeftOut.Count);
+    }
+
     [Fact]
     public void A_folder_is_in_the_copy_if_it_was_made_by_then_or_holds_something_that_is()
     {

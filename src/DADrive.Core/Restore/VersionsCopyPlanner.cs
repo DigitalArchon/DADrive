@@ -16,7 +16,8 @@ internal sealed record ListedNow(string Id, string Relative, bool IsFolder, stri
 /// <param name="Relative">Where it was below the folder; null if its name cannot be read or cannot be a name here.</param>
 /// <param name="TrashedUtc">When it went to the trash, as the Drive says; null if it does not.</param>
 /// <param name="Size">A file's size, as this computer would have it.</param>
-internal sealed record TrashedNow(string Id, string? Relative, string ParentRelative, bool IsFolder, DateTime? TrashedUtc, long? Size = null, DateTime? ModifiedUtc = null);
+/// <param name="LooksLikeDocument">Named and sized as a Proton Doc or Sheet is: it has no content to fetch.</param>
+internal sealed record TrashedNow(string Id, string? Relative, string ParentRelative, bool IsFolder, DateTime? TrashedUtc, long? Size = null, DateTime? ModifiedUtc = null, bool LooksLikeDocument = false);
 
 /// <summary>A file of a copy made from the versions and the trash the Drive keeps.</summary>
 /// <param name="RevisionId">
@@ -117,11 +118,23 @@ internal static class VersionsCopyPlanner
         var madeSince = 0;
         var examples = new List<string>();
         var taken = new HashSet<string>(StringComparer.Ordinal);
+
+        // An item is planned once, whatever the Drive lists: one moved from a folder to another while the folders
+        // were being read is listed in both. And no file takes the place of a folder that is there now.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var folderPlaces = listed.Where(l => l.IsFolder).Select(l => l.Relative).ToHashSet(StringComparer.Ordinal);
         foreach (var item in listed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (item.IsFolder)
             {
+                continue;
+            }
+
+            if (!seen.Add(item.Id))
+            {
+                leftOut.Add((item.Relative, "the Drive listed it in two places as the folder was read (it was being moved): it is in the copy at the first, and not here"));
+
                 continue;
             }
 
@@ -164,6 +177,12 @@ internal static class VersionsCopyPlanner
                 continue;
             }
 
+            if (!seen.Add(item.Id))
+            {
+                // Listed in the folder as well (put back as the trash was read): it is planned as what the folder has.
+                continue;
+            }
+
             if (item.TrashedUtc is null)
             {
                 leftOut.Add((shown, "it is in the Drive's trash, and when it went there is not known, so whether it was in the folder then cannot be told"));
@@ -176,6 +195,14 @@ internal static class VersionsCopyPlanner
             {
                 trashedFolders.Add(item.Relative);
                 leftOut.Add((item.Relative, "this folder went to the Drive's trash after then, and what is in a folder cannot be listed while it is there. Restore it from the trash (Drive page, Open the trash), then make the copy again"));
+            }
+            else if (item.LooksLikeDocument)
+            {
+                leftOut.Add((item.Relative, "it is a Proton Doc or Sheet in the Drive's trash: it has no content to copy, and its history is in Proton's editor. Restore it from the trash (Drive page, Open the trash) to have the line that stands for it in the copy"));
+            }
+            else if (folderPlaces.Contains(item.Relative))
+            {
+                leftOut.Add((item.Relative + " (the file in the trash)", "it went to the Drive's trash after then, and a folder has its name and place now"));
             }
             else if (!taken.Add(item.Relative))
             {

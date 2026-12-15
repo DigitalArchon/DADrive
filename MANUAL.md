@@ -1600,13 +1600,16 @@ How it works out what the folder held then, from what Proton says now:
 What it cannot know, which a copy from the Drive history does:
 
 - **What was moved or renamed since.** Such a file is copied where it is, and as it is named,
-  now. Ransomware that renames every file leaves you the right content under the new names.
+  now; one moved out of the folder you copy is not in the copy at all. Ransomware that renames
+  every file leaves you the right content under the new names.
 - **What was deleted from the Drive for good.** It is not there to be seen.
 - **Exactly what was in each folder.** The times are Proton's word for when each item and
   version was made, not a record of the folder moment by moment.
 
-A Proton Doc or Sheet has no content here: the copy holds the line that stands for it, and
-its own history is in Proton's editor. Look through a copy before you rely on it.
+Choose a moment well before the damage began, not the minute it started: a version that was
+on its way up at that moment may count as made by then. A Proton Doc or Sheet has no content
+here: the copy holds the line that stands for it, and its own history is in Proton's editor.
+Look through a copy before you rely on it.
 
 ## Silent corruption
 

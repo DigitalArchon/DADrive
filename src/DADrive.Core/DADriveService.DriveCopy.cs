@@ -34,7 +34,14 @@ namespace DADrive.Core;
 public sealed partial class DADriveService
 {
     /// <summary>How many items' times are asked for between two words to the app of how far the look has got.</summary>
-    private const int TimesAtOnce = 500;
+    /// <remarks>
+    /// Two requests, as a rule. Where one of the items does not check out, Proton's SDK fails the answer it is in and
+    /// they are asked for one by one: a hundred requests then, which still fit the limit each reading is given.
+    /// </remarks>
+    private const int TimesAtOnce = 100;
+
+    /// <summary>How often, at most, the app is told how far a look has got.</summary>
+    private static readonly TimeSpan LookSaidEvery = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Works out, in the background, what a copy of a Drive folder as it was at <paramref name="momentUtc"/> would hold;
@@ -180,6 +187,7 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+        var saidAt = System.Diagnostics.Stopwatch.GetTimestamp();
 
         // The folder as it is now, whole.
         var listing = new FolderDownload(browser, _folderFileSlots, ListingStallLimit, DownloadStallLimit);
@@ -218,16 +226,25 @@ public sealed partial class DADriveService
                 {
                     listed.Add(new ListedNow(item.Id, Path.Combine(folder.Relative, item.Name), false, item.RevisionId, item.Size, item.ModifiedUtc, ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null));
                 }
+
                 else if (folder.Depth >= FolderDownload.Deepest || folderPaths.ContainsKey(item.Id))
                 {
                     leftOut.Add((In(folder.Relative, item.Name), $"it is more than {FolderDownload.Deepest} folders deep, or the Drive lists it inside itself"));
                 }
                 else
                 {
-                    var relative = Path.Combine(folder.Relative, item.Name);
-                    listed.Add(new ListedNow(item.Id, relative, true));
-                    folderPaths[item.Id] = relative;
-                    folders.Enqueue((item.Id, relative, folder.Depth + 1));
+                    if (folder.Id == top && !job.Encrypted && await EncryptedFolderOfAsync(browsing, item.Id, token).ConfigureAwait(false) is not null)
+                    {
+                        // The whole Drive, with an encrypted folder in it: the copy's list names that folder's files
+                        // in plain, and is kept out of a sync folder that is not encrypted, as an encrypted folder's
+                        // own list is.
+                        lock (_lock)
+                        {
+                            job.Encrypted = true;
+                        }
+                    }
+
+                    folders.Enqueue((item.Id, Add(folder.Relative, item), folder.Depth + 1));
                 }
             }
 
@@ -236,8 +253,9 @@ public sealed partial class DADriveService
                 leftOut.Add((In(folder.Relative, unreadable == 1 ? "(1 item)" : $"({unreadable:N0} items)"), "cannot be read or does not check out on this computer (the Account page says more of such items), so nothing of it is taken"));
             }
 
-            if (items % 200 < 20)
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(saidAt) >= LookSaidEvery)
             {
+                saidAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 say($"Reading the folder on your Drive: {Items(items)} so far…");
             }
         }
@@ -247,8 +265,21 @@ public sealed partial class DADriveService
         say($"Read {Items(items)} on your Drive. Reading its trash…");
         var trashed = new List<(DriveItem Item, EncryptedFolder? Of)>();
         var ofParent = new Dictionary<string, EncryptedFolder?>(StringComparer.Ordinal) { [folderId] = ofRoot };
+        var unplaced = 0;
         await foreach (var item in WithStallLimit(browser.EnumerateTrashAsync(token), ListingStallLimit, "the trash", token).ConfigureAwait(false))
         {
+            if (item.Held && item.ParentId.Length == 0)
+            {
+                // Cannot be read, and so not known to have been anywhere: it may have been in this folder. Only when
+                // it went to the trash is known of it.
+                if (item.TrashedUtc is not { } went || went > job.MomentUtc)
+                {
+                    unplaced++;
+                }
+
+                continue;
+            }
+
             if (item.Id.Length is 0 or > LongestId || !folderPaths.ContainsKey(item.ParentId))
             {
                 continue;
@@ -260,6 +291,11 @@ public sealed partial class DADriveService
             }
 
             trashed.Add((item, of));
+        }
+
+        if (unplaced > 0)
+        {
+            leftOut.Add((unplaced == 1 ? "(1 item in the Drive's trash)" : $"({unplaced:N0} items in the Drive's trash)", "cannot be read on this computer, so where it was cannot be told: it went to the trash after then, and may have been in this folder. The trash on the Drive page lists it as an unreadable item"));
         }
 
         // When each was made, and each file's version: many in a request, with a word of how far it is in between.
@@ -285,7 +321,7 @@ public sealed partial class DADriveService
             if (of is null)
             {
                 var plain = !item.Held && NameValidator.IsValid(item.Name) ? Path.Combine(parent, item.Name) : null;
-                inTrash.Add(new TrashedNow(item.Id, plain, parent, item.IsFolder, item.TrashedUtc, item.Size, item.ModifiedUtc));
+                inTrash.Add(new TrashedNow(item.Id, plain, parent, item.IsFolder, item.TrashedUtc, item.Size, item.ModifiedUtc, plain is not null && ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder) is not null));
                 keys[item.Id] = null;
             }
             else if (!item.Held && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
@@ -321,6 +357,16 @@ public sealed partial class DADriveService
         return new DriveCopyRead(name, VersionsCopyPlanner.Plan(listed, times, inTrash, job.MomentUtc, leftOut, token), keys);
 
         static string In(string folder, string name) => Path.Combine(folder, name);
+
+        // A folder of the tree: listed, known by its place for what is in the trash, and to be read in its turn.
+        string Add(string above, DriveItem item)
+        {
+            var relative = Path.Combine(above, item.Name);
+            listed.Add(new ListedNow(item.Id, relative, true));
+            folderPaths[item.Id] = relative;
+
+            return relative;
+        }
     }
 
     /// <summary>The encrypted folder a Drive folder's items are in (locked, if this computer cannot open it); null in none.</summary>
@@ -447,7 +493,7 @@ public sealed partial class DADriveService
             parts.Add("A Proton Doc or Sheet has no content here: the copy holds the line that stands for it, and its own history is in Proton's editor.");
         }
 
-        parts.Add("This goes by when Proton says each file and version was made, not by a Drive history: what was moved or renamed since is copied where it is and as it is named now, and what was deleted from the Drive for good cannot be seen.");
+        parts.Add("This goes by when Proton says each file and version was made, not by a Drive history: what was moved or renamed since is copied where it is and as it is named now (what was moved out of this folder is not in it), and what was deleted from the Drive for good cannot be seen.");
 
         return (string.Join(" ", parts), details, false);
     }
@@ -654,7 +700,7 @@ public sealed partial class DADriveService
         .. download?.NotToBeHad.Select(n => new ReportEntry(n.Relative, RestoreReport.NotInCopy, n.Why)) ?? [],
         .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, n.Why.TrimEnd('.'))) ?? [],
         .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, $"it could not be made on this computer, and what is in it was left out ({n.Why.TrimEnd('.')})")) ?? [],
-        .. download?.LeftFromEarlier.Select(path => new ReportEntry(path, RestoreReport.KeptFromEarlier, "it arrived before the copy was stopped and is left in it, though the Drive does not show it as part of the folder then any more")) ?? [],
+        .. download?.LeftFromEarlier.Select(path => new ReportEntry(path, RestoreReport.KeptFromEarlier, "it arrived before the copy was stopped and is left in it, though the Drive does not show it as part of the folder then any more: whether it is as it was then is not known")) ?? [],
         .. plan?.LeftOut.Select(l => new ReportEntry(l.Path, RestoreReport.LeftOut, l.Why)) ?? [],
     ];
 
@@ -692,7 +738,7 @@ public sealed partial class DADriveService
             parts.Add($"{Counted(left, "file")} that arrived before the copy was stopped {(left == 1 ? "is" : "are")} left in it, though the Drive does not show {(left == 1 ? "it" : "them")} as part of the folder then any more, as listed.");
         }
 
-        parts.Add("Look through it before you rely on it: what was moved or renamed since then is where it is now, and what was deleted from the Drive for good is not in it.");
+        parts.Add("Look through it before you rely on it: what was moved or renamed since then is where it is now (and not in it, if it was moved out of this folder), and what was deleted from the Drive for good is not in it.");
         if (caveat is not null)
         {
             parts.Add(caveat);
