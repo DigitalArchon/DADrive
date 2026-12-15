@@ -109,44 +109,155 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
     }
 
     [Fact]
-    public async Task Archive_can_start_at_the_end_and_reuse_only_authenticated_blocks()
+    public async Task Parts_read_before_are_reused_from_the_sealed_cache_and_only_those_that_authenticate()
     {
         await using var service = await Drive.StartServiceAsync();
         await service.UpdateSettingsAsync(service.GetState().Settings with { SealedCache = true }, Ct);
-        var archive = await MountAsync(service, RandomNumberGenerator.GetBytes(4 * Block + 77), "sample.zip");
+        var movie = await MountAsync(service);
         var before = Blobs;
         for (var pass = 0; pass < 2; pass++)
         {
-            using var file = File.OpenHandle(archive.Path);
+            // The first part at the open, and the two the end lies across: fetched once, then read from the cache.
+            using var file = File.OpenHandle(movie.Path);
             var buffer = new byte[132];
-            Assert.Equal(132, await RandomAccess.ReadAsync(file, buffer, archive.Bytes.Length - 132, Ct));
-            Assert.Equal(archive.Bytes[^132..], buffer);
-            Assert.Equal(0, new FileInfo(archive.Stored).Length);
-            Assert.Equal(2, Blobs - before);
+            Assert.Equal(132, await RandomAccess.ReadAsync(file, buffer, movie.Bytes.Length - 132, Ct));
+            Assert.Equal(movie.Bytes[^132..], buffer);
+            Assert.Equal(0, new FileInfo(movie.Stored).Length);
+            Assert.Equal(3, Blobs - before);
         }
         var entries = Directory.GetFiles(Drive.Paths.VaultDirectory, "verified-cache-blocks-*.bin");
-        Assert.Equal(2, entries.Length);
+        Assert.Equal(3, entries.Length);
         foreach (var entry in entries)
         {
             var bytes = await File.ReadAllBytesAsync(entry, Ct);
             bytes[^1] ^= 0x10;
             await File.WriteAllBytesAsync(entry, bytes, Ct);
         }
-        using (var reopened = File.OpenHandle(archive.Path))
+        using (var reopened = File.OpenHandle(movie.Path))
         {
             var buffer = new byte[132];
-            Assert.Equal(132, await RandomAccess.ReadAsync(reopened, buffer, archive.Bytes.Length - 132, Ct));
-            Assert.Equal(archive.Bytes[^132..], buffer);
-            Assert.Equal(4, Blobs - before);
+            Assert.Equal(132, await RandomAccess.ReadAsync(reopened, buffer, movie.Bytes.Length - 132, Ct));
+            Assert.Equal(movie.Bytes[^132..], buffer);
+            Assert.Equal(6, Blobs - before);
         }
         await service.UpdateSettingsAsync(service.GetState().Settings with { SealedCache = false }, Ct);
         Assert.Empty(Directory.GetFiles(Drive.Paths.VaultDirectory, "verified-cache-*.bin"));
     }
 
+    /// <summary>
+    /// Only a video is read from the Drive in parts. Every large file was, whatever it was: a program that opens many
+    /// at once, or maps one, then failed where it had worked (review of 15 December). Any other file is downloaded when
+    /// it is opened, as before there were streams.
+    /// </summary>
+    [Fact]
+    public async Task A_large_file_that_is_not_a_video_is_downloaded_when_it_is_opened_as_it_always_was()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var archive = await MountAsync(service, RandomNumberGenerator.GetBytes(Block + 77), "sample.zip");
+        using var handle = File.OpenHandle(archive.Path);
+        var buffer = new byte[132];
+        Assert.Equal(132, await RandomAccess.ReadAsync(handle, buffer, archive.Bytes.Length - 132, Ct));
+        Assert.Equal(archive.Bytes[^132..], buffer);
+        Assert.Equal(archive.Bytes, await File.ReadAllBytesAsync(archive.Stored, Ct));
+        await Drive.WaitUntilAsync(
+            async () => (await service.ItemStatesAsync(Path.GetDirectoryName(archive.Path)!, Ct)).Items["sample.zip"].Availability == "here",
+            "the file marked as on this computer");
+    }
+
+    /// <summary>
+    /// A stream's handle is direct I/O, of which the kernel refuses a shared mapping unless the mount has agreed to it:
+    /// a program that maps the video it opened got "no such device", and opening it again got the same.
+    /// </summary>
+    [Fact]
+    public async Task A_streamed_video_can_be_mapped_into_memory()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var movie = await MountAsync(service);
+        using (var mapped = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(movie.Path, FileMode.Open, null, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+        using (var view = mapped.CreateViewAccessor(Block - 64, 128, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+        {
+            var bytes = new byte[128];
+            Assert.Equal(128, view.ReadArray(0, bytes, 0, bytes.Length));
+            Assert.Equal(movie.Bytes[(Block - 64)..(Block + 64)], bytes);
+        }
+
+        Assert.Equal(0, new FileInfo(movie.Stored).Length);
+    }
+
+    /// <summary>With every stream in use, one more video is downloaded like any other file: it was refused with an I/O error.</summary>
+    [Fact]
+    public async Task With_every_stream_in_use_one_more_open_downloads_the_video_instead_of_failing()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var movie = await MountAsync(service);
+        var streams = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        try
+        {
+            for (var i = 0; i < 8; i++)
+            {
+                streams.Add(File.OpenHandle(movie.Path));
+            }
+
+            Assert.Equal(0, new FileInfo(movie.Stored).Length);
+            using var ninth = File.OpenHandle(movie.Path);
+            var bytes = new byte[128];
+            Assert.Equal(128, await RandomAccess.ReadAsync(ninth, bytes, 2 * Block - 64, Ct));
+            Assert.Equal(movie.Bytes[(2 * Block - 64)..(2 * Block + 64)], bytes);
+            Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Stored, Ct));
+        }
+        finally
+        {
+            streams.ForEach(stream => stream.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// A part that does not come within the stream's limit ends the open, or the read, with an error for the program.
+    /// The user is told what the matter is: it said "could not be downloaded", or that a part "could not be read and
+    /// verified", which is not so (review of 15 December).
+    /// </summary>
+    [Fact]
+    public async Task A_video_whose_parts_come_too_slowly_fails_and_the_user_is_told_that_it_is_too_slow()
+    {
+        Drive.Options = options => options with { StreamLimit = TimeSpan.FromSeconds(2) };
+        await using var service = await Drive.StartServiceAsync();
+        var movie = await MountAsync(service);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? Hold(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal) ? never.Task : null;
+        const string TooSlow = "the Drive did not send a part of it within 2 seconds, which is too slow to play it from there. Check the connection, or choose Keep on this computer to download the whole file first.";
+        try
+        {
+            // The first part, at the open.
+            Drive.Proton.HoldAnswer = Hold;
+            Assert.Throws<IOException>(() => File.OpenHandle(movie.Path));
+            await Drive.WaitUntilAsync(() => service.GetState().OpenFailures?.Any(f => f.Path == movie.Path) == true, "the user told why it did not open");
+            var atOpen = service.GetState().OpenFailures!.First(f => f.Path == movie.Path);
+            Assert.Equal(TooSlow, atOpen.Why);
+
+            // A later part, while it plays. With the user's own limit on downloads, that is named.
+            Drive.Proton.HoldAnswer = null;
+            await service.UpdateSettingsAsync(service.GetState().Settings with { DownloadKiB = 1048576 }, Ct);
+            using var handle = File.OpenHandle(movie.Path);
+            Drive.Proton.HoldAnswer = Hold;
+            await Assert.ThrowsAsync<IOException>(() => RandomAccess.ReadAsync(handle, new byte[64], 2 * Block, Ct).AsTask());
+            await Drive.WaitUntilAsync(() => service.GetState().OpenFailures?.Any(f => f.Path == movie.Path && f.AtUtc > atOpen.AtUtc) == true, "the user told why it stopped");
+            Assert.Contains(
+                "too slow to play it from there. Your download limit is 1,048,576 KiB/s (Settings): raise it, or choose Keep on this computer",
+                service.GetState().OpenFailures!.First(f => f.Path == movie.Path).Why,
+                StringComparison.Ordinal);
+            Assert.Equal(0, new FileInfo(movie.Stored).Length);
+        }
+        finally
+        {
+            Drive.Proton.HoldAnswer = null;
+            never.TrySetResult();
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Writable_opens_hydrate_and_read_only_handles_are_independent_of_the_extension(bool writable)
+    public async Task A_video_opened_for_writing_is_downloaded_and_one_opened_for_reading_is_streamed_whatever_it_holds(bool writable)
     {
         await using var service = await Drive.StartServiceAsync();
         var movie = await MountAsync(service, writable ? null : new byte[Block + 7]);

@@ -11,9 +11,27 @@ internal delegate Task<MountedVideo?> OpenMountedVideo(MountOpen open, ulong ino
 /// One read-only FUSE handle. Keep the two most recently used verified blocks and at most one read ahead.
 /// All reads (including speculative reads) use the same signed manifest. Nothing is written to the store.
 /// </summary>
-internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBlock first, Func<bool> current, Action release) : IDisposable
+internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBlock first, Func<bool> current, Action release, TimeSpan? limit = null) : IDisposable
 {
+    /// <summary>
+    /// How long a part of the file is waited for: a block of 4 MiB that takes longer comes at under 80 KiB/s, which
+    /// plays no video. Past it the read is given up, and the user is told why (<see cref="TooSlow"/>).
+    /// </summary>
     internal static readonly TimeSpan Limit = TimeSpan.FromSeconds(55);
+
+    /// <summary>The limit for this one: <see cref="Limit"/> unless a test of the limit gives a shorter.</summary>
+    private readonly TimeSpan _limit = limit ?? Limit;
+
+    /// <summary>
+    /// Why a video could not be played from the Drive when a part of it did not come in time, said after "It is on
+    /// your Drive only, and": the program is given an error and would not say why (review of 15 December).
+    /// </summary>
+    /// <param name="downloadKiB">The user's own limit on downloads, in KiB/s; 0 for none.</param>
+    internal static string TooSlow(TimeSpan limit, int downloadKiB) =>
+        $"the Drive did not send a part of it within {limit.TotalSeconds:N0} seconds, which is too slow to play it from there. "
+        + (downloadKiB > 0
+            ? $"Your download limit is {downloadKiB:N0} KiB/s (Settings): raise it, or choose Keep on this computer to download the whole file first."
+            : "Check the connection, or choose Keep on this computer to download the whole file first.");
 
     private readonly CancellationTokenSource _end = new();
     private readonly Lock _gate = new();
@@ -40,7 +58,7 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(_end.Token, token);
-            limit.CancelAfter(Limit);
+            limit.CancelAfter(_limit);
             if (!current()) throw new IOException();
 
             var block = await BlockAtAsync(offset, limit.Token).ConfigureAwait(false);
@@ -83,6 +101,11 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
             _next = end;
             return result;
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !_end.IsCancellationRequested)
+        {
+            // Neither the program nor the closing of the file ended it: the part did not come in time.
+            throw new TimeoutException();
+        }
         finally
         {
             lock (_gate)
@@ -121,7 +144,7 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
     private async Task<VideoBlock> PrefetchAsync(long offset)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(_end.Token);
-        limit.CancelAfter(Limit);
+        limit.CancelAfter(_limit);
         return await reader.ReadAsync(offset, limit.Token).ConfigureAwait(false);
     }
 

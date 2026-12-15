@@ -15,8 +15,10 @@ happens.
 
 ### Added
 
-- Read only the required blocks of large files through files on demand. An optional
-  encrypted cache reuses verified blocks, photo previews and metadata.
+- Play a video in a folder with files on demand without downloading it: only the blocks
+  the player needs are fetched, each checked first. Other files are downloaded when
+  opened, as before. An optional encrypted cache reuses verified blocks, photo previews
+  and metadata.
 - Choose name patterns to exclude when adding sync folders. Limit upload and
   download speeds independently in Settings.
 - Register, browse and sync folders under Proton Computers.

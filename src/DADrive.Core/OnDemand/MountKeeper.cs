@@ -47,6 +47,11 @@ internal sealed class MountKeeper : IAsyncDisposable
 
     internal OpenMountedVideo? OpenVideo { get; init; }
 
+    /// <summary>See <see cref="OnDemandMount.StreamLimit"/> and <see cref="OnDemandMount.TooSlow"/>.</summary>
+    internal TimeSpan StreamLimit { get; init; } = MountedVideo.Limit;
+
+    internal Func<string>? TooSlow { get; init; }
+
     public MountKeeper(OnDemandStore store, string mountPath, ILogger logger, Func<MountOpen, CancellationToken, Task<string?>> refuse, Action<MountOpen, string?> opened, Action changed, string? helperPath = null)
     {
         _store = store;
@@ -105,7 +110,7 @@ internal sealed class MountKeeper : IAsyncDisposable
                 _changed();
             }
 
-            var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse, OpenVideo = OpenVideo };
+            var mount = new OnDemandMount(_store, _mountPath, _logger, _helperPath) { Refuse = _refuse, OpenVideo = OpenVideo, StreamLimit = StreamLimit, TooSlow = TooSlow };
             mount.Opened += _opened;
             mount.Failed += (open, why) => Failed?.Invoke(open, why);
             try

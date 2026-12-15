@@ -22,7 +22,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -139,6 +139,9 @@ pub struct Store {
     writers: Mutex<HashMap<u64, u32>>,
     /// Thumbnailers refused files not here, a few seconds back.
     refusals: readers::Refusals,
+    /// Whether an open may be answered with a stream: only where the kernel lets a stream's handle be mapped (see
+    /// `Mount::init`). Without that, every open waits for the whole file, as before there were streams.
+    streams: AtomicBool,
 }
 
 /// A change to announce: the folder's place below the top and its inode number, the name, what is done.
@@ -363,6 +366,7 @@ impl Store {
             directories: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             waiting: Arc::new(AtomicUsize::new(0)),
+            streams: AtomicBool::new(false),
             link,
             uid: unsafe { libc::geteuid() },
             gid: unsafe { libc::getegid() },
@@ -661,7 +665,7 @@ impl Store {
     {
         // Opened only to be replaced: made an empty file of the user's, with nothing downloaded.
         let replaced = flags & libc::O_TRUNC != 0 && flags & libc::O_ACCMODE != libc::O_RDONLY;
-        let can_stream = flags & (libc::O_ACCMODE | libc::O_TRUNC | libc::O_CREAT) == libc::O_RDONLY;
+        let can_stream = self.streams.load(Ordering::Relaxed) && flags & (libc::O_ACCMODE | libc::O_TRUNC | libc::O_CREAT) == libc::O_RDONLY;
         self.when_here_or_emptied(req, node, flags, replaced, can_stream, then);
     }
 
@@ -899,6 +903,12 @@ impl Filesystem for Mount {
         // O_TRUNC comes with the open (else the kernel opens plainly and truncates after): a file not here that is opened
         // only to be replaced is then emptied, not fetched first. The open into the store truncates it.
         let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
+        // A stream's handle is direct I/O, so that no part of a file reaches the page cache as if it were the file. The
+        // kernel then refuses a shared mapping of it (ENODEV) unless this is agreed, and a program that maps the file it
+        // opened (mmap in Python, memmap2, Java's FileChannel.map) could not read it at all: opening it again got another
+        // stream. A kernel that does not know this (before 6.6) gets no streams: every open downloads the file.
+        let can_map = config.add_capabilities(InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP).is_ok();
+        self.0.streams.store(can_map, Ordering::Relaxed);
         Ok(())
     }
 

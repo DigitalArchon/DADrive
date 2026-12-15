@@ -51,6 +51,14 @@ public sealed class OnDemandMount : IAsyncDisposable
     private readonly string _helperPath;
     private readonly ILogger _logger;
     internal OpenMountedVideo? OpenVideo { get; init; }
+
+    /// <summary>How long a video's open waits for its first part before it is given up as too slow to play from the Drive.</summary>
+    internal TimeSpan StreamLimit { get; init; } = MountedVideo.Limit;
+
+    /// <summary>Why a video whose part did not come in time could not be played, in words for the user (<see cref="MountedVideo.TooSlow"/>).</summary>
+    internal Func<string>? TooSlow { get; init; }
+
+    private string WhyTooSlow() => TooSlow?.Invoke() ?? MountedVideo.TooSlow(StreamLimit, 0);
     private readonly ConcurrentDictionary<long, MountedVideo> _videos = new();
     private int _videosClosed;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _fetches = new();
@@ -471,7 +479,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             {
                 failed.Dispose();
                 _logger.LogWarning("A file on the mount could not be read: {ExceptionType}", ex.GetType().Name);
-                Failed?.Invoke(failed.Open, "DA Drive could not read and verify the requested part of the file.");
+                Failed?.Invoke(failed.Open, ex is TimeoutException ? WhyTooSlow() : "DA Drive could not read and verify the requested part of the file.");
             }
         }
         finally
@@ -500,7 +508,7 @@ public sealed class OnDemandMount : IAsyncDisposable
             if (canStream && OpenVideo is { } start)
             {
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
-                limit.CancelAfter(MountedVideo.Limit);
+                limit.CancelAfter(StreamLimit);
                 var token = limit.Token;
                 var opening = Task.Run(() => start(open, inode, token), token);
                 MountedVideo? video;
@@ -516,7 +524,17 @@ public sealed class OnDemandMount : IAsyncDisposable
                         if (task.IsCompletedSuccessfully) task.Result?.Dispose();
                         else _ = task.Exception;
                     }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-                    throw;
+                    if (cancel.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+
+                    // The first part did not come in time: the program is given an error, and the user is told what the
+                    // matter is. It said "could not be downloaded" and no more (review of 15 December).
+                    _logger.LogWarning("A video opened on a mount did not start within its limit");
+                    Failed?.Invoke(open, WhyTooSlow());
+
+                    return;
                 }
                 if (video is not null)
                 {

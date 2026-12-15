@@ -269,6 +269,8 @@ public sealed partial class DADriveService
                     MountHelperPath)
                 {
                     OpenVideo = (open, inode, ct) => OpenMountedVideoAsync(session, folder, open, inode, ct),
+                    StreamLimit = StreamLimit,
+                    TooSlow = () => MountedVideo.TooSlow(StreamLimit, _settings.DownloadKiB),
                 };
                 keeper.Failed += (open, why) => OnFetchFailed(shown, open, why);
                 _mounts[folder.Id] = keeper;

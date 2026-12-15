@@ -17,10 +17,21 @@ public sealed partial class DADriveService
     // Includes opens still checking their manifests. One reader retains at most three 4 MiB blocks.
     private readonly SemaphoreSlim _videoSlots = new(8, 8);
 
+    /// <summary>How long a video on a mount waits for a part of it: <see cref="MountedVideo.Limit"/> unless a test gives another.</summary>
+    private TimeSpan StreamLimit => _folderOptions.StreamLimit ?? MountedVideo.Limit;
+
+    /// <summary>Whether a file is a video by its name: the kinds the player takes, and what is streamed on a mount.</summary>
+    internal static bool IsVideoName(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".mkv" or ".webm" or ".ts";
+
     private async Task<MountedVideo?> OpenMountedVideoAsync(IDriveBackend session, SyncFolder folder, MountOpen open, ulong inode, CancellationToken token)
     {
-        var videoName = Path.GetExtension(open.Path).ToLowerInvariant() is ".mp4" or ".m4v" or ".mov" or ".mkv" or ".webm" or ".ts";
         if (open.Path.Split('/').Any(part => part is "" or "." or "..")) throw new IOException();
+
+        // Only a video is read from the Drive in parts; any other file is downloaded when it is opened, as it was before
+        // there were streams. Streaming every large file made a program that opens many at once, or maps one, fail where
+        // it had worked (review of 15 December).
+        if (!IsVideoName(open.Path)) return null;
 
         var folderId = folder.Id;
         OnDemandStore store;
@@ -78,18 +89,18 @@ public sealed partial class DADriveService
             }
 
             if (!Current()) return null;
+            // No stream free: downloaded like any other file, not refused. (A video editor loading its clips.)
             reserved = _videoSlots.Wait(0, token);
-            if (!reserved) throw new IOException("Too many streamed files are open.");
+            if (!reserved) return null;
             reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, size, token).ConfigureAwait(false);
             if (reader is null) return null;
             var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128, () => _settings.SealedCache && _backend == session) : null;
             var first = reader.OpenFile(cache, $"{item}/{version}");
-            // Other programs can start directly at the end of an archive, without reading its header.
-            if (videoName) first = await reader.ReadAsync(0, token).ConfigureAwait(false);
+            first = await reader.ReadAsync(0, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (first.Size != size || !Current()) throw new IOException();
 
-            var video = new MountedVideo(open, reader, first, Current, Release);
+            var video = new MountedVideo(open, reader, first, Current, Release, StreamLimit);
             handedOver = true;
             return video;
         }

@@ -113,6 +113,12 @@ public sealed record FolderSyncOptions
     /// (<see cref="DADrive.Ipc.TrashRules.DeleteForGoodAfter"/>). Tests of anything else set it to nothing; the user cannot.
     /// </summary>
     public TimeSpan? DeleteForGoodAfter { get; init; }
+
+    /// <summary>
+    /// How long a video opened on a mount waits for a part of it from the Drive before it is given up as too slow to
+    /// play from there; <see cref="DADrive.Core.OnDemand.MountedVideo.Limit"/> if not given.
+    /// </summary>
+    public TimeSpan? StreamLimit { get; init; }
 }
 
 /// <summary>

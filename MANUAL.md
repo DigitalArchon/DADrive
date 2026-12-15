@@ -354,14 +354,26 @@ on this computer, stays the default.
   by default on Mint, Ubuntu, Fedora and CachyOS). DA Drive keeps its own copy of the folder in
   its data folder (`~/.local/share/dadrive/ondemand/`), which it syncs as any sync folder: what
   you see is that copy.
-- **Reading part of a file.** For a read-only open of an online-only file over
-  4 MiB, DA Drive can verify the signed manifest and fetch just the blocks the
-  program needs. An archive reader can start at the end. A player can seek.
+- **Playing a video without downloading it.** When a program opens an
+  online-only video of more than 4 MiB to read it (a name ending in .mp4, .m4v,
+  .mov, .mkv, .webm or .ts), DA Drive verifies the signed manifest and fetches
+  just the blocks the program needs, so a player can start at once and seek.
   DA Drive reads ahead during sequential reads and checks each block before
   handing any bytes of that block to the program. A failed later read gives
   the program an error. It may already have read earlier, verified blocks.
   The file stays online-only. Closing the file releases the blocks in memory.
   **Keep on this computer** makes the complete file available offline.
+
+  Any other file is downloaded whole when it is opened, whatever its size. So
+  is a video when eight are being played already, and every file on a kernel
+  older than 6.6, which cannot let a program map a video that is being read
+  this way.
+
+  A part that does not arrive within 55 seconds ends the open or the read with
+  an error for the program, and DA Drive says on the desktop that the Drive is
+  answering too slowly to play the video from there (and names your download
+  limit, if you have set one). Raise the limit, or keep the file on this
+  computer.
 
   Opening for editing, checking a whole-file checksum in change records, or
   reading a file without enough signed size information requires a full download.
