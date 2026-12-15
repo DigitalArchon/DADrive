@@ -16,25 +16,41 @@ public sealed partial class DADriveService
     private sealed record KeptPhoto(PrivatePhoto Info, int Blocks, string Digest, string Exif, bool Preview);
     private const int CatalogLimit = 4 * 1024 * 1024;
 
-    // Separate from the app lock. The vault alone cannot open a private album. The passphrase
+    /// <summary>When a passphrase last did not open the albums (<see cref="Environment.TickCount64"/>); 0 if none has.</summary>
+    private long _albumRefusedAt;
+
+    /// <summary>How long after a passphrase that did not open the albums none is tried.</summary>
+    internal TimeSpan AlbumRetryAfter { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>The albums' key, from their passphrase: never saved, and slow to make on purpose.</summary>
+    internal static byte[] Derive(string password, byte[] salt)
+    {
+        if (password.Length is < 10 or > 256 || string.IsNullOrWhiteSpace(password))
+            throw new ServiceException("Use a passphrase of 10 to 256 characters.");
+        return Rfc2898DeriveBytes.Pbkdf2(password, salt, 600000, HashAlgorithmName.SHA256, 32);
+    }
+
+    // The vault alone cannot open a private album. The passphrase
     // and derived key are never saved. The index is published last, after all verified blocks.
     internal async Task<PrivatePhotoReply> PrivatePhotosAsync(PrivatePhotoRequest request, CancellationToken token)
     {
-        if (_appLocked || _vault is not { } vault || _backend is not { } session || _otherAccount is not null)
-            throw new ServiceException("Unlock DA Drive and sign in to the account that owns these albums.");
+        if (_vault is not { } vault || _backend is not { } session || _otherAccount is not null)
+            throw new ServiceException("Sign in to the account that owns these albums.");
         if (!await _album.WaitAsync(0, token).ConfigureAwait(false)) throw new ServiceException("An album operation is already running.");
-        var generation = AccessGeneration;
         var prefix = "private-photo-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.AccountId)))[..32] + "-";
         var catalog = prefix + "catalog";
         byte[]? key = null;
         void Check()
         {
             token.ThrowIfCancellationRequested();
-            if (generation != AccessGeneration || session != _backend || _appLocked || _stopping.IsCancellationRequested)
+            if (session != _backend || _stopping.IsCancellationRequested)
                 throw new ServiceException("The private album was closed.");
         }
         try
         {
+            // As after any passphrase that did not match: not tried again at once (review of 15 December).
+            if (Interlocked.Read(ref _albumRefusedAt) is var refused and not 0 && Environment.TickCount64 - refused < AlbumRetryAfter.TotalMilliseconds)
+                throw new ServiceException("Wait a moment before trying again.");
             var stored = vault.ReadLimited(catalog, CatalogLimit + 44);
             var create = request.Action == "create";
             if (create && (stored is not null || File.Exists(Path.Combine(_paths.VaultDirectory, catalog + ".bin"))))
@@ -101,11 +117,13 @@ public sealed partial class DADriveService
                 return Decrypt(name, vault.ReadLimited(name, 4194304 + 28) ?? throw new InvalidDataException());
             }
 
-            void Publish()
+            // writing: told just before the catalog is written, from when its parts may be referred to.
+            void Publish(Action? writing = null)
             {
                 var data = JsonSerializer.SerializeToUtf8Bytes(photos);
                 if (data.Length > CatalogLimit) throw new ServiceException("The private album catalog is full.");
                 Check();
+                writing?.Invoke();
                 vault.Write(catalog, [.. salt, .. Encrypt(catalog, data)]);
             }
 
@@ -146,8 +164,10 @@ public sealed partial class DADriveService
                     var hasPreview = preview is { Length: > 0 and <= 1048576 };
                     if (hasPreview) vault.Write(start + "preview", Encrypt(start + "preview", preview));
                     photos.Add(new KeptPhoto(new PrivatePhoto(id, album, name, size), count, digest, exif, hasPreview));
-                    publishing = true;
-                    Publish();
+
+                    // Only once the catalog is being written: a save stopped before that (cancelled, signed out, the
+                    // catalog full) left its parts in the vault with nothing pointing at them (review of 15 December).
+                    Publish(() => publishing = true);
                 }
                 finally
                 {
@@ -190,6 +210,7 @@ public sealed partial class DADriveService
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException or InvalidDataException or VaultItemUnreadableException)
         {
+            Interlocked.Exchange(ref _albumRefusedAt, Environment.TickCount64);
             throw new ServiceException("The passphrase is incorrect or the private photo data could not be verified.");
         }
         finally

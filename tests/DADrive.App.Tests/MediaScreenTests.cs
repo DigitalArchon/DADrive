@@ -11,30 +11,20 @@ namespace DADrive.App.Tests;
 public sealed class MediaScreenTests
 {
     [Fact]
-    public Task Lock_covers_the_account_and_clears_search_and_secret_fields() => Headless.RunAsync(() =>
+    public Task The_private_albums_window_closes_when_the_account_is_signed_out() => Headless.RunAsync(() =>
     {
-        var service = new FakeService { State = FakeService.Busy() with { HasAppLock = true } };
+        var service = new FakeService { State = FakeService.Busy() };
         var model = new MainWindowViewModel(service, () => { });
         var window = new MainWindow { DataContext = model };
         window.Show();
         try
         {
-            model.Drive.SearchName = "sensitive";
-            model.Settings.LockPassword = "secret";
-            service.Set(FakeService.SignedOut() with { HasAppLock = true, AppLocked = true });
-            Headless.Settle();
-            Assert.True(model.AppLocked);
-            Assert.False(model.ShowShell);
-            Assert.False(model.ShowWelcome);
-            Assert.Empty(model.Drive.SearchName);
-            Assert.Empty(model.Settings.LockPassword);
-            Headless.Screenshot(window, "locked");
-            service.Set(FakeService.Busy() with { HasAppLock = true });
             Assert.True(model.ShowShell);
             var modal = new PrivateAlbums(model.Photos);
             modal.Show(window);
             Headless.Settle();
-            service.Set(FakeService.SignedOut() with { HasAppLock = true, AppLocked = true });
+            Assert.True(modal.IsVisible);
+            service.Set(FakeService.SignedOut());
             Headless.Settle();
             Assert.False(modal.IsVisible);
         }
@@ -43,20 +33,17 @@ public sealed class MediaScreenTests
     });
 
     [Fact]
-    public Task Search_opens_the_containing_folder_and_computers_go_back_to_my_files() => Headless.RunAsync(async () =>
+    public Task Computers_are_shown_read_only_and_my_files_comes_back_where_it_was() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };
         var drive = new DriveViewModel(service, _ => { });
         var item = new DriveItemInfo("id", "place", "notes.txt", false, 4, null);
-        service.Drive["root"] = [];
+        service.Drive["root"] = [new("place", "root", "Here", true, null, null)];
         service.Drive["place"] = [item];
-        service.Drive["search"] = [item with { SearchPath = [new("root", "My files"), new("place", "Here")] }];
         service.Drive[Methods.Computers] = [new("pc", Methods.Computers, "Desk", true, null, null)];
         await drive.ShownAsync();
-        drive.SearchName = "notes";
-        await drive.SearchCommand.ExecuteAsync(null);
-        await drive.LocateCommand.ExecuteAsync(Assert.Single(drive.Results));
-        Assert.Equal("notes.txt", drive.Selected?.Name);
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Info.Id == "place"));
+        Assert.Equal("place", drive.CurrentId);
         await drive.ShowComputersCommand.ExecuteAsync(null);
         Assert.True(drive.AtComputers);
         Assert.False(drive.CanWriteHere);

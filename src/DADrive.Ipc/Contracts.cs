@@ -373,8 +373,7 @@ public sealed record ServiceState(
     IReadOnlyList<HeldProgramInfo>? HeldPrograms = null,
     IReadOnlyList<OpenFailureInfo>? OpenFailures = null,
     IReadOnlyList<FolderInfo>? Archives = null,
-    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null,
-    bool HasAppLock = false, bool AppLocked = false)
+    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -626,7 +625,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// An encrypted folder whose key this computer does not have (its header does not open with the DA Drive code here):
 /// what is in it is held. One with a code of its own (an archive's) is opened with <see cref="Methods.UnlockDriveFolder"/>.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false, string? PhotoMatch = null, DrivePlaceInfo[]? SearchPath = null);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false, bool Locked = false, bool InsideEncrypted = false, string? PhotoMatch = null);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -704,11 +703,6 @@ public static class Methods
     /// <summary>Starts reading a Drive folder (<see cref="RemoteIdRequest"/>); answers with the listing's number at once.</summary>
     public const string Computers = "computers:root";
     public const string RegisterComputer = "registerComputer";
-    public const string EnableAppLock = "enableAppLock";
-    public const string DisableAppLock = "disableAppLock";
-    public const string LockApp = "lockApp";
-    public const string UnlockApp = "unlockApp";
-    public const string StartSearch = "startSearch";
     public const string StartListing = "startListing";
 
     /// <summary>What a listing has read since a given item (<see cref="ListingPageRequest"/>): a <see cref="ListingPage"/>.</summary>
@@ -1427,7 +1421,7 @@ public sealed record ListingIdRequest(int ListingId);
 
 /// <summary>Items of a Drive folder being read, in the order they came.</summary>
 /// <param name="Done">Everything has been read (or the reading stopped, and <paramref name="Problem"/> says why).</param>
-public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem, int Scanned = 0);
+public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem);
 
 /// <summary>The user's "go ahead" for the mass removal they were shown: its direction, its sync folder, and how many items it held.</summary>
 /// <param name="Shown">What stood for the removals shown (<see cref="HeldMassRemovalInfo.Shown"/>): if what is held has changed since, the answer is refused.</param>

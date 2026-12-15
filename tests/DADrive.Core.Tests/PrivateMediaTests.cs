@@ -40,8 +40,16 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
         var saved = await service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct);
         var local = Assert.Single(saved.Photos);
         Assert.Equal("first.jpg", local.Name);
-        await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", "a different password"), Ct));
-        await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct));
+        Assert.Contains("passphrase is incorrect", (await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", "a different password"), Ct))).Message, StringComparison.Ordinal);
+
+        // After a passphrase that did not match, none is tried at once, the right one included.
+        Assert.Equal("Wait a moment before trying again.", (await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", password), Ct))).Message);
+        service.AlbumRetryAfter = TimeSpan.Zero;
+        Assert.Contains("already in that private album", (await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct))).Message, StringComparison.Ordinal);
+
+        // That refused save left none of its parts behind: only the one photo's, and the catalog.
+        var parts = Directory.GetFiles(Drive.Paths.VaultDirectory, "private-photo-*");
+        Assert.Equal(3, parts.Length);
         var offline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Drive.Proton.HoldAnswer = _ => offline.Task;
         try

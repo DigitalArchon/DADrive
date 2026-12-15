@@ -107,7 +107,7 @@ public sealed partial class DADriveService
         item.TrashedUtc,
         item.Location,
         item.Held || Backend.ProtonAccount.ProtonPhotos.Owns(item.Id) ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder), item.SharedEditor, item.Favourite,
-        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain, item.PhotoMatch, item.SearchPath);
+        !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain, item.PhotoMatch);
 
     public ListingPage ListingPage(int listingId, int from)
     {
@@ -126,7 +126,7 @@ public sealed partial class DADriveService
             while (count < ListingPageSize && start + count < listing.Items.Count)
             {
                 var item = listing.Items[start + count];
-                chars += item.Id.Length + item.ParentId.Length + item.Name.Length + (item.SearchPath?.Sum(p => p.Name.Length + p.Id.Length + 32) ?? 0);
+                chars += item.Id.Length + item.ParentId.Length + item.Name.Length;
                 if (count > 0 && chars > ListingPageChars)
                 {
                     break;
@@ -138,7 +138,7 @@ public sealed partial class DADriveService
             listing.Fetched = Math.Max(listing.Fetched, start + count);
             var done = listing.Finished && start + count == listing.Items.Count;
 
-            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null, listing.Scanned);
+            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null);
         }
     }
 
@@ -255,7 +255,6 @@ public sealed partial class DADriveService
                 }
 
                 var item = enumerator.Current;
-                if (ReferenceEquals(item, SearchProgress)) continue;
                 if (item.Id.Length > LongestId || item.ParentId.Length > LongestId)
                 {
                     // Not an ID Proton gives: left out, as nothing could be done with it. A listing nobody asks about
@@ -424,6 +423,5 @@ public sealed partial class DADriveService
 
         /// <summary>How many items the app has fetched, from the start.</summary>
         public int Fetched { get; set; }
-        public volatile int Scanned;
     }
 }

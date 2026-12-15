@@ -9,19 +9,6 @@ namespace DADrive.App.ViewModels;
 
 public sealed partial class SettingsViewModel(IServiceClient service, Action<string> report) : PageViewModel(service, report)
 {
-    [ObservableProperty] public partial bool HasAppLock { get; set; }
-    [ObservableProperty] public partial string LockPassword { get; set; } = "";
-    [ObservableProperty] public partial string ConfirmLock { get; set; } = "";
-
-    [RelayCommand]
-    private async Task ChangeAppLockAsync()
-    {
-        if (!HasAppLock && LockPassword != ConfirmLock) { Report("The two passphrases differ."); return; }
-        var password = LockPassword;
-        LockPassword = ConfirmLock = "";
-        await TryAsync(() => Service.CallAsync(HasAppLock ? Methods.DisableAppLock : Methods.EnableAppLock, password));
-    }
-
     private SettingsInfo? _saved;
 
     internal void AfterTrayMaintenance(Task earlier)
@@ -705,8 +692,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     public override void Update(ServiceState state)
     {
-        HasAppLock = state.HasAppLock;
-        if (!state.Account.SignedIn) LockPassword = ConfirmLock = "";
         var wasChanged = IsChanged;
         var previous = _saved;
         _saved = state.Settings;

@@ -13,28 +13,8 @@
         <TextBlock Classes="h1" Text="{Binding Title}" />
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsDrivePage}">
           <Button Classes="quiet" Content="Computers" Command="{Binding ShowComputersCommand}" />
-          <TextBox Width="230" Text="{Binding SearchName}" MaxLength="255" Watermark="Search Drive by name">
-            <TextBox.KeyBindings><KeyBinding Gesture="Enter" Command="{Binding SearchCommand}" /></TextBox.KeyBindings>
-          </TextBox>
-          <Button Command="{Binding SearchCommand}" Content="Search" />
-          <Button Command="{Binding CloseSearchCommand}" Content="Close" IsVisible="{Binding SearchOpen}" />
         </StackPanel>
       </Grid>
-      <StackPanel IsVisible="{Binding SearchOpen}" Spacing="4">
-        <TextBlock Classes="small wrap" Text="{Binding SearchStatus, Converter={x:Static services:DisplayText.Converter}}" />
-        <ListBox ItemsSource="{Binding Results}" MaxHeight="190">
-          <ListBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:SearchHit">
-              <Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Command="{Binding $parent[ListBox].((vm:DriveViewModel)DataContext).LocateCommand}" CommandParameter="{Binding}">
-                <Grid ColumnDefinitions="*,2*">
-                  <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Grid.Column="1" Classes="small muted" Text="{Binding Location}" TextTrimming="CharacterEllipsis" />
-                </Grid>
-              </Button>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-      </StackPanel>
       <StackPanel IsVisible="{Binding AtComputers}" Spacing="6">
         <TextBlock Classes="small wrap" Text="These computers are registered with Proton Drive. To sync a folder here, choose Computers when adding a sync folder." />
         <StackPanel Orientation="Horizontal" Spacing="6">

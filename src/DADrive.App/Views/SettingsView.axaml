@@ -20,16 +20,6 @@
       <StackPanel Spacing="10" MaxWidth="720" HorizontalAlignment="Left" Margin="0,0,0,8">
         <TextBlock Classes="section" Text="THIS COMPUTER" />
         <Border Classes="card">
-          <StackPanel Spacing="8">
-            <TextBlock Classes="h3" Text="App lock" />
-            <TextBlock Classes="desc wrap" Text="Require a local passphrase on service startup and when you return from the tray. Sync and mounted files remain available. Keep the passphrase safe. It cannot be recovered." />
-            <TextBox PasswordChar="●" Text="{Binding LockPassword}" MaxLength="256" Watermark="App passphrase (at least 10 characters)" />
-            <TextBox PasswordChar="●" Text="{Binding ConfirmLock}" MaxLength="256" IsVisible="{Binding !HasAppLock}" Watermark="Repeat passphrase" />
-            <Button Content="Enable app lock" IsVisible="{Binding !HasAppLock}" Command="{Binding ChangeAppLockCommand}" />
-            <Button Content="Disable app lock" IsVisible="{Binding HasAppLock}" Command="{Binding ChangeAppLockCommand}" />
-          </StackPanel>
-        </Border>
-        <Border Classes="card">
           <StackPanel Spacing="14">
             <!-- The home folder did not answer when these were read: said, rather than switches showing what may not be so. -->
             <TextBlock Classes="small wrap" Text="{Binding DesktopSettingsNote}" IsVisible="{Binding DesktopSettingsNote, Converter={x:Static ObjectConverters.IsNotNull}}" />

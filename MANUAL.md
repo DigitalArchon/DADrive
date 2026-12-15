@@ -156,7 +156,7 @@ secrets and history: the session and keys, your DA Drive code and the keys of yo
 folders, the client ID Proton sees on uploads (so that another account signed in later is not
 linked to this one), the Drive history and its key (the sign-out question says so when it is
 on), any download for a restore, the detailed
-log, and files set aside as damaged. Private albums and the app lock remain on this computer.
+log, and files set aside as damaged. Private albums remain on this computer.
 Your sync folders stay set up, with DA Drive's record of
 what is synced in them, what was held for your answer and what the
 [change records](#change-records) hold of them, and go on when you sign in to the same account
@@ -438,14 +438,6 @@ not be. You can also watch videos with **Play video** on the Drive or Photos pag
 without setting up a folder with files on demand.
 
 ### The Drive page
-
-**Search Drive by name** looks for a case-insensitive part of a name in My files,
-Computers, Shared with me, the Photos timeline and album names. Press Enter to
-start. The service lists folders and matches decrypted names on this computer.
-Proton can see requests for listings. The search term stays local. Select a match
-to open its containing folder. **Close** stops the scan and clears the results.
-Search skips the trash and locked or unreadable contents. It reports incomplete
-results, including when it reaches 5,000 matches or a traversal limit.
 
 **Computers** lists the devices registered with Proton Drive. To add this Linux
 computer, enter a name and choose **Register computer**. Open the computer to
@@ -1278,13 +1270,6 @@ Each asks the running DA Drive and gives up after a few seconds if it does not a
 
 ### Settings
 
-- **App lock** requires a local passphrase on service startup and after closing
-  to the tray. Choose **Lock DA Drive** in the sidebar to lock immediately.
-  The service hides account details and blocks app browsing while locked.
-  Sync, transfers already underway, local copies and mounted folders remain
-  accessible to your desktop session. Lock your desktop when you leave it.
-  The app lock cannot protect against software controlling your Linux account.
-  Keep the passphrase safe. Disabling the lock requires it.
 - **Upload** and **Download** limit aggregate file data per direction in KiB/s.
   Zero means unlimited. Low limits may cause timeouts. The limits exclude
   sign-in, folder listings, change notifications and other control requests.

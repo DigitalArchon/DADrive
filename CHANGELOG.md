@@ -19,11 +19,10 @@ happens.
   encrypted cache reuses verified blocks, photo previews and metadata.
 - Choose name patterns to exclude when adding sync folders. Limit upload and
   download speeds independently in Settings.
-- Search Drive by name and register, browse and sync folders under Proton Computers.
+- Register, browse and sync folders under Proton Computers.
 - Scroll the Photos timeline, select RAW and JPEG groups, compare original files
   by SHA-256 and inspect EXIF details.
-- Lock DA Drive with a local passphrase and keep encrypted offline photo copies
-  in separately protected private albums.
+- Keep encrypted offline photo copies in private albums with a passphrase of their own.
 - **Pause** and **Resume** let you interrupt supported large single-file uploads
   and downloads for up to an hour in the same session.
 - **Gallery** in Photos shows a page of previews at a time. Search by name or date,

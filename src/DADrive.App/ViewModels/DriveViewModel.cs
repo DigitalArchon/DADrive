@@ -2222,7 +2222,6 @@ public sealed partial class DriveViewModel : PageViewModel
 
         if (!state.Account.SignedIn)
         {
-            CloseSearch();
             ComputerName = "";
             _ownPath.Clear();
             StopVideo();

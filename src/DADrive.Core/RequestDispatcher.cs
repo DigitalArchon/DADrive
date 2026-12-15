@@ -13,17 +13,6 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
     public async Task<JsonNode?> HandleAsync(string method, JsonNode? parameters, CancellationToken connectionClosed)
     {
-        var allowed = method is Methods.GetState or Methods.Ping or Methods.Quit or Methods.LockApp or Methods.UnlockApp
-            or Methods.StopListing or Methods.VideoClose or Methods.CancelTransfer or Methods.RetryKeyring;
-        var generation = service.AccessGeneration;
-        if (!allowed && service.AppLocked) throw new ServiceException("Unlock DA Drive first.");
-        var result = await DispatchAsync(method, parameters, connectionClosed).ConfigureAwait(false);
-        if (!allowed && (service.AppLocked || generation != service.AccessGeneration)) throw new ServiceException("DA Drive was locked.");
-        return result;
-    }
-
-    private async Task<JsonNode?> DispatchAsync(string method, JsonNode? parameters, CancellationToken connectionClosed)
-    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(connectionClosed);
         limit.CancelAfter(RequestLimit);
         var ct = limit.Token;
@@ -32,16 +21,6 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
         switch (method)
         {
-            case Methods.LockApp:
-                service.LockApp();
-                return null;
-
-            case Methods.EnableAppLock:
-            case Methods.DisableAppLock:
-            case Methods.UnlockApp:
-                await service.AuthenticateAsync(method, Params<string>(), ct);
-                return null;
-
             case Methods.GetState:
                 return Protocol.ToNode(service.GetState());
 
@@ -60,8 +39,6 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(MemoryUse.Report(asked.Compact, asked.Trim));
             }
 
-            case Methods.StartSearch:
-                return Protocol.ToNode(service.StartSearch(Params<RemoteIdRequest>().Id));
             case Methods.RegisterComputer:
                 return Protocol.ToNode(await service.RegisterComputerAsync(Params<RemoteIdRequest>().Id, ct));
             case Methods.StartListing:

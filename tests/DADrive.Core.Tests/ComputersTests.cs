@@ -4,7 +4,7 @@ using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
 
-public sealed class ComputerSearchTests : HostileServerTestsBase
+public sealed class ComputersTests : HostileServerTestsBase
 {
     [Fact]
     public async Task Linux_device_has_its_own_root_and_sync_folder()
@@ -28,28 +28,6 @@ public sealed class ComputerSearchTests : HostileServerTestsBase
         await using var resumed = await Drive.StartServiceAsync(signIn: false);
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "resumed.txt"), "after restart");
         await Drive.WaitUntilAsync(async () => (await resumed.ListDriveAsync(remote, Ct)).Any(i => i.Name == "resumed.txt"), "device sync after restart");
-        Assert.Empty(Drive.Proton.Unexpected);
-    }
-
-    [Fact]
-    public async Task Search_includes_nested_items_and_reports_the_path()
-    {
-        await using var service = await Drive.StartServiceAsync();
-        var place = await service.CreateDriveFolderAsync(service.DriveRoot(), "Parent", Ct);
-        var nested = await service.CreateDriveFolderAsync(place, "Notes", Ct);
-        var search = service.StartSearch("oTE");
-        ListingPage? page = null;
-        var found = new List<DriveItemInfo>();
-        await Drive.WaitUntilAsync(() =>
-        {
-            page = service.ListingPage(search, found.Count);
-            found.AddRange(page.Items);
-            return page.Done;
-        }, "search");
-        var result = Assert.Single(found);
-        Assert.Equal(nested, result.Id);
-        Assert.Equal(["My files", "Parent"], result.SearchPath!.Select(p => p.Name));
-        Assert.Null(page!.Problem);
         Assert.Empty(Drive.Proton.Unexpected);
     }
 }

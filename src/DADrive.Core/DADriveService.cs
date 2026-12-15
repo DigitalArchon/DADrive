@@ -302,7 +302,6 @@ public sealed partial class DADriveService : IAsyncDisposable
         IDetailedLog? detailedLog = null)
     {
         _paths = paths;
-        _hasLock = _appLocked = File.Exists(Path.Combine(paths.VaultDirectory, AppLockItem + ".bin"));
         _detailedLog = detailedLog;
         _provider = provider;
         _keyring = keyring;
@@ -843,17 +842,6 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public ServiceState GetState()
     {
-        if (!_appLocked)
-        {
-            var state = Snapshot();
-            if (!_appLocked) return state;
-        }
-        return new ServiceState(OverallStatus.Paused, new AccountInfo(false, null, "", false, null, null, null, null, KeyringUnavailable: _keyringUnavailable || _vaultKeyMissing),
-            [], [], [], [], [], new SettingsInfo(false, 0, 0, 0), null, ServiceVersion: BuildInfo.Version, HasAppLock: true, AppLocked: true);
-    }
-
-    private ServiceState Snapshot()
-    {
         lock (_lock)
         {
             // Read before anything the start sets (a problem with the keyring, the folders): the start sets those
@@ -991,7 +979,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 heldPrograms,
                 OpenFailuresInfo(),
                 archives,
-                _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions], HasAppLock: _hasLock);
+                _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions]);
         }
     }
 
@@ -1609,7 +1597,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
 
         // An archive is listed apart from the sync folders.
-        var state = Snapshot();
+        var state = GetState();
 
         return state.Folders.Concat(state.Archives ?? []).Single(f => f.Id == folder.Id);
     }
