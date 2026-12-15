@@ -8,7 +8,8 @@ namespace DADrive.Core;
 /// <summary>
 /// The Drive's trash on the Drive page: what is in it (read like a folder, see <see cref="StartTrashListing"/>), putting
 /// an item back, and deleting items for good. Deleting for good is the one thing DA Drive does that cannot be undone:
-/// it is never done by sync, only ever on the user's word, and only to items a look at the trash has shown.
+/// it is never done by sync, only ever on the user's word, only to items a look at the trash has shown, and only to
+/// what has been in the trash for a while (<see cref="TrashRules.DeleteForGoodAfter"/>).
 /// </summary>
 public sealed partial class DADriveService
 {
@@ -99,7 +100,8 @@ public sealed partial class DADriveService
     /// <summary>
     /// Deletes items in the Drive's trash for good: each only if it is in the trash as the trash was shown with it, read
     /// afresh just before, and only if no sync folder of this computer is it or is in it. The header file of an
-    /// encrypted folder whose key is here is deleted only if the folder has a header in place.
+    /// encrypted folder whose key is here is deleted only if the folder has a header in place. And nothing is deleted
+    /// that has not been in the trash for three days (<see cref="TrashRules.DeleteForGoodAfter"/>).
     /// </summary>
     /// <remarks>
     /// Public beta review of 7 December, second check: an item was deleted on the strength of having been shown, though
@@ -117,9 +119,31 @@ public sealed partial class DADriveService
             shown = asked.ToDictionary(id => id, id => _listedInTrash[id], StringComparer.Ordinal);
         }
 
+        // What has not been in the trash long enough stays, whoever asks. By the time the trash was shown with, which
+        // is Proton's: nothing is asked of the Drive for it, and further down an item is deleted only if that time is
+        // still the one Proton gives. So no request brings the wait forward, and one that asks for a whole trash of
+        // fresh items costs nothing.
+        var tooSoon = new List<TrashFailureInfo>();
+        if (DeleteForGoodAfter is var wait && wait > TimeSpan.Zero)
+        {
+            if (_clockHeld)
+            {
+                throw new ServiceException("This computer's clock is too far from Proton's, so DA Drive cannot tell how long anything has been in your Drive's trash. Nothing is deleted for good until the clock is set right.");
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            tooSoon.AddRange(asked.Select(id => TooSoon(id, shown[id].TrashedUtc, wait, nowUtc)).OfType<TrashFailureInfo>());
+            asked.RemoveAll(id => tooSoon.Exists(soon => soon.Id == id));
+            if (asked.Count == 0)
+            {
+                return new TrashActionResult(0, tooSoon);
+            }
+        }
+
         // An encrypted folder's header that is in the trash (removed in Proton's web app, or by the server) is not
         // deleted for good while the folder has no other: see OnlyHeadersAsync.
-        var onlyHeaders = headerNamed.Count > 0 ? await OnlyHeadersAsync(headerNamed, cancellationToken).ConfigureAwait(false) : [];
+        var headers = headerNamed.Where(named => asked.Contains(named.Key)).ToDictionary(StringComparer.Ordinal);
+        var onlyHeaders = headers.Count > 0 ? await OnlyHeadersAsync(headers, cancellationToken).ConfigureAwait(false) : [];
 
         // As each is now: still in the trash, put there when it was as shown.
         var now = await Browse(browser => browser.TrashedNowAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false)
@@ -145,7 +169,7 @@ public sealed partial class DADriveService
             }
         }
 
-        var kept = new List<TrashFailureInfo>();
+        var kept = tooSoon;
         var toDelete = new List<string>(asked.Count);
         foreach (var id in asked)
         {
@@ -186,6 +210,30 @@ public sealed partial class DADriveService
         }
 
         return new TrashActionResult(toDelete.Count - failed.Count, [.. kept, .. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
+    }
+
+    /// <summary>How long an item must have been in the Drive's trash before it is deleted for good; no wait if zero (tests only).</summary>
+    private TimeSpan DeleteForGoodAfter => _folderOptions.DeleteForGoodAfter ?? TrashRules.DeleteForGoodAfter;
+
+    /// <summary>
+    /// Why an item is not deleted for good yet, if it has not been in the trash long enough; null if it has. An item
+    /// whose time in the trash is not known, or is ahead of this computer's clock, has not.
+    /// </summary>
+    private static TrashFailureInfo? TooSoon(string id, DateTime? trashedUtc, TimeSpan wait, DateTime nowUtc)
+    {
+        if (trashedUtc is not { } trashed)
+        {
+            return new TrashFailureInfo(id, $"When it went to the trash is not known, and DA Drive deletes for good only what has been in the trash for {TrashRules.DeleteForGoodAfterWords}. It was not deleted. Proton's web app can delete it.");
+        }
+
+        var from = trashed + wait;
+
+        return from <= nowUtc
+            ? null
+            : new TrashFailureInfo(
+                id,
+                $"It went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago, and DA Drive deletes for good only what has been there that long, so that nothing is destroyed through it before you have had time to notice. It can be deleted here from {Shown(from)}. If it should not be in the trash, restore it. To free its space sooner, delete it in Proton's web app.",
+                from);
     }
 
     /// <summary>

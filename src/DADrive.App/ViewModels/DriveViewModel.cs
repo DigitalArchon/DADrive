@@ -1239,14 +1239,54 @@ public sealed partial class DriveViewModel : PageViewModel
         { IsHeld: true } => "Delete this item for good? It cannot be read on this computer, so DA Drive cannot say what it is. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
         { IsFolder: true } item => $"Delete the folder \"{DisplayText.Safe(item.Name)}\" for good, with everything in it? This cannot be undone: it is gone from your Drive, with every earlier version of its files, and Proton cannot bring it back.",
         var item => $"Delete \"{DisplayText.Safe(item.Name)}\" for good? This cannot be undone: it is gone from your Drive, with every earlier version of it, and Proton cannot bring it back.",
-    };
+    } + (Target is null || _staying == 0 ? string.Empty : $" ({(_staying == 1 ? "1 other item you selected" : $"{_staying:N0} other items you selected")} went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago and {(_staying == 1 ? "stays" : "stay")} there.)");
 
     public string EmptyQuestion => _toEmpty switch
     {
-        null => $"Delete everything in the trash for good, folders with everything in them? The trash has not been read to the end yet ({Counted(Items.Count, "item")} so far): DA Drive reads all of it first, then deletes all of it, also what is not listed here yet. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
+        null => $"Delete everything in the trash for good, folders with everything in them? The trash has not been read to the end yet ({Counted(Items.Count, "item")} so far): DA Drive reads all of it first, then deletes all of it, also what is not listed here yet. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back. What went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago stays there.",
+        var some when _staying > 0 =>
+            $"Delete for good the {Counted(some.Count, "item")} that {(some.Count == 1 ? "has" : "have")} been in the trash for {TrashRules.DeleteForGoodAfterWords} or more, folders with everything in them? This cannot be undone: {(some.Count == 1 ? "it is" : "they are")} gone from your Drive, and Proton cannot bring {(some.Count == 1 ? "it" : "them")} back. "
+            + $"The {Counted(_staying, "item")} that went to the trash more recently {(_staying == 1 ? "stays" : "stay")} there.",
         { Count: 1 } => "Delete the 1 item in the trash for good? This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
         var all => $"Delete all {all.Count:N0} items in the trash for good, folders with everything in them? This cannot be undone: they are gone from your Drive, and Proton cannot bring them back.",
     };
+
+    /// <summary>What the trash is, said above its list.</summary>
+    public static string TrashIntro =>
+        "What was removed from your Drive, on any of your devices. It stays here, and counts against your Drive's space, until it is deleted for good. "
+        + $"DA Drive deletes for good only what has been here for {TrashRules.DeleteForGoodAfterWords}, so that nothing is destroyed before you can notice it is gone. "
+        + "Select an item to see where it was. Restore puts it back there; in a synced folder it then comes back to your computers too.";
+
+    /// <summary>The time now. A test's own clock stands in for it.</summary>
+    internal Func<DateTime> UtcNow { get; set; } = static () => DateTime.UtcNow;
+
+    /// <summary>
+    /// How many of the items chosen are left out of the question that is open, because they have not been in the trash
+    /// long enough to be deleted for good (<see cref="StaysForNow"/>).
+    /// </summary>
+    private int _staying;
+
+    /// <summary>
+    /// Whether DA Drive does not delete the item for good as yet: it has not been in the trash for three days, or when
+    /// it went there is not known. The service is what refuses (whatever asks, and by its own reading of the trash);
+    /// this is so that a question names only what a yes deletes, and nothing is asked that would be refused.
+    /// </summary>
+    private bool StaysForNow(DriveItemViewModel item) => item.Info.TrashedUtc is not { } trashed || trashed + TrashRules.DeleteForGoodAfter > UtcNow();
+
+    /// <summary>What is said instead of a question when nothing chosen can be deleted for good yet.</summary>
+    private string StaysText(IReadOnlyList<DriveItemViewModel> items, bool wholeTrash)
+    {
+        var first = items.Where(item => item.Info.TrashedUtc is not null).Select(item => item.Info.TrashedUtc!.Value + TrashRules.DeleteForGoodAfter).DefaultIfEmpty().Min();
+        var from = first == default ? string.Empty : $" {(items.Count == 1 ? "It" : "The first")} can be deleted here from {first.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.";
+        var what = items.Count == 1
+            ? $"{(items[0].IsHeld ? "This item" : $"\"{DisplayText.Safe(items[0].Name)}\"")} went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago, and stays there for now"
+            : wholeTrash
+                ? $"Nothing in the trash has been there for {TrashRules.DeleteForGoodAfterWords} yet, so all of it stays for now"
+                : $"None of these {items.Count:N0} items has been in the trash for {TrashRules.DeleteForGoodAfterWords} yet, so they stay there for now";
+
+        return $"{what}: DA Drive deletes for good only what has been in the trash that long, so that nothing is destroyed before you can notice it is gone.{from} "
+            + $"If {(items.Count == 1 ? "it" : "something")} should not be in the trash, restore it. To free the space sooner, delete {(items.Count == 1 ? "it" : "them")} in Proton's web app.";
+    }
 
     /// <summary>The versions the Drive keeps of <see cref="Target"/>, the newest first.</summary>
     public ObservableCollection<VersionItemViewModel> Versions { get; } = [];
@@ -2436,7 +2476,18 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (CanActOnTrashed)
         {
-            _targets = [.. Selection];
+            // Asked about what a yes deletes: not about what DA Drive leaves in the trash for now.
+            var chosen = Selection.ToList();
+            var deletable = chosen.Where(item => !StaysForNow(item)).ToList();
+            if (deletable.Count == 0)
+            {
+                Report(StaysText(chosen, wholeTrash: false));
+
+                return;
+            }
+
+            _targets = deletable;
+            _staying = chosen.Count - deletable.Count;
             Target = _targets[0];
             OnPropertyChanged(nameof(DeleteQuestion));
             Mode = "delete";
@@ -2448,14 +2499,30 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (CanEmptyTrash)
         {
-            _toEmpty = _listedWhole && !IsLoading ? [.. Items] : null;
+            _toEmpty = null;
+            _staying = 0;
+            if (_listedWhole && !IsLoading)
+            {
+                var all = Items.ToList();
+                var deletable = all.Where(item => !StaysForNow(item)).ToList();
+                if (deletable.Count == 0)
+                {
+                    Report(StaysText(all, wholeTrash: true));
+
+                    return;
+                }
+
+                _toEmpty = deletable;
+                _staying = all.Count - deletable.Count;
+            }
+
             OnPropertyChanged(nameof(EmptyQuestion));
             Mode = "empty";
         }
     }
 
     [RelayCommand]
-    private Task ConfirmDeleteAsync() => Target is not null && IsConfirmingDelete ? DeleteForGoodAsync(_targets) : Task.CompletedTask;
+    private Task ConfirmDeleteAsync() => Target is not null && IsConfirmingDelete ? DeleteForGoodAsync(_targets, _staying) : Task.CompletedTask;
 
     /// <summary>
     /// Empties the trash: all of it. If the trash was not listed to the end when the question was asked (it was still
@@ -2471,6 +2538,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         var all = _toEmpty;
+        var staying = _staying;
         CancelMode();
         if (all is null)
         {
@@ -2496,16 +2564,25 @@ public sealed partial class DriveViewModel : PageViewModel
                 return;
             }
 
-            all = [.. Items];
-            if (all.Count == 0)
+            var whole = Items.ToList();
+            if (whole.Count == 0)
             {
                 Report("The trash is empty.");
 
                 return;
             }
+
+            all = [.. whole.Where(item => !StaysForNow(item))];
+            staying = whole.Count - all.Count;
+            if (all.Count == 0)
+            {
+                Report(StaysText(whole, wholeTrash: true));
+
+                return;
+            }
         }
 
-        await DeleteForGoodAsync(all);
+        await DeleteForGoodAsync(all, staying);
     }
 
     /// <summary>Stops deleting; what was deleted so far is gone, the rest stays in the trash.</summary>
@@ -2521,7 +2598,8 @@ public sealed partial class DriveViewModel : PageViewModel
     private const int DeletedAtOnce = 100;
 
     /// <summary>Deletes for good the items the question named, a request at a time, saying how far it has got.</summary>
-    private async Task DeleteForGoodAsync(IReadOnlyList<DriveItemViewModel> items)
+    /// <param name="staying">How many more were chosen and left out, as not yet in the trash long enough: said at the end.</param>
+    private async Task DeleteForGoodAsync(IReadOnlyList<DriveItemViewModel> items, int staying = 0)
     {
         CancelMode();
         if (items.Count == 0)
@@ -2614,7 +2692,8 @@ public sealed partial class DriveViewModel : PageViewModel
         }
         else if (done > 0)
         {
-            Report(done == 1 ? "Deleted for good." : done < items.Count ? $"Stopped: {done:N0} of {items.Count:N0} items were deleted for good; the rest are still in the trash." : $"{done:N0} items deleted for good.");
+            Report((done == 1 ? "Deleted for good." : done < items.Count ? $"Stopped: {done:N0} of {items.Count:N0} items were deleted for good; the rest are still in the trash." : $"{done:N0} items deleted for good.")
+                + (staying == 0 ? string.Empty : $" {Counted(staying, "item")} that went to the trash less than {TrashRules.DeleteForGoodAfterWords} ago {(staying == 1 ? "is" : "are")} still there."));
         }
 
         if (InTrash)
@@ -2668,6 +2747,7 @@ public sealed partial class DriveViewModel : PageViewModel
         Target = null;
         _toEmpty = null;
         _targets = [];
+        _staying = 0;
         EncryptSurvey = null;
         RestoreCandidate = null;
         Versions.Clear();

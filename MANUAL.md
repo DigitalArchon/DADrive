@@ -675,6 +675,18 @@ rather than show a trash that looks whole.
   all of it first and then deletes all of it; if that reading does not get to the end,
   nothing is deleted. With the whole trash listed, the yes is for what was listed: something
   that goes to the trash after you were asked stays, and shows when the list is read again.
+- **Only what has been in the trash for three days is deleted for good.** DA Drive goes by
+  the time Proton gives for when an item went to the trash. One that went there more
+  recently stays: selected by itself, DA Drive says from when it can be deleted instead of
+  asking; among others, or when the trash is emptied, the question is about the rest and
+  says how many stay. This is not a setting, and there is no way round it in DA Drive:
+  whatever the app could do at once, any program running as you could ask of the sync
+  service too. So nothing is destroyed through DA Drive until three days after it left your
+  Drive: days in which it is missing from the Drive and from your sync folders, to be
+  noticed and restored. To free the space sooner, delete the item in Proton's web app. An
+  item put back and moved to the trash again has been there since the second time. While
+  this computer's clock is too far from Proton's (see
+  [Time zones and clocks](#time-zones-and-clocks)), nothing is deleted for good.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
@@ -1881,8 +1893,9 @@ code, restores the header when you start sync, and refuses a different header al
 - **No converting in place.** Encrypting a plain Drive folder where it is would leave its
   plain versions in Proton's version history and trash. To protect files already on your
   Drive: make a new encrypted folder, move the files into it on your computer, then delete
-  the old Drive folder and empty Proton's trash. Even then, Proton's own backups are out of
-  anyone's reach.
+  the old Drive folder and empty Proton's trash (in Proton's web app to have it done at
+  once: DA Drive deletes for good only what has been in the trash for three days). Even
+  then, Proton's own backups are out of anyone's reach.
 - **No changing the code.** A new code would only lock the folder's key again, while the old
   header stays in Proton's version history. For a new code, the files go up again under it:
   see **If your code gets out**, below.
@@ -2023,9 +2036,10 @@ to put the files up again under a new code and delete the old copies:
    Everything comes down into it. (Its old local copy cannot be used for this: an encrypted
    folder is never added with files on both sides.) Once the new folder is in sync, delete
    the old local copy.
-5. On the Drive page, move the old folder to the trash, **Open the trash**, and **Delete for
-   good…**. Turn change records on again if you use them (on one computer, then join on the
-   rest).
+5. On the Drive page, move the old folder to the trash. To have it gone at once, delete it
+   from the trash in Proton's web app: DA Drive deletes for good only what has been in the
+   trash for three days (**Open the trash**, **Delete for good…**, from then on). Turn
+   change records on again if you use them (on one computer, then join on the rest).
 
 If there is room on your Drive for both, do step 5 last, as written: until the new folder is
 up, the old one is your only copy on the Drive. If there is not, do it after step 2, and know

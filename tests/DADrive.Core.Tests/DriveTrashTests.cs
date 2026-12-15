@@ -382,6 +382,115 @@ public sealed class DriveTrashTests : IDisposable
 }
 
 /// <summary>The trash and encrypted folders: names are shown in plain where this computer has the key, and nowhere else.</summary>
+/// <summary>
+/// Deleting for good is the one thing asked of the service that cannot be undone, and any program of the user's can ask
+/// it. Nothing is deleted that has not been in the trash for three days, by Proton's word of when it went there: days in
+/// which it is missing from the Drive and can be put back. (docs/ransomware-hardening-plan.md, part 3a, as revised.)
+/// </summary>
+public sealed class DriveTrashWaitTests : IDisposable
+{
+    /// <summary>The wait as it ships; the stand-in's items are given the time they went to the trash.</summary>
+    private readonly ProtonDriveHarness _drive = new() { Options = options => options with { DeleteForGoodAfter = null } };
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    /// <summary>A request as a program on the service's socket would send it.</summary>
+    private static async Task<TrashActionResult> DeleteAsync(DADriveService service, params string[] ids) =>
+        Protocol.FromNode<TrashActionResult>(await new RequestDispatcher(service, () => { }).HandleAsync(Methods.DeleteFromTrash, Protocol.ToNode(new RemoteIdsRequest(ids)), Ct))!;
+
+    private void WentToTrash(string id, TimeSpan ago) => _drive.Proton.Drive.Find(id)!.TrashTime = DateTimeOffset.UtcNow.Subtract(ago).ToUnixTimeSeconds();
+
+    /// <summary>How many requests Proton was sent, not counting the readings of the change feed, which go on by themselves.</summary>
+    private int Requests() => _drive.Proton.Requests.Count(request => !request.Uri.AbsolutePath.Contains("/events", StringComparison.Ordinal));
+
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task Nothing_is_deleted_for_good_that_has_not_been_in_the_trash_for_three_days_whoever_asks()
+    {
+        Assert.Equal(TimeSpan.FromDays(3), TrashRules.DeleteForGoodAfter);
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var root = service.DriveRoot()!;
+        var fresh = await service.CreateDriveFolderAsync(root, "Trashed just now", Ct);
+        var almost = await service.CreateDriveFolderAsync(root, "Trashed nearly three days ago", Ct);
+        var old = await service.CreateDriveFolderAsync(root, "Trashed over three days ago", Ct);
+        var inOld = await service.CreateDriveFolderAsync(old, "In it", Ct);
+        var ahead = await service.CreateDriveFolderAsync(root, "Trashed tomorrow, by Proton's clock", Ct);
+        foreach (var id in new[] { fresh, almost, old, ahead })
+        {
+            await service.TrashDriveItemAsync(id, Ct);
+        }
+
+        WentToTrash(almost, TimeSpan.FromDays(3) - TimeSpan.FromMinutes(2));
+        WentToTrash(old, TimeSpan.FromDays(3) + TimeSpan.FromMinutes(2));
+        WentToTrash(ahead, TimeSpan.FromDays(-1));
+        Assert.Equal(4, (await TrashListing.ReadAsync(service, Ct)).Count);
+
+        // Asked for what went there too lately: refused without a word to Proton, each with when it can be deleted.
+        var before = Requests();
+        var soon = await DeleteAsync(service, fresh, almost, ahead);
+        Assert.Equal((0, 3), (soon.Done, soon.Failed.Count));
+        Assert.Equal(before, Requests());
+        Assert.All(soon.Failed, failure => Assert.Contains("less than three days ago", failure.Problem, StringComparison.Ordinal));
+        var from = soon.Failed.ToDictionary(failure => failure.Id, failure => failure.DeletableFromUtc!.Value);
+        Assert.InRange(from[fresh], DateTime.UtcNow.AddDays(3).AddMinutes(-1), DateTime.UtcNow.AddDays(3));
+        Assert.InRange(from[almost], DateTime.UtcNow.AddMinutes(1), DateTime.UtcNow.AddMinutes(2));
+        Assert.InRange(from[ahead], DateTime.UtcNow.AddDays(4).AddMinutes(-1), DateTime.UtcNow.AddDays(4));
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // Asked for all of it, as "Empty the trash" does: what has been there long enough goes, and only that.
+        var all = await DeleteAsync(service, fresh, almost, old, ahead);
+        Assert.Equal((1, 3), (all.Done, all.Failed.Count));
+        Assert.Equal(new[] { old, inOld }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
+        Assert.DoesNotContain(all.Failed, failure => failure.Id == old);
+
+        // Put back and trashed again, it has been there since then: no request brings the day forward. (The trash is
+        // looked at again first, or it would be refused as changed since it was shown.)
+        WentToTrash(almost, TimeSpan.FromDays(5));
+        var changed = await DeleteAsync(service, almost);
+        Assert.Equal(0, changed.Done);
+        Assert.Contains("less than three days ago", Assert.Single(changed.Failed).Problem, StringComparison.Ordinal);
+        await service.RestoreFromTrashAsync([almost], Ct);
+        await service.TrashDriveItemAsync(almost, Ct);
+        Assert.Equal(3, (await TrashListing.ReadAsync(service, Ct)).Count);
+        Assert.Equal(0, (await DeleteAsync(service, almost)).Done);
+
+        // Three days on, and shown again: it is the user's to delete.
+        WentToTrash(almost, TimeSpan.FromDays(3) + TimeSpan.FromSeconds(5));
+        Assert.Equal(0, (await DeleteAsync(service, almost)).Done);
+        Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == almost);
+        Assert.Equal((1, 0), ((await DeleteAsync(service, almost)).Done, 0));
+        Assert.Equal(new[] { old, inOld, almost }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
+        Assert.Equal(new[] { fresh, ahead }.Order(), (await TrashListing.ReadAsync(service, Ct)).Select(item => item.Id).Order());
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    /// <summary>The wait is not a setting: nothing the service can be asked changes it.</summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task No_setting_shortens_the_wait_and_a_restart_does_not_either()
+    {
+        var service = await _drive.StartServiceAsync();
+        var scratch = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Scratch", Ct);
+        await service.TrashDriveItemAsync(scratch, Ct);
+        await TrashListing.ReadAsync(service, Ct);
+
+        // Every limit a request can set, set as low or as high as it goes.
+        var settings = service.GetState().Settings;
+        await service.UpdateSettingsAsync(settings with { MassRemovalThreshold = 1_000_000, MassRemovalWindowMinutes = 1, JournalEnabled = false }, Ct);
+        Assert.Equal(0, (await DeleteAsync(service, scratch)).Done);
+        await service.DisposeAsync();
+
+        await using var again = await _drive.StartServiceAsync(signIn: false);
+        await Assert.ThrowsAsync<ServiceException>(() => DeleteAsync(again, scratch));
+        await TrashListing.ReadAsync(again, Ct);
+        Assert.Equal(0, (await DeleteAsync(again, scratch)).Done);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+    }
+}
+
 public sealed class DriveTrashEncryptedTests : EncryptedFolderSyncBase
 {
     [Fact]

@@ -209,8 +209,7 @@
           <PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" VerticalAlignment="Center" />
           <TextBlock Text="Trash" FontWeight="SemiBold" VerticalAlignment="Center" />
         </StackPanel>
-        <TextBlock Classes="wrap small muted"
-                   Text="What was removed from your Drive, on any of your devices. It stays here, and counts against your Drive's space, until it is deleted for good. Select an item to see where it was. Restore puts it back there; in a synced folder it then comes back to your computers too." />
+        <TextBlock Classes="wrap small muted" Text="{x:Static vm:DriveViewModel.TrashIntro}" />
         <WrapPanel Orientation="Horizontal">
           <Button Margin="0,0,8,6" Content="Back to My files" Command="{Binding LeaveTrashCommand}" />
           <Button Margin="0,0,8,6" Content="Restore" Command="{Binding RestoreFromTrashCommand}" IsEnabled="{Binding CanActOnTrashed}" />

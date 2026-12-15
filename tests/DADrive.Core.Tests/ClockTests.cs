@@ -13,7 +13,8 @@ public sealed class ClockCollection;
 [Collection(typeof(ClockCollection))]
 public sealed class ClockTests : IDisposable
 {
-    private readonly ProtonDriveHarness _drive = new();
+    /// <summary>With the wait before deleting for good as it ships: how long an item has been in the trash is told by the clock.</summary>
+    private readonly ProtonDriveHarness _drive = new() { Options = options => options with { DeleteForGoodAfter = null } };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -55,6 +56,12 @@ public sealed class ClockTests : IDisposable
         await service.AddFolderAsync(local, remote, "Sync", Ct);
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
 
+        // In the trash for four days, and shown there: it could be deleted for good.
+        var scratch = await service.CreateDriveFolderAsync(service.DriveRoot(), "Scratch", Ct);
+        await service.TrashDriveItemAsync(scratch, Ct);
+        _drive.Proton.Drive.Find(scratch)!.TrashTime = DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds();
+        Assert.Equal(scratch, Assert.Single(await TrashListing.ReadAsync(service, Ct)).Id);
+
         // This computer's clock two hours fast, as after a virtual machine resumes, say: what it signed now would be
         // dated wrong, and come back held for good.
         FakeProton.DateOffset = TimeSpan.FromHours(-2);
@@ -67,6 +74,10 @@ public sealed class ClockTests : IDisposable
         await Task.Delay(TimeSpan.FromSeconds(5), Ct);
         Assert.Equal(0, Files());
         await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(remote, "Not now", Ct));
+
+        // Nor is anything deleted for good: how long it has been in the trash is not known with a clock that is wrong.
+        Assert.Contains("clock", (await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([scratch], Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
 
         // Set right: syncing starts again by itself.
         FakeProton.DateOffset = TimeSpan.Zero;

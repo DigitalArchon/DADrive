@@ -597,7 +597,28 @@ public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool
 /// <param name="Failed">Those that were not, each with why.</param>
 public sealed record TrashActionResult(int Done, IReadOnlyList<TrashFailureInfo> Failed);
 
-public sealed record TrashFailureInfo(string Id, string Problem);
+/// <param name="DeletableFromUtc">
+/// For an item not deleted for good only because it has not been in the trash long enough
+/// (<see cref="TrashRules.DeleteForGoodAfter"/>): from when it can be. Null for any other reason.
+/// </param>
+public sealed record TrashFailureInfo(string Id, string Problem, DateTime? DeletableFromUtc = null);
+
+/// <summary>What holds for the Drive's trash in DA Drive, said by the app and kept by the service.</summary>
+public static class TrashRules
+{
+    /// <summary>
+    /// How long an item must have been in the Drive's trash, by Proton's word of when it went there, before DA Drive
+    /// deletes it for good. Deleting for good is the one thing asked of the service that cannot be undone, and any
+    /// program of the user's can ask it: with this, nothing is destroyed through DA Drive sooner than three days
+    /// after it left the Drive, days in which it is missing from the Drive and from every sync folder, to be noticed
+    /// and restored. Three days cover a weekend away. There is no way round it in DA Drive (whatever the app could
+    /// do, a program could); Proton's web app deletes at once.
+    /// </summary>
+    public static readonly TimeSpan DeleteForGoodAfter = TimeSpan.FromDays(3);
+
+    /// <summary><see cref="DeleteForGoodAfter"/> in words, as in "in the trash for three days".</summary>
+    public const string DeleteForGoodAfterWords = "three days";
+}
 
 /// <summary>A folder on the Drive and the folders above it, from "My files" down, for opening the Drive page there.</summary>
 public sealed record DrivePathInfo(IReadOnlyList<DrivePlaceInfo> Folders);

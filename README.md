@@ -129,7 +129,8 @@ somewhere DA Drive does not sync, and try it on files you can afford to lose fir
   replaced by a newer version from the Drive goes to the Trash too. Proton keeps a file's
   older versions for a time that depends on your plan.
 - Proton's trash is on the Drive page: an item is put back with one click, and deleted for
-  good only when you ask for exactly that. Sync never deletes anything for good.
+  good only when you ask for exactly that, and only once it has been in the trash for three
+  days. Sync never deletes anything for good.
 - When many files are removed or replaced at once, in either direction, the rest is held
   until you say so.
 - A sync folder that goes missing is never taken as "delete everything".

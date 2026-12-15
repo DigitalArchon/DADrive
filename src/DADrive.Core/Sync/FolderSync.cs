@@ -107,6 +107,12 @@ public sealed record FolderSyncOptions
 
     /// <summary>How long after a header could not be looked at or put back it is tried again, and how soon a header put back is looked at; five minutes if not given.</summary>
     public TimeSpan? EncryptedHeaderRetry { get; init; }
+
+    /// <summary>
+    /// How long an item must have been in the Drive's trash before it is deleted for good; three days if not given
+    /// (<see cref="DADrive.Ipc.TrashRules.DeleteForGoodAfter"/>). Tests of anything else set it to nothing; the user cannot.
+    /// </summary>
+    public TimeSpan? DeleteForGoodAfter { get; init; }
 }
 
 /// <summary>

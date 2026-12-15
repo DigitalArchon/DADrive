@@ -43,7 +43,7 @@ internal sealed class ServiceFixture : IAsyncDisposable
             new TestBackendProvider(_folder.Path, NullLogger.Instance),
             new UnusedKeyring(),
             Log,
-            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = minDelayBeforeFileUpload },
+            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = minDelayBeforeFileUpload, DeleteForGoodAfter = TimeSpan.Zero },
             detailedLog: Log);
     }
 

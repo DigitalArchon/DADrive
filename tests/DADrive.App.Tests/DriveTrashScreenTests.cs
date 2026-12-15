@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using DADrive.App.ViewModels;
 using DADrive.Ipc;
 
@@ -156,6 +159,95 @@ public sealed class DriveTrashScreenTests
         await drive.ConfirmDeleteCommand.ExecuteAsync(null);
         await drive.ConfirmEmptyCommand.ExecuteAsync(null);
         Assert.Single(Asked(service, Methods.DeleteFromTrash));
+    });
+
+    /// <summary>
+    /// DA Drive deletes for good only what has been in the trash for three days (the service refuses the rest, whoever
+    /// asks). The page says so, asks only about what a yes deletes, and asks nothing where nothing can be deleted yet.
+    /// </summary>
+    [Theory]
+    [InlineData(1040)]
+    [InlineData(760)]
+    public Task What_went_to_the_trash_less_than_three_days_ago_is_left_out_of_the_question_and_said_to_stay(int width) => Headless.RunAsync(async () =>
+    {
+        var service = WithTrash();
+        var (window, model) = Headless.Open(service);
+        window.Width = width;
+        var drive = model.Drive;
+
+        // Two days after "Budget 2025.ods" went to the trash, and one after "Old projects": the other two went earlier.
+        var now = new DateTime(2026, 12, 3, 9, 30, 0, DateTimeKind.Utc);
+        drive.UtcNow = () => now;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Assert.Contains("only what has been here for three days", DriveViewModel.TrashIntro, StringComparison.Ordinal);
+        Headless.Settle();
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == DriveViewModel.TrashIntro && text.IsEffectivelyVisible);
+
+        // One that went there two days ago: no question, since a yes would delete nothing. It says from when.
+        drive.Selected = drive.Items.Single(i => i.Name == "Budget 2025.ods");
+        drive.StartDeleteCommand.Execute(null);
+        Assert.False(drive.IsPrompting);
+        Assert.StartsWith("\"Budget 2025.ods\" went to the trash less than three days ago, and stays there for now: DA Drive deletes for good only what has been in the trash that long", model.Message, StringComparison.Ordinal);
+        Assert.Contains($"It can be deleted here from {new DateTime(2026, 12, 4, 9, 30, 0, DateTimeKind.Utc).ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.", model.Message, StringComparison.Ordinal);
+        Assert.Contains("restore it", model.Message, StringComparison.Ordinal);
+        Assert.Contains("Proton's web app", model.Message, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, $"10m-drive-trash-stays-for-now-{width}");
+
+        // Several, of which one can go: the question is about that one, and says the other stays.
+        drive.SetSelection([drive.Items.Single(i => i.Name == "Old projects"), drive.Items.Single(i => i.Name == "notes.txt")]);
+        drive.StartDeleteCommand.Execute(null);
+        Assert.True(drive.IsConfirmingDelete);
+        Assert.Equal(
+            "Delete \"notes.txt\" for good? This cannot be undone: it is gone from your Drive, with every earlier version of it, and Proton cannot bring it back."
+            + " (1 other item you selected went to the trash less than three days ago and stays there.)",
+            drive.DeleteQuestion);
+        drive.CancelModeCommand.Execute(null);
+        Assert.Empty(Asked(service, Methods.DeleteFromTrash));
+
+        // The whole trash: asked about the two that have been there long enough, and only they are asked of the service.
+        model.DismissMessageCommand.Execute(null);
+        drive.StartEmptyCommand.Execute(null);
+        Assert.True(drive.IsConfirmingEmpty);
+        Assert.Equal(
+            "Delete for good the 2 items that have been in the trash for three days or more, folders with everything in them? This cannot be undone: they are gone from your Drive, and Proton cannot bring them back. "
+            + "The 2 items that went to the trash more recently stay there.",
+            drive.EmptyQuestion);
+        Headless.Settle();
+        Headless.Screenshot(window, $"10n-drive-trash-empty-some-stay-{width}");
+        var buttons = window.GetVisualDescendants().OfType<Button>().Where(b => b.Content is "Cancel" or "Delete them all for good" && b.IsEffectivelyVisible).ToList();
+        Assert.Equal(2, buttons.Count);
+        Assert.All(buttons, button => Assert.True(
+            button.TranslatePoint(new Point(button.Bounds.Width, 0), window)!.Value.X <= window.Bounds.Width + 0.5,
+            $"{button.Content} runs off a window {width} wide"));
+        await drive.ConfirmEmptyCommand.ExecuteAsync(null);
+        Assert.Equal([["t3", "t4"]], Asked(service, Methods.DeleteFromTrash));
+        Assert.Equal("2 items deleted for good. 2 items that went to the trash less than three days ago are still there.", model.Message);
+        Assert.Equal(["Old projects", "Budget 2025.ods"], drive.Items.Select(i => i.Name));
+
+        // What is left cannot go yet: said, with when the first can, and nothing is asked of the service.
+        Assert.True(drive.CanEmptyTrash);
+        drive.StartEmptyCommand.Execute(null);
+        Assert.False(drive.IsPrompting);
+        Assert.StartsWith("Nothing in the trash has been there for three days yet, so all of it stays for now", model.Message, StringComparison.Ordinal);
+        Assert.Contains($"The first can be deleted here from {new DateTime(2026, 12, 4, 9, 30, 0, DateTimeKind.Utc).ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.", model.Message, StringComparison.Ordinal);
+        drive.SetSelection([.. drive.Items]);
+        drive.StartDeleteCommand.Execute(null);
+        Assert.False(drive.IsPrompting);
+        Assert.StartsWith("None of these 2 items has been in the trash for three days yet", model.Message, StringComparison.Ordinal);
+        Assert.Single(Asked(service, Methods.DeleteFromTrash));
+
+        // A day and a bit on, the first of them can: asked about like anything else.
+        now = now.AddDays(1).AddMinutes(1);
+        drive.Selected = drive.Items.Single(i => i.Name == "Budget 2025.ods");
+        drive.StartDeleteCommand.Execute(null);
+        Assert.StartsWith("Delete \"Budget 2025.ods\" for good?", drive.DeleteQuestion, StringComparison.Ordinal);
+        Assert.DoesNotContain("stays", drive.DeleteQuestion, StringComparison.Ordinal);
+        await drive.ConfirmDeleteCommand.ExecuteAsync(null);
+        Assert.Equal("Deleted for good.", model.Message);
+        Assert.Equal(["Old projects"], drive.Items.Select(i => i.Name));
     });
 
     [Fact]

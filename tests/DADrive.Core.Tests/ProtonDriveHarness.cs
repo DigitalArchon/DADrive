@@ -124,6 +124,9 @@ internal sealed class ProtonDriveHarness : IDisposable
                 DriveFolderLookEvery = TimeSpan.FromMilliseconds(500),
                 Integrity = Integrity,
                 Records = Records,
+
+                // Tests delete for good what they trashed a moment ago; the tests of the wait itself take it as it ships.
+                DeleteForGoodAfter = TimeSpan.Zero,
             }));
     }
 
