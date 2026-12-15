@@ -273,6 +273,17 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     public Action<string, long, bool>? Matched { get; set; }
 
+    internal Func<string, bool, bool, bool>? Exclude { get; init; }
+
+    private bool Excluded(string relativePath)
+    {
+        if (Exclude is null) return false;
+        var components = relativePath.Split('/');
+        for (var i = 0; i < components.Length; i++)
+            if (Exclude(components[i], i + 1 < components.Length, i == 0)) return true;
+        return false;
+    }
+
     /// <summary>
     /// How long a new file is kept back at most, written on still or not: then passed on as it is. <see cref="HoldAtMost"/>;
     /// a test of the limit sets it shorter for the one it makes.
@@ -361,7 +372,7 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     private async Task<long> UnrecordedVersionAsync(string relativePath, long id, long size, CancellationToken cancellationToken)
     {
-        if (_unrecorded.Count == 0)
+        if (_unrecorded.Count == 0 || Excluded(relativePath))
         {
             return 0;
         }
@@ -514,7 +525,7 @@ internal sealed class LateAdoption : IDisposable
     /// <param name="replaced">The file ID of a synced file this one was put in the place of; 0 if none.</param>
     private async Task<(Finding Finding, long Version)> JudgeAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken, long replaced = 0)
     {
-        if (relativePath.Length == 0 || id == 0)
+        if (relativePath.Length == 0 || id == 0 || Excluded(relativePath))
         {
             return (Finding.None, 0);
         }
@@ -719,7 +730,7 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     private async Task<bool> MayBeTheDrivesAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken)
     {
-        if (relativePath.Length == 0 || id == 0 || _known(id, size, lastWriteTimeUtc))
+        if (relativePath.Length == 0 || id == 0 || Excluded(relativePath) || _known(id, size, lastWriteTimeUtc))
         {
             return false;
         }

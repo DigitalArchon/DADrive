@@ -38,6 +38,8 @@ public sealed partial class DADriveService
         return listing.Id;
     }
 
+    private static readonly DriveItem SearchProgress = new("", "", "", false, null, null);
+
     // Match decrypted names locally. Never send the search term to Proton or save a plaintext index.
     private async IAsyncEnumerable<DriveItem> SearchAsync(IDriveBrowser browser, string root, string query, Listing listing,
         [EnumeratorCancellation] CancellationToken token)
@@ -59,6 +61,8 @@ public sealed partial class DADriveService
         var hits = 0;
         while (queue.TryDequeue(out var path))
         {
+            // Advancing through empty folders or a long stretch without a hit is still progress.
+            yield return SearchProgress;
             var folder = path[^1].Id;
             if (IsLockedOnDrive(folder)) { missed++; continue; }
             await using var scan = Children(folder, token).GetAsyncEnumerator(token);
@@ -76,6 +80,8 @@ public sealed partial class DADriveService
                     break;
                 }
                 if (++scanned > 1000000) throw new ServiceException("Search reached one million items. Results are partial.");
+                listing.Scanned = scanned;
+                if (scanned % 100 == 0) yield return SearchProgress;
                 var item = scan.Current;
                 if (item.Held || item.Id.Length > LongestId || item.Name.Length > 1024) { missed++; continue; }
                 if (item.Name.Contains(query, StringComparison.OrdinalIgnoreCase))

@@ -35,5 +35,26 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
         Assert.Contains("2024:07:26", await service.ReadExifAsync(id, Ct));
         Assert.Contains("2024:07:26", await service.ReadExifAsync(id, Ct));
         Assert.False(await service.ComparePhotosAsync(items.Select(i => i.Id).ToArray(), Ct));
+        const string password = "on this computer";
+        await service.PrivatePhotosAsync(new("create", password), Ct);
+        var saved = await service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct);
+        var local = Assert.Single(saved.Photos);
+        Assert.Equal("first.jpg", local.Name);
+        await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", "a different password"), Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct));
+        var offline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Drive.Proton.HoldAnswer = _ => offline.Task;
+        try
+        {
+            var preview = await service.PrivatePhotosAsync(new("preview", password, local.Id), Ct);
+            Assert.Contains("2024:07:26", preview.Exif);
+            var export = Drive.Folder.Combine("out.jpg");
+            await service.PrivatePhotosAsync(new("export", password, local.Id, Path: export), Ct);
+            Assert.Equal(await File.ReadAllBytesAsync(first, Ct), await File.ReadAllBytesAsync(export, Ct));
+            await Assert.ThrowsAnyAsync<IOException>(() => service.PrivatePhotosAsync(new("export", password, local.Id, Path: export), Ct));
+            Assert.Empty((await service.PrivatePhotosAsync(new("remove", password, local.Id), Ct)).Photos);
+        }
+        finally { Drive.Proton.HoldAnswer = null; offline.TrySetResult(); }
+        Assert.Equal(2, (await service.ListDriveAsync(PhotosIds.Timeline, Ct)).Count);
     }
 }

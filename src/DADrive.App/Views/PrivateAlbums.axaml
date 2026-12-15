@@ -1,0 +1,40 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="DADrive.App.Views.PrivateAlbums" Title="Private albums · DA Drive"
+        Width="800" Height="610" MinWidth="580" MinHeight="460" WindowStartupLocation="CenterOwner">
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="20" RowSpacing="12">
+    <TextBlock Classes="h1" Text="Private albums" />
+    <StackPanel Grid.Row="1" Name="Gate" Spacing="12" MaxWidth="440" VerticalAlignment="Center">
+      <TextBlock Classes="wrap" Text="These offline copies are encrypted with a separate passphrase on this computer. The originals stay visible on Proton Drive. Keep the passphrase safe. It cannot be recovered." />
+      <TextBox Name="Password" PasswordChar="●" Watermark="Private albums passphrase (at least 10 characters)" MaxLength="256" />
+      <CheckBox Name="Creating" Content="Create private albums on this computer" />
+      <TextBox Name="Repeat" PasswordChar="●" Watermark="Repeat passphrase" MaxLength="256" IsVisible="{Binding #Creating.IsChecked}" />
+      <Button Classes="accent" Content="Continue" Click="OpenAlbums" />
+    </StackPanel>
+    <Grid Grid.Row="1" Name="Library" RowDefinitions="Auto,*,Auto" IsVisible="False" RowSpacing="12">
+      <StackPanel Spacing="6">
+        <TextBlock Name="SourceInfo" Classes="wrap" />
+        <Grid Name="Adding" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <TextBox Name="Album" MaxLength="80" Watermark="Local album name" />
+          <Button Grid.Column="1" Content="Save private copies" Click="SaveCopies" />
+        </Grid>
+      </StackPanel>
+      <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="12">
+        <ListBox Name="Photos" SelectionChanged="Choose" />
+        <Grid Grid.Column="1" RowDefinitions="*,Auto" RowSpacing="8">
+          <Image Name="Preview" Stretch="Uniform" />
+          <ScrollViewer Grid.Row="1" MaxHeight="135"><TextBlock Name="Details" Classes="wrap small" /></ScrollViewer>
+        </Grid>
+      </Grid>
+      <WrapPanel Grid.Row="2" Name="Actions" IsVisible="False">
+        <Button Margin="0,0,8,4" Content="Export unencrypted copy…" Click="Export" />
+        <Button Margin="0,0,8,4" Name="Remove" Content="Remove local copy…" Click="RemoveCopy" />
+      </WrapPanel>
+    </Grid>
+    <TextBlock Grid.Row="2" Name="Status" Classes="wrap" />
+    <StackPanel Grid.Row="3" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="10">
+      <Button Name="Stop" Content="Stop" Click="Cancel" IsVisible="False" />
+      <Button Content="Close and lock" Click="Dismiss" />
+    </StackPanel>
+  </Grid>
+</Window>

@@ -115,6 +115,12 @@ public sealed partial class DriveView : UserControl
         else if (Model is { CanPlay: true } video) video.PlayVideoCommand.Execute(null);
     }
 
+    private async void OpenPrivate(object? sender, RoutedEventArgs e)
+    {
+        if (Model is { InPhotos: true } drive && TopLevel.GetTopLevel(this) is Window window)
+            await new PrivateAlbums(drive).ShowDialog(window);
+    }
+
     private async void ViewPictures(object? sender, RoutedEventArgs e)
     {
         if (Model is not { CanViewPicture: true, Selected: { } item } drive || TopLevel.GetTopLevel(this) is not Window owner) return;

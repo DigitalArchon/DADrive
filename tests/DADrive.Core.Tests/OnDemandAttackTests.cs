@@ -62,9 +62,17 @@ public abstract class OnDemandAttackTestsBase : HostileServerTestsBase
     private protected sealed record Reading(int ExitCode, byte[] Output, string Error);
 
     /// <summary>Starts a program of its own (cat) reading a file, as any program would.</summary>
-    private protected static Process StartReading(string path)
+    private protected static Process StartReading(string path, bool writable = false)
     {
-        var start = new ProcessStartInfo("cat") { RedirectStandardOutput = true, RedirectStandardError = true };
+        // A writable descriptor still exercises full hydration. A read-only open checks
+        // the manifest before asking for any blocks and never writes to the store.
+        var start = new ProcessStartInfo(writable ? "bash" : "cat") { RedirectStandardOutput = true, RedirectStandardError = true };
+        if (writable)
+        {
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("exec cat 0<> \"$1\"");
+            start.ArgumentList.Add("read");
+        }
         start.ArgumentList.Add(path);
 
         return DADrive.Sync.Linux.Tests.Programs.Start(start);
@@ -380,12 +388,12 @@ public sealed class OnDemandBlockAttackTests : OnDemandAttackTestsBase
         Process second;
         try
         {
-            first = StartReading(Path.Combine(place, "Ledger.bin"));
+            first = StartReading(Path.Combine(place, "Ledger.bin"), writable: true);
             await asked.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
 
             // A second program opening the file meanwhile waits for the same fetch. Neither has been given anything,
             // and the file in the store is still one on the Drive only, whatever has been written into it so far.
-            second = StartReading(Path.Combine(place, "Ledger.bin"));
+            second = StartReading(Path.Combine(place, "Ledger.bin"), writable: true);
             await Drive.WaitUntilAsync(() => IsOpening(second), "the second program in its open of the file");
             Assert.True(IsOpening(first), "the first program is no longer in its open of the file");
 

@@ -67,8 +67,10 @@ public sealed partial class DriveViewModel
                 if (_search != session) return;
                 foreach (var hit in items)
                     if (hit.SearchPath is { Length: > 0 }) Results.Add(new(hit));
-                SearchStatus = $"Searching Drive… {Results.Count:N0} matches";
-            }, session.Token);
+            }, session.Token, scanned =>
+            {
+                if (_search == session) SearchStatus = $"Searching Drive… {scanned:N0} checked, {Results.Count:N0} matches";
+            });
             if (_search == session) SearchStatus = problem ?? $"{Results.Count:N0} matches";
         }
         catch (OperationCanceledException) { if (_search == session) SearchStatus = "Search stopped. Results may be incomplete."; }

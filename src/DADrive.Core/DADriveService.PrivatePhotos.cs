@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DADrive.Core.Backend;
+using DADrive.Core.Backend.ProtonAccount;
+using DADrive.Ipc;
+using DADrive.Secrets;
+
+namespace DADrive.Core;
+
+public sealed partial class DADriveService
+{
+    private readonly SemaphoreSlim _album = new(1, 1);
+    private sealed record KeptPhoto(PrivatePhoto Info, int Blocks, string Digest, string Exif, bool Preview);
+    private const int CatalogLimit = 4 * 1024 * 1024;
+
+    // Separate from the app lock. The vault alone cannot open a private album. The passphrase
+    // and derived key are never saved. The index is published last, after all verified blocks.
+    internal async Task<PrivatePhotoReply> PrivatePhotosAsync(PrivatePhotoRequest request, CancellationToken token)
+    {
+        if (_appLocked || _vault is not { } vault || _backend is not { } session || _otherAccount is not null)
+            throw new ServiceException("Unlock DA Drive and sign in to the account that owns these albums.");
+        if (!await _album.WaitAsync(0, token).ConfigureAwait(false)) throw new ServiceException("An album operation is already running.");
+        var generation = AccessGeneration;
+        var prefix = "private-photo-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.AccountId)))[..32] + "-";
+        var catalog = prefix + "catalog";
+        byte[]? key = null;
+        void Check()
+        {
+            token.ThrowIfCancellationRequested();
+            if (generation != AccessGeneration || session != _backend || _appLocked || _stopping.IsCancellationRequested)
+                throw new ServiceException("The private album was closed.");
+        }
+        try
+        {
+            var stored = vault.ReadLimited(catalog, CatalogLimit + 44);
+            var create = request.Action == "create";
+            if (create && (stored is not null || File.Exists(Path.Combine(_paths.VaultDirectory, catalog + ".bin"))))
+                throw new ServiceException("Private albums already exist. Open them with their passphrase.");
+            if (!create && stored is not { Length: >= 44 }) throw new ServiceException("No readable private albums here. Create them first.");
+            var salt = create ? RandomNumberGenerator.GetBytes(16) : stored![..16];
+            key = await Task.Run(() => Derive(request.Password, salt), token).ConfigureAwait(false);
+            using var aes = new AesGcm(key, 16);
+            List<KeptPhoto> photos = create ? [] :
+                JsonSerializer.Deserialize<List<KeptPhoto>>(Decrypt(catalog, stored!.AsSpan(16))) ?? throw new InvalidDataException();
+            Check();
+            switch (request.Action)
+            {
+                case "create": Publish(); break;
+                case "open": break;
+                case "save":
+                    if (photos.Count >= 2000) throw new ServiceException("These private albums already hold 2,000 photos.");
+                    if (request.Album?.Trim() is not { Length: > 0 and <= 80 } album || album.Any(char.IsControl) ||
+                        request.Id is not { } remote || !remote.StartsWith(PhotosIds.PhotoPrefix, StringComparison.Ordinal))
+                        throw new ServiceException("Choose a photo and a local album name of up to 80 characters.");
+                    await SaveAsync(remote, album).ConfigureAwait(false);
+                    break;
+                case "preview":
+                    var selected = Find();
+                    return new PrivatePhotoReply([], selected.Preview ? ReadPart(selected, "preview") : null, selected.Exif);
+                case "export":
+                    if (request.Path is not { } path || !Path.IsPathFullyQualified(path)) throw new ServiceException("Choose a destination first.");
+                    ThrowIfBadName(Path.GetFileName(path));
+                    await ExportAsync(Find(), path).ConfigureAwait(false);
+                    break;
+                case "remove":
+                    var photo = Find();
+                    photos.Remove(photo);
+                    Publish();
+                    vault.DeleteAll(prefix + photo.Info.Id + "-");
+                    break;
+                default: throw new ServiceException("Unknown private photo action.");
+            }
+            Check();
+            return new PrivatePhotoReply([.. photos.Select(p => p.Info)]);
+
+            KeptPhoto Find() => photos.FirstOrDefault(p => p.Info.Id == request.Id) ?? throw new ServiceException("This photo is no longer saved here.");
+
+            byte[] Encrypt(string name, ReadOnlySpan<byte> plain)
+            {
+                var data = new byte[28 + plain.Length];
+                RandomNumberGenerator.Fill(data.AsSpan(0, 12));
+                aes.Encrypt(data.AsSpan(0, 12), plain, data.AsSpan(28), data.AsSpan(12, 16), Encoding.UTF8.GetBytes(name));
+                return data;
+            }
+
+            byte[] Decrypt(string name, ReadOnlySpan<byte> data)
+            {
+                if (data.Length < 28) throw new InvalidDataException();
+                var plain = new byte[data.Length - 28];
+                aes.Decrypt(data[..12], data[28..], data.Slice(12, 16), plain, Encoding.UTF8.GetBytes(name));
+                return plain;
+            }
+
+            byte[] ReadPart(KeptPhoto item, string part)
+            {
+                Check();
+                var name = prefix + item.Info.Id + "-" + part;
+                return Decrypt(name, vault.ReadLimited(name, 4194304 + 28) ?? throw new InvalidDataException());
+            }
+
+            void Publish()
+            {
+                var data = JsonSerializer.SerializeToUtf8Bytes(photos);
+                if (data.Length > CatalogLimit) throw new ServiceException("The private album catalog is full.");
+                Check();
+                vault.Write(catalog, [.. salt, .. Encrypt(catalog, data)]);
+            }
+
+            async Task SaveAsync(string remote, string album)
+            {
+                var drive = MediaBrowser(Browser());
+                var reader = await drive.OriginalAsync(remote, token).ConfigureAwait(false);
+                var id = Guid.NewGuid().ToString("N");
+                var start = prefix + id + "-";
+                var publishing = false;
+                try
+                {
+                    var name = await drive.PhotoNameAsync(remote, token).ConfigureAwait(false);
+                    var size = reader.OpenFile(null, remote).Size;
+                    if (size > 512L * 1024 * 1024) throw new ServiceException("Private copies are limited to 512 MiB per photo.");
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    var exif = "";
+                    var count = 0;
+                    byte[]? preview = await drive.PreviewAsync(remote, token).ConfigureAwait(false) ??
+                        await drive.ThumbnailAsync(remote, token).ConfigureAwait(false);
+                    for (long offset = 0; offset < size;)
+                    {
+                        var block = await reader.ReadAsync(offset, token).ConfigureAwait(false);
+                        Check();
+                        if (offset == 0)
+                        {
+                            exif = PhotoCaptureTime.Describe(block.Bytes);
+                            if (size <= 1048576 && block.Bytes.Length == size) preview ??= block.Bytes;
+                        }
+                        hash.AppendData(block.Bytes);
+                        var part = start + count++;
+                        vault.Write(part, Encrypt(part, block.Bytes));
+                        offset += block.Bytes.Length;
+                    }
+                    var digest = Convert.ToHexString(hash.GetHashAndReset());
+                    if (photos.Any(p => p.Digest == digest && p.Info.Album == album))
+                        throw new ServiceException("This exact photo is already in that private album.");
+                    var hasPreview = preview is { Length: > 0 and <= 1048576 };
+                    if (hasPreview) vault.Write(start + "preview", Encrypt(start + "preview", preview));
+                    photos.Add(new KeptPhoto(new PrivatePhoto(id, album, name, size), count, digest, exif, hasPreview));
+                    publishing = true;
+                    Publish();
+                }
+                finally
+                {
+                    reader.Close();
+                    // A directory flush can fail after a successful catalog rename. Never delete
+                    // blocks that a published index might already reference.
+                    if (!publishing) vault.DeleteAll(start);
+                }
+            }
+
+            async Task ExportAsync(KeptPhoto kept, string path)
+            {
+                var temporary = DownloadTemporary.For(path);
+                var created = false;
+                try
+                {
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    await using (var output = new FileStream(temporary, new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew, Share = FileShare.None, Access = FileAccess.Write,
+                        Options = FileOptions.Asynchronous, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    }))
+                    {
+                        created = true;
+                        for (var index = 0; index < kept.Blocks; index++)
+                        {
+                            var bytes = ReadPart(kept, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            hash.AppendData(bytes);
+                            await output.WriteAsync(bytes, token).ConfigureAwait(false);
+                        }
+                        if (output.Length != kept.Info.Size || Convert.ToHexString(hash.GetHashAndReset()) != kept.Digest)
+                            throw new InvalidDataException();
+                        output.Flush(true);
+                    }
+                    Check();
+                    DownloadTemporary.GiveName(temporary, path, () => created = false);
+                }
+                finally { if (created) File.Delete(temporary); }
+            }
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or InvalidDataException or VaultItemUnreadableException)
+        {
+            throw new ServiceException("The passphrase is incorrect or the private photo data could not be verified.");
+        }
+        finally
+        {
+            if (key is not null) CryptographicOperations.ZeroMemory(key);
+            _album.Release();
+        }
+    }
+}

@@ -568,7 +568,8 @@ public sealed class OnDemandMount : IAsyncDisposable
             _logger.LogWarning("A file opened on a mount could not be fetched: {ExceptionType}", ex.GetType().Name);
             if (answer != 0)
             {
-                Failed?.Invoke(open, WhyFailed(FileSystemErrorCode.Unknown));
+                Failed?.Invoke(open, WhyFailed(ex is Proton.Drive.Sdk.Nodes.Download.DataIntegrityException
+                    ? FileSystemErrorCode.IntegrityFailure : FileSystemErrorCode.Unknown));
             }
         }
         finally

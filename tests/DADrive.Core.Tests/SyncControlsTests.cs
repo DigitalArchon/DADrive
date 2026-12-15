@@ -3,6 +3,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using DADrive.Ipc;
+using DADrive.Sync.Safety;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core.Tests;
 
@@ -30,6 +32,23 @@ public sealed class SyncControlsTests : HostileServerTestsBase
         Assert.False(Directory.Exists(Path.Combine(local, "cache")));
         Assert.False(Directory.Exists(Path.Combine(local, "drafts")));
         Assert.True(File.Exists(Path.Combine(local, "omit.log")));
+    }
+
+    [Fact]
+    public async Task Removing_a_parent_cannot_take_a_remote_excluded_directory_with_it()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var parent = await service.CreateDriveFolderAsync(service.DriveRoot(), "Parent", Ct);
+        var nested = await service.CreateDriveFolderAsync(parent, "nested", Ct);
+        var excluded = await service.CreateDriveFolderAsync(nested, "excluded", Ct);
+        await using var device = await Drive.SignInAsync();
+        var guarded = new GuardedRemoteFileSystemClientFactory(device.FileSystemClients, service.Gate, 1)
+            { Exclude = FolderRules.Compile("excluded/") };
+        var client = guarded.CreateClient(new FileSystemClientParameters(device.VolumeId, device.ShareId));
+        var target = await client.GetInfoAsync(NodeInfo<string>.Directory().WithId(parent), Ct);
+        var failure = await Assert.ThrowsAnyAsync<FileSystemClientException>(() => client.DeleteAsync(target, Ct));
+        Assert.Contains("excluded", failure.Message);
+        Assert.Equal(excluded, Assert.Single(await service.ListDriveAsync(nested, Ct)).Id);
     }
 
     [Fact]

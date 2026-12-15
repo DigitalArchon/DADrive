@@ -271,22 +271,29 @@ public sealed class SecretVault
                 AssociatedData(name));
         }
 
-        var temporary = path + ".new";
-        using (var stream = new FileStream(temporary, new FileStreamOptions
+        // Never follow a pre-existing link or reuse another writer's temporary file.
+        var directory = Path.GetDirectoryName(path)!;
+        var temporary = Path.Combine(directory, $".write-{Guid.NewGuid():N}");
+        var created = false;
+        try
         {
-            Mode = FileMode.Create,
-            Access = FileAccess.Write,
-            Share = FileShare.None,
-            UnixCreateMode = PrivateFile,
-        }))
-        {
-            stream.Write(output);
-            stream.Flush(flushToDisk: true);
+            using (var stream = new FileStream(temporary, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = PrivateFile,
+            }))
+            {
+                created = true;
+                stream.Write(output);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+            created = false;
+            DurableDirectory.Sync(directory);
         }
-
-        File.SetUnixFileMode(temporary, PrivateFile);
-        File.Move(temporary, path, overwrite: true);
-        DurableDirectory.Sync(Path.GetDirectoryName(path)!);
+        finally { if (created) File.Delete(temporary); }
     }
 
     public void WriteString(string name, string plaintext) => Write(name, Encoding.UTF8.GetBytes(plaintext));

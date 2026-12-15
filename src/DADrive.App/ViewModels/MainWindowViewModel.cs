@@ -292,7 +292,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public partial string? Message { get; set; }
 
     /// <summary>The message, on the connection and welcome screens (in the shell it shows at the top of the page).</summary>
-    public bool ShowMessageOutsideShell => Message is not null && !ShowShell;
+    public bool ShowMessageOutsideShell => !AppLocked && Message is not null && !ShowShell;
 
     [ObservableProperty]
     public partial bool IsTestDrive { get; set; }
@@ -304,10 +304,41 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public bool ShowConnection => !IsConnected;
 
     /// <summary>Connected but signed out: the welcome screen shows.</summary>
-    public bool ShowWelcome => IsConnected && !IsSignedIn;
+    [ObservableProperty] public partial bool HasAppLock { get; set; }
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ShowWelcome), nameof(ShowShell), nameof(ShowMessageOutsideShell))]
+    public partial bool AppLocked { get; set; }
+    [ObservableProperty] public partial string Password { get; set; } = "";
+    [ObservableProperty] public partial bool RetryLockKeyring { get; set; }
+    [RelayCommand]
+    private async Task RetryUnlockKeyringAsync()
+    {
+        try { await _service.CallAsync(Methods.RetryKeyring); }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException) { LockProblem = ex.Message; }
+    }
+    [ObservableProperty] public partial string? LockProblem { get; set; }
+
+    [RelayCommand]
+    private async Task UnlockAsync()
+    {
+        var password = Password;
+        Password = "";
+        LockProblem = null;
+        try { await _service.CallAsync(Methods.UnlockApp, password); }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException) { LockProblem = ex.Message; }
+    }
+
+    [RelayCommand]
+    public async Task LockAppAsync()
+    {
+        if (!HasAppLock) return;
+        try { await _service.CallAsync(Methods.LockApp, timeout: TimeSpan.FromSeconds(3)); }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException) { ShowMessage(ex.Message); }
+    }
+
+    public bool ShowWelcome => IsConnected && !IsSignedIn && !AppLocked;
 
     /// <summary>Connected and signed in: the sidebar and pages show.</summary>
-    public bool ShowShell => IsConnected && IsSignedIn && OtherAccount is null;
+    public bool ShowShell => !AppLocked && IsConnected && IsSignedIn && OtherAccount is null;
 
     /// <summary>
     /// Signed in to another account than the one this computer is set up for (the browser was signed in to another,
@@ -507,6 +538,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        HasAppLock = state.HasAppLock;
+        RetryLockKeyring = state.Account.KeyringUnavailable;
+        if (state.AppLocked != AppLocked)
+        {
+            AppLocked = state.AppLocked;
+            Password = "";
+            LockProblem = Message = null;
+            if (AppLocked) WindowPutAway();
+        }
         IsSignedIn = state.Account.SignedIn;
         IsAccountStarting = state.Account.Starting;
         SignedInAs = state.Account.Name;

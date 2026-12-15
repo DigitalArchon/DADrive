@@ -373,7 +373,8 @@ public sealed record ServiceState(
     IReadOnlyList<HeldProgramInfo>? HeldPrograms = null,
     IReadOnlyList<OpenFailureInfo>? OpenFailures = null,
     IReadOnlyList<FolderInfo>? Archives = null,
-    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null)
+    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null,
+    bool HasAppLock = false, bool AppLocked = false)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -703,6 +704,10 @@ public static class Methods
     /// <summary>Starts reading a Drive folder (<see cref="RemoteIdRequest"/>); answers with the listing's number at once.</summary>
     public const string Computers = "computers:root";
     public const string RegisterComputer = "registerComputer";
+    public const string EnableAppLock = "enableAppLock";
+    public const string DisableAppLock = "disableAppLock";
+    public const string LockApp = "lockApp";
+    public const string UnlockApp = "unlockApp";
     public const string StartSearch = "startSearch";
     public const string StartListing = "startListing";
 
@@ -1075,6 +1080,7 @@ public static class Methods
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
     public const string DriveThumbnail = "driveThumbnail";
+    public const string PrivatePhotos = "privatePhotos";
     public const string ReadExif = "readExif";
     public const string ComparePhotos = "comparePhotos";
     public const string DrivePreview = "drivePreview";
@@ -1421,7 +1427,7 @@ public sealed record ListingIdRequest(int ListingId);
 
 /// <summary>Items of a Drive folder being read, in the order they came.</summary>
 /// <param name="Done">Everything has been read (or the reading stopped, and <paramref name="Problem"/> says why).</param>
-public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem);
+public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem, int Scanned = 0);
 
 /// <summary>The user's "go ahead" for the mass removal they were shown: its direction, its sync folder, and how many items it held.</summary>
 /// <param name="Shown">What stood for the removals shown (<see cref="HeldMassRemovalInfo.Shown"/>): if what is held has changed since, the answer is refused.</param>
@@ -1526,5 +1532,9 @@ public sealed record ItemsChangedInfo(IReadOnlyList<string> Folders, IReadOnlyLi
 public sealed record DriveItemOfPathInfo(string FolderId, string? ItemId);
 
 /// <summary>One verified video block. All reads name the same playback, even after a seek.</summary>
+public sealed record PrivatePhotoRequest(string Action, string Password, string? Id = null, string? Album = null, string? Path = null);
+public sealed record PrivatePhoto(string Id, string Album, string Name, long Size);
+public sealed record PrivatePhotoReply(PrivatePhoto[] Photos, byte[]? Preview = null, string? Exif = null);
+
 public sealed record VideoBlock(Guid Session, long Size, string Format, long Offset, byte[] Bytes);
 public sealed record VideoRead(Guid Session, long Position);

@@ -11,6 +11,7 @@ namespace DADrive.Sync.Safety;
 /// </summary>
 public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClientFactory
 {
+    public Func<string, bool, bool, bool>? Exclude { get; init; }
     private readonly IRemoteFileSystemClientFactory _inner;
     private readonly RemovalGate _gate;
     private readonly int _folderId;
@@ -25,13 +26,15 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
 
     public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters)
     {
-        return new GuardedClient(_inner.CreateClient(parameters), _gate, _folderId);
+        return new GuardedClient(_inner.CreateClient(parameters), _gate, _folderId) { Exclude = Exclude };
     }
 
     private sealed class GuardedClient : FileSystemClientDecoratorBase<string>
     {
         private readonly RemovalGate _gate;
         private readonly int _folderId;
+
+        public Func<string, bool, bool, bool>? Exclude { get; init; }
 
         public GuardedClient(IFileSystemClient<string> inner, RemovalGate gate, int folderId)
             : base(inner)
@@ -89,6 +92,17 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
                 return;
             }
 
+            // A removal of the parent must not take remote-only excluded children with it.
+            // A partial scan cannot establish that the tree is safe to remove.
+            if (Exclude != null && info.Attributes.HasFlag(FileAttributes.Directory))
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                limit.CancelAfter(TimeSpan.FromSeconds(30));
+                const int maximum = 100000;
+                if (await CountContentsAsync(info.Id, maximum, limit.Token, checkExclusions: true).ConfigureAwait(false) >= maximum)
+                    throw Refusal.Of("Too many items to check for excluded files. The folder stays on Drive.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
             var refusal = await _gate.GetRemoteRemovalRefusalAsync(
                     _folderId,
                     info.Id,
@@ -107,7 +121,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
         }
 
         /// <summary>Counts what is in a Drive folder, folder by folder, and stops as soon as the count reaches <paramref name="cap"/>.</summary>
-        private async Task<int> CountContentsAsync(string folderId, int cap, CancellationToken cancellationToken)
+        private async Task<int> CountContentsAsync(string folderId, int cap, CancellationToken cancellationToken, bool checkExclusions = false)
         {
             var count = 0;
             var pending = new Queue<string>();
@@ -117,6 +131,9 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             {
                 await foreach (var child in base.EnumerateAsync(NodeInfo<string>.Directory().WithId(id), cancellationToken).ConfigureAwait(false))
                 {
+                    if (checkExclusions && (child.IsHeld || string.IsNullOrEmpty(child.Id) ||
+                        Exclude!(child.Name, child.Attributes.HasFlag(FileAttributes.Directory), false)))
+                        throw Refusal.Of("This folder contains excluded or unreadable items. It stays on Drive.", FileSystemErrorCode.UnauthorizedAccess, folderId);
                     if (++count >= cap)
                     {
                         break;

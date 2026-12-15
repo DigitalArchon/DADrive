@@ -11,6 +11,38 @@ namespace DADrive.App.Tests;
 public sealed class MediaScreenTests
 {
     [Fact]
+    public Task Lock_covers_the_account_and_clears_search_and_secret_fields() => Headless.RunAsync(() =>
+    {
+        var service = new FakeService { State = FakeService.Busy() with { HasAppLock = true } };
+        var model = new MainWindowViewModel(service, () => { });
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            model.Drive.SearchName = "sensitive";
+            model.Settings.LockPassword = "secret";
+            service.Set(FakeService.SignedOut() with { HasAppLock = true, AppLocked = true });
+            Headless.Settle();
+            Assert.True(model.AppLocked);
+            Assert.False(model.ShowShell);
+            Assert.False(model.ShowWelcome);
+            Assert.Empty(model.Drive.SearchName);
+            Assert.Empty(model.Settings.LockPassword);
+            Headless.Screenshot(window, "locked");
+            service.Set(FakeService.Busy() with { HasAppLock = true });
+            Assert.True(model.ShowShell);
+            var modal = new PrivateAlbums(model.Photos);
+            modal.Show(window);
+            Headless.Settle();
+            service.Set(FakeService.SignedOut() with { HasAppLock = true, AppLocked = true });
+            Headless.Settle();
+            Assert.False(modal.IsVisible);
+        }
+        finally { window.Close(); }
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task Search_opens_the_containing_folder_and_computers_go_back_to_my_files() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

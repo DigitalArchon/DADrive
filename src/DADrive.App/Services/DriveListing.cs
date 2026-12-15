@@ -19,14 +19,14 @@ public static class DriveListing
     public static Task<string?> ReadAsync(IServiceClient service, string folderId, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
         ReadAsync(service, () => service.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(folderId)), onItems, cancellationToken);
 
-    public static Task<string?> SearchAsync(IServiceClient service, string query, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken token) =>
-        ReadAsync(service, () => service.CallAsync<int>(Methods.StartSearch, new RemoteIdRequest(query), cancellationToken: token), onItems, token);
+    public static Task<string?> SearchAsync(IServiceClient service, string query, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken token, Action<int> progress) =>
+        ReadAsync(service, () => service.CallAsync<int>(Methods.StartSearch, new RemoteIdRequest(query), cancellationToken: token), onItems, token, progress);
 
     /// <summary>Reads the Drive's trash the same way: the items that were moved there, as they come.</summary>
     public static Task<string?> ReadTrashAsync(IServiceClient service, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
         ReadAsync(service, () => service.CallAsync<int>(Methods.StartTrashListing), onItems, cancellationToken);
 
-    private static async Task<string?> ReadAsync(IServiceClient service, Func<Task<int>> start, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken)
+    private static async Task<string?> ReadAsync(IServiceClient service, Func<Task<int>> start, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken, Action<int>? progress = null)
     {
         var listing = await start();
         var finished = false;
@@ -45,6 +45,7 @@ public static class DriveListing
                     onItems(page.Items);
                 }
 
+                progress?.Invoke(page.Scanned);
                 if (page.Done)
                 {
                     finished = true;

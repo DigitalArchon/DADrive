@@ -24,7 +24,7 @@ internal sealed partial class ProtonDriveBrowser
     {
         if (share is null) return;
         if (root is not null && _roots.GetOrAdd(share, root) != root) throw new ServiceException("Inconsistent computer root.");
-        if (id == myRoot || share == myShare || string.IsNullOrWhiteSpace(share) || share.Length > 256 ||
+        if (id == myRoot || share == myShare || string.IsNullOrWhiteSpace(share) || share.Length > 256 || share.IndexOfAny(['/', '?', '#', '~']) >= 0 ||
             id.Length is 0 or > 256 || id.Contains('~') || id.Contains(':') || _routes.GetOrAdd(id, share) != share)
             throw new ServiceException("The computer folder has an inconsistent identity.");
     }
@@ -147,8 +147,14 @@ internal sealed partial class ProtonDriveBrowser
 
     private async IAsyncEnumerable<DriveItem> DevicesAsync([EnumeratorCancellation] CancellationToken token)
     {
-        await foreach (var device in Sharing().Client().EnumerateDevicesAsync(token).ConfigureAwait(false))
+        var sdk = Sharing().Client();
+        await foreach (var device in sdk.EnumerateDevicesAsync(token).ConfigureAwait(false))
+        {
+            if (await sdk.GetNodeAsync(device.RootFolderUid, token).ConfigureAwait(false) is not
+                Proton.Drive.Sdk.Nodes.FolderNode { ParentUid: null, TrashTime: null })
+                throw new ServiceException("The computer entry does not point to an active root folder.");
             yield return OfDevice(device);
+        }
     }
 
     private DriveItem OfDevice(Device device)

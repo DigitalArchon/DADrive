@@ -426,14 +426,15 @@ public sealed class FolderSync : IAsyncDisposable
         }
 
         var remoteEvents = driveEvents;
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(driveFiles, _gate, _folder.Id);
+        var exclude = FolderRules.Compile(_folder.Exclusions);
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(driveFiles, _gate, _folder.Id) { Exclude = exclude };
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
         var nothing = new NoFileExtras();
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
-        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = FolderRules.Compile(_folder.Exclusions) };
+        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = exclude };
         _skipped = new SkippedEntries(_folder.LocalPath) { ReadOnly = watching.ReadOnly };
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
@@ -528,7 +529,7 @@ public sealed class FolderSync : IAsyncDisposable
                 byContent: Encrypted is not null,
                 unrecorded: _backend.UnrecordedUploads,
                 seenBefore: id => records is not null && records.TryGet(id, out _),
-                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null);
+                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null) { Exclude = exclude };
             late.Matched = (path, size, unchanged) => FileMatched?.Invoke(path, size, unchanged);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 
@@ -1475,7 +1476,7 @@ public sealed class FolderSync : IAsyncDisposable
                                 Comparing?.Invoke(this, progress);
                             }
                         },
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken, FolderRules.Compile(_folder.Exclusions)).ConfigureAwait(false);
                     _logger.LogInformation("Sync folder {FolderId}: {Count} files are on both sides already and the same", _folder.Id, adoption?.Count ?? 0);
 
                     return adoption;

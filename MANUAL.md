@@ -156,7 +156,8 @@ secrets and history: the session and keys, your DA Drive code and the keys of yo
 folders, the client ID Proton sees on uploads (so that another account signed in later is not
 linked to this one), the Drive history and its key (the sign-out question says so when it is
 on), any download for a restore, the detailed
-log, and files set aside as damaged. Your sync folders stay set up, with DA Drive's record of
+log, and files set aside as damaged. Private albums and the app lock remain on this computer.
+Your sync folders stay set up, with DA Drive's record of
 what is synced in them, what was held for your answer and what the
 [change records](#change-records) hold of them, and go on when you sign in to the same account
 again (with change records on, once you have pasted your DA Drive code again); the app says
@@ -170,6 +171,20 @@ here, though: what DA Drive stored for the account stays until you sign out in D
 in again first, then sign out).
 
 ### Sync folders
+
+**Exclude files and folders** is available when adding an ordinary or on-demand
+folder. Enter one name or pattern per line. Matching is case sensitive. Use
+`*.log` for names ending in .log, `?` for one character, `build/` for a directory
+at any depth and `/drafts/` for a directory immediately under the sync root.
+A name without a trailing slash matches both files and directories. Intermediate
+slashes are unsupported. There is a limit of 100 rules and 4,096 characters.
+
+The same rules apply to both sides of this sync pair. A match is outside sync,
+including everything inside an excluded directory. Moving a synced item outside
+sync can remove the old name from the other side. Keep separate backups.
+Review the rules on the folder card. To change them, first finish syncing,
+keep any files you need locally, remove the sync pair and add it again.
+The rules do not apply to manual transfers, archives or DA Drive encrypted folders.
 
 Add a folder on your computer and choose where it goes on your Drive. Changes on either side
 are synced to the other. In the list of Drive folders, the folder you click is the one
@@ -339,21 +354,19 @@ on this computer, stays the default.
   by default on Mint, Ubuntu, Fedora and CachyOS). DA Drive keeps its own copy of the folder in
   its data folder (`~/.local/share/dadrive/ondemand/`), which it syncs as any sync folder: what
   you see is that copy.
-- **Opening a file** usually downloads and checks the whole file before the program
-  can read it. Closing the program while it waits gives up the download. If nothing
-  arrives for a minute, the open fails.
-- **Watching a video in your usual player.** Open the video from the file manager.
-  For a supported video larger than 4 MiB, DA Drive can check the signed block list,
-  fetch the start and let the player ask for the parts it needs. Seeking can skip
-  the middle. DA Drive checks each block before returning any of its bytes. The video
-  stays on the Drive only, even after you watch it all. Closing the player releases
-  the blocks held in memory.
+- **Reading part of a file.** For a read-only open of an online-only file over
+  4 MiB, DA Drive can verify the signed manifest and fetch just the blocks the
+  program needs. An archive reader can start at the end. A player can seek.
+  DA Drive reads ahead during sequential reads and checks each block before
+  handing any bytes of that block to the program. A failed later read gives
+  the program an error. It may already have read earlier, verified blocks.
+  The file stays online-only. Closing the file releases the blocks in memory.
+  **Keep on this computer** makes the complete file available offline.
 
-  This applies to programs that open the file for reading, including programs that
-  copy it. It works with MP4, M4V, MOV, Matroska, WebM and MPEG transport streams
-  with a recognised header. The player supplies its own codecs. Opening for editing
-  or checking a whole-file checksum in your change records still needs a full download.
-  If a player needs a local file, choose **Keep on this computer** and reopen the video.
+  Opening for editing, checking a whole-file checksum in change records, or
+  reading a file without enough signed size information requires a full download.
+  A file manager or player may choose to read the whole file. The built-in
+  **Play video** command has its own format and codec requirements.
 - **Keeping a file offline.** Ordinary downloads stay here by default.
   **Keep on this computer** downloads a file or a whole folder and keeps what arrives
   in the folder later. **Free up space** removes the local copy. The file stays
@@ -425,6 +438,20 @@ not be. You can also watch videos with **Play video** on the Drive or Photos pag
 without setting up a folder with files on demand.
 
 ### The Drive page
+
+**Search Drive by name** looks for a case-insensitive part of a name in My files,
+Computers, Shared with me, the Photos timeline and album names. Press Enter to
+start. The service lists folders and matches decrypted names on this computer.
+Proton can see requests for listings. The search term stays local. Select a match
+to open its containing folder. **Close** stops the scan and clears the results.
+Search skips the trash and locked or unreadable contents. It reports incomplete
+results, including when it reaches 5,000 matches or a traversal limit.
+
+**Computers** lists the devices registered with Proton Drive. To add this Linux
+computer, enter a name and choose **Register computer**. Open the computer to
+create a folder there. In **Folders**, add a sync folder, choose **Computers**
+in the Drive picker, open the computer and choose a folder inside it. Registration
+alone uploads no local files. Existing sync pairs stay where they are.
 
 The Drive page shows your whole Drive. You can open folders, upload, download, rename, move
 and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
@@ -924,6 +951,11 @@ under its name, and an album as a folder with its photos in it. Nothing of a fol
 folder, Rename, Move…) is offered there. The page keeps its own place: going to the Drive page
 and back finds it where you left it.
 
+- **Timeline** scrolls continuously by capture day. Only the rows near the
+  viewport need previews. Click a tile to select it and click again to deselect.
+  Open **View photos** and choose **EXIF** to inspect camera, lens, capture time,
+  exposure and dimensions where available. This reads the start of the verified
+  original and inspects up to 1 MiB of JPEG, TIFF, TIFF-based RAW or PNG data.
 - **Gallery** shows up to 24 previews a page. Use the arrows to change pages, or
   **List** to return to the list. Search the current collection by filename or local
   date, for example `2025-07`, and choose a media type to narrow the results. The
@@ -935,7 +967,23 @@ and back finds it where you left it.
   A search that finds one member shows the whole group. The desktop receives a
   session-specific match code. Grouping does not download the originals, merge
   entries or delete anything. Some files lack the metadata. Treat a match as a
-  reason to compare the originals before removing a copy.
+  reason to compare the originals before removing a copy. Choose **Select group**
+  with one member selected, then **Verify originals** to read 2 to 20 selected
+  files and compare SHA-256 checksums. This uses download bandwidth.
+- **Private albums…** opens a separate library on this computer. On first use
+  select **Create private albums on this computer** and set a separate passphrase.
+  Select pictures in Photos before opening the window, enter an album name and
+  choose **Save private copies**. Names, previews, EXIF details and complete
+  originals are encrypted in the local vault with an additional passphrase key.
+  Close the window to lock it. The library stays hidden until you authenticate.
+  It is available without downloading again while signed in to the same account.
+
+  Originals remain visible in Proton Photos. **Remove local copy** only removes
+  the private copy. **Export unencrypted copy…** writes a new file to a location
+  you choose. Private albums stay on this computer across sign-out. They require
+  the vault, its keyring key and the passphrase. Keep independent backups. There
+  is no password recovery. Each picture may be up to 512 MiB. The library holds
+  up to 2,000 pictures, subject to the 4 MiB catalog limit.
 - **Import photos…** and **Import a folder…** upload photos and videos from this computer (a
   folder's, the folders in it included). In an album, they go into that album too. A photo
   already in your Photos, of the same name and the same content (Proton's own check: its name
@@ -1229,6 +1277,22 @@ The AppImage (or `dadrive`, if you have put it on your path under that name) tak
 Each asks the running DA Drive and gives up after a few seconds if it does not answer.
 
 ### Settings
+
+- **App lock** requires a local passphrase on service startup and after closing
+  to the tray. Choose **Lock DA Drive** in the sidebar to lock immediately.
+  The service hides account details and blocks app browsing while locked.
+  Sync, transfers already underway, local copies and mounted folders remain
+  accessible to your desktop session. Lock your desktop when you leave it.
+  The app lock cannot protect against software controlling your Linux account.
+  Keep the passphrase safe. Disabling the lock requires it.
+- **Upload** and **Download** limit aggregate file data per direction in KiB/s.
+  Zero means unlimited. Low limits may cause timeouts. The limits exclude
+  sign-in, folder listings, change notifications and other control requests.
+- **Cache verified file blocks and previews** keeps recent range reads, photo
+  thumbnails, previews and EXIF metadata encrypted in the vault. Allow around
+  641 MiB. Cached blocks still require a current verified revision. Turning
+  the setting off stops reuse and requests removal of the cache. Private
+  albums and pinned files are separate.
 
 - **Marks and a DA Drive menu in Nemo**, **in Dolphin** and **in Files**: see
   [marks in your file manager](#marks-in-your-file-manager).
@@ -2662,6 +2726,12 @@ in numbers. It names no files, no folders and not your account.
       unchanged (a copy of the same file written or moved over it): nothing goes up;
   31. saying a new version apart from a new file, for the activity list;
   32. decoding a page of the Drive's change feed once for all the sync folders that read it.
+  34. holding individual items with missing or unrecognised parts so the rest of the folder can sync.
+  35. giving the SDK its own copy of an address key for Photos operations.
+  36. reporting a block that fails decryption immediately as a failed check.
+  37. identifying the exact revision behind a file shown on demand.
+  38. pausing and resuming a file transfer started from the Drive page.
+  39. applying the same exclusion rules to the local and Drive sides of a sync folder.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;
@@ -2680,7 +2750,7 @@ in numbers. It names no files, no folders and not your account.
       kept when one is passed on.
   14. fetching thumbnails by revision.
   15. verifying larger photo previews and the signed list of blocks before random access
-      to one video revision.
+      to one file revision.
 
   One patch to Proton's cryptography library binds the signature details (their times) its
   native code already gives.

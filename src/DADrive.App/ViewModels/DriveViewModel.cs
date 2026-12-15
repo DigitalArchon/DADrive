@@ -1739,7 +1739,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>Asks the service whether the folder at the top the page is in needs the user's word, once the folder is listed.</summary>
     private async Task AskAboutTopFolderAsync(CancellationTokenSource loading)
     {
-        if (Path.Count < 2 || !InOwnFolder)
+        if (Path.Count < 2 || !InOwnFolder || InComputers)
         {
             return;
         }

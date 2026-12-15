@@ -151,6 +151,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public string ShareId => _account.ShareId;
 
+    private string ShareFor(string id) => ((ProtonDriveBrowser)Browser).ComputerShare(id) ?? ShareId;
+
     public string RootFolderId => _account.RootLinkId;
 
     public IRemoteFileSystemClientFactory FileSystemClients { get; }
@@ -324,7 +326,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 // Read for its code: Proton says "not found" with an error status, which the client otherwise throws as
                 // an exception of its own. That is the server's word alone, and taking the item off the list on it let
                 // a server switch the warning off: it stays, said to be gone, until the feed's removal of it comes.
-                var response = await links.GetLinkAsync(ShareId, id, cancellationToken).Safe().ConfigureAwait(false);
+                var response = await links.GetLinkAsync(ShareFor(id), id, cancellationToken).Safe().ConfigureAwait(false);
                 if (response.Code == ResponseCode.DoesNotExist)
                 {
                     _api.HeldItems.SaidGone(id);
@@ -346,7 +348,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                     Type = EventType.UpdateMetadata,
                     CreateTime = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                     Link = link,
-                    ContextShareId = ShareId,
+                    ContextShareId = ShareFor(id),
                 });
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -483,7 +485,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 {
                     // Read for its code: Proton says "not found" with an error status, which the client otherwise
                     // throws as an exception of its own, and such an item was tried again for ever.
-                    response = await links.GetLinkAsync(ShareId, id, cancellationToken).Safe().ConfigureAwait(false);
+                    response = await links.GetLinkAsync(ShareFor(id), id, cancellationToken).Safe().ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -544,7 +546,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 Type = link is null ? EventType.Delete : EventType.UpdateMetadata,
                 CreateTime = now,
                 Link = link ?? new Link { Id = id },
-                ContextShareId = ShareId,
+                ContextShareId = ShareFor(id),
             });
         }
 

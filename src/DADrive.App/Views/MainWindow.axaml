@@ -21,6 +21,15 @@
       <Button Classes="accent" HorizontalAlignment="Center" IsVisible="{Binding CanRetry}" Command="{Binding RetryCommand}" Content="Try again" />
     </StackPanel>
 
+    <StackPanel IsVisible="{Binding AppLocked}" VerticalAlignment="Center" HorizontalAlignment="Center" Width="340" Spacing="14">
+      <TextBlock Classes="h1" Text="DA Drive is locked" />
+      <TextBox PasswordChar="●" Text="{Binding Password}" Watermark="App passphrase" MaxLength="256">
+        <TextBox.KeyBindings><KeyBinding Gesture="Enter" Command="{Binding UnlockCommand}" /></TextBox.KeyBindings>
+      </TextBox>
+      <TextBlock Classes="wrap" Text="{Binding LockProblem}" />
+      <Button Classes="accent" Content="Unlock" Command="{Binding UnlockCommand}" />
+      <Button Content="Retry desktop keyring" IsVisible="{Binding RetryLockKeyring}" Command="{Binding RetryUnlockKeyringCommand}" />
+    </StackPanel>
     <!-- Signed out. -->
     <ContentControl IsVisible="{Binding ShowWelcome}" Content="{Binding Welcome}" />
 
@@ -63,6 +72,7 @@
           </Grid>
 
           <StackPanel DockPanel.Dock="Bottom" Margin="16" Spacing="10">
+            <Button Classes="quiet" Command="{Binding LockAppCommand}" IsVisible="{Binding HasAppLock}" Content="Lock DA Drive" />
             <Border Classes="notice" IsVisible="{Binding IsTestDrive}">
               <TextBlock Classes="small wrap" Text="Test Drive: a stand-in for development. Nothing leaves this computer." />
             </Border>

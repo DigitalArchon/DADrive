@@ -157,7 +157,8 @@ internal sealed class Adoption
         string stateDirectory,
         IContentWitness? witness,
         Action<AdoptionProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool, bool, bool>? exclude = null)
     {
         // What a go that did not finish found: those pairs are not read again, as long as both files are as they were.
         var earlier = Read(Path.Combine(stateDirectory, SoFarName)) is { Count: > 0 } found ? found : null;
@@ -172,7 +173,7 @@ internal sealed class Adoption
                     adoption.TrySaveSoFar(stateDirectory, earlier);
                     saved = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken, exclude).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -201,7 +202,8 @@ internal sealed class Adoption
         Adoption adoption,
         Adoption? earlier,
         Action saveSoFar,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool, bool, bool>? exclude)
     {
         var compared = 0;
         var pending = new Stack<(string Path, long Id, string RemoteId)>();
@@ -213,6 +215,7 @@ internal sealed class Adoption
             var local = new Dictionary<string, NodeInfo<long>>(StringComparer.Ordinal);
             await foreach (var entry in here.EnumerateAsync(NodeInfo<long>.Directory().WithId(folder.Id).WithPath(folder.Path), cancellationToken).ConfigureAwait(false))
             {
+                if (exclude?.Invoke(entry.Name, entry.Attributes.HasFlag(FileAttributes.Directory), folder.Id == localRootId) == true) continue;
                 local[entry.Name] = entry;
             }
 

@@ -124,6 +124,23 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
             Assert.Equal(0, new FileInfo(archive.Stored).Length);
             Assert.Equal(2, Blobs - before);
         }
+        var entries = Directory.GetFiles(Drive.Paths.VaultDirectory, "verified-cache-blocks-*.bin");
+        Assert.Equal(2, entries.Length);
+        foreach (var entry in entries)
+        {
+            var bytes = await File.ReadAllBytesAsync(entry, Ct);
+            bytes[^1] ^= 0x10;
+            await File.WriteAllBytesAsync(entry, bytes, Ct);
+        }
+        using (var reopened = File.OpenHandle(archive.Path))
+        {
+            var buffer = new byte[132];
+            Assert.Equal(132, await RandomAccess.ReadAsync(reopened, buffer, archive.Bytes.Length - 132, Ct));
+            Assert.Equal(archive.Bytes[^132..], buffer);
+            Assert.Equal(4, Blobs - before);
+        }
+        await service.UpdateSettingsAsync(service.GetState().Settings with { SealedCache = false }, Ct);
+        Assert.Empty(Directory.GetFiles(Drive.Paths.VaultDirectory, "verified-cache-*.bin"));
     }
 
     [Theory]

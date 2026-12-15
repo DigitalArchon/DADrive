@@ -227,7 +227,7 @@
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
                     <Expander Header="Excluded from sync" IsVisible="{Binding HasExclusions}">
-                      <TextBlock Classes="wrap small" Text="{Binding Info.Exclusions, Converter={x:Static services:DisplayText.Converter}}" />
+                      <TextBlock Classes="wrap small" Text="{Binding ExclusionsText}" />
                     </Expander>
                     <TextBlock Classes="wrap small" Text="{Binding OnDemandText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding IsOnDemand}" />
                     <TextBlock Classes="wrap small" Text="{Binding SpaceText}" IsVisible="{Binding SpaceText, Converter={x:Static ObjectConverters.IsNotNull}}" />

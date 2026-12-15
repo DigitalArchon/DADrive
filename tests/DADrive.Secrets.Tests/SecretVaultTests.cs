@@ -33,6 +33,19 @@ public sealed class SecretVaultTests : IDisposable
     }
 
     [Fact]
+    public async Task Bounded_reads_and_writes_leave_a_preexisting_temporary_link_alone()
+    {
+        var vault = await Open();
+        var other = Path.Combine(_directory, "other");
+        await File.WriteAllTextAsync(other, "untouched", Ct);
+        File.CreateSymbolicLink(Path.Combine(_directory, "slot.bin.new"), other);
+        vault.Write("slot", [1, 2, 3]);
+        Assert.Null(vault.ReadLimited("slot", 2));
+        Assert.Equal(new byte[] { 1, 2, 3 }, vault.ReadLimited("slot", 3));
+        Assert.Equal("untouched", await File.ReadAllTextAsync(other, Ct));
+    }
+
+    [Fact]
     public async Task What_is_written_reads_back_and_the_file_does_not_contain_it()
     {
         var vault = await Open();

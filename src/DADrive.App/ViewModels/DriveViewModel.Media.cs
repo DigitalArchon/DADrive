@@ -23,6 +23,10 @@ public sealed partial class DriveViewModel
     [ObservableProperty]
     public partial string? PlayingText { get; set; }
 
+    internal async Task<PrivatePhotoReply> PrivateAsync(PrivatePhotoRequest request, CancellationToken token) =>
+        await Service.CallAsync<PrivatePhotoReply>(Methods.PrivatePhotos, request, TimeSpan.FromSeconds(110), token)
+            ?? throw new ServiceException("No reply about private photos.");
+
     internal Task<string?> ExifAsync(DriveItemViewModel item, CancellationToken token) =>
         Service.CallAsync<string>(Methods.ReadExif, new RemoteIdRequest(item.Info.Id), TimeSpan.FromSeconds(30), token);
 

@@ -138,7 +138,7 @@ public sealed partial class DADriveService
             listing.Fetched = Math.Max(listing.Fetched, start + count);
             var done = listing.Finished && start + count == listing.Items.Count;
 
-            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null);
+            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null, listing.Scanned);
         }
     }
 
@@ -255,6 +255,7 @@ public sealed partial class DADriveService
                 }
 
                 var item = enumerator.Current;
+                if (ReferenceEquals(item, SearchProgress)) continue;
                 if (item.Id.Length > LongestId || item.ParentId.Length > LongestId)
                 {
                     // Not an ID Proton gives: left out, as nothing could be done with it. A listing nobody asks about
@@ -423,5 +424,6 @@ public sealed partial class DADriveService
 
         /// <summary>How many items the app has fetched, from the start.</summary>
         public int Fetched { get; set; }
+        public volatile int Scanned;
     }
 }

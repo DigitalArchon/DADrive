@@ -176,7 +176,7 @@ public sealed partial class PhotoViewer : Window
         try
         {
             var text = await Drive.ExifAsync(item, request.Token);
-            if (!request.IsCancellationRequested) Fields.Text = DisplayText.Safe(text ?? "No metadata.");
+            if (!request.IsCancellationRequested) Fields.Text = DisplayText.Lines(text ?? "No metadata.");
         }
         catch (Exception) { if (!request.IsCancellationRequested) Fields.Text = "Unable to verify or read this photo’s metadata."; }
         finally { if (_metadata == request) _metadata = null; }

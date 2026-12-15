@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
 using Proton.Drive.Shared.IO;
+using Proton.Sdk;
 
 namespace DADrive.Core.Backend.ProtonAccount;
 
@@ -488,17 +489,32 @@ internal sealed partial class ProtonDriveBrowser(
         return await Sharing().PreviewAsync(uid, token).ConfigureAwait(false);
     }
 
-    internal async Task<VideoReader> OpenMountedVideoAsync(string id, string revision, CancellationToken token)
+    internal async Task<VideoReader?> OpenMountedVideoAsync(string id, string revision, long size, CancellationToken token)
     {
         var client = await clientAsync(token).ConfigureAwait(false);
         if (IsSharedWithMe(id) || ProtonPhotos.Owns(id)
             || (await CurrentAsync(client, id, token).ConfigureAwait(false)).RevisionId != revision)
         {
-            throw new ServiceException("The video has changed. Wait for the folder to sync and open it again.");
+            throw new ServiceException("The file has changed. Wait for the folder to sync and open it again.");
         }
 
         var uid = Sharing().OwnUid(id);
-        return await Sharing().VideoAsync(uid, $"{uid}~{revision}", token).ConfigureAwait(false);
+        var sdk = Sharing().Client();
+        if (await sdk.GetNodeAsync(uid, token).ConfigureAwait(false) is not Proton.Drive.Sdk.Nodes.FileNode file ||
+            file.ActiveRevision.Uid.ToString() != $"{uid}~{revision}")
+            throw new ServiceException("The file has changed. Wait for the folder to sync and open it again.");
+        // Without signed attributes the placeholder can contain the storage size. Only a
+        // verified full download can establish the plaintext size and correct that placeholder.
+        if (file.ActiveRevision.ClaimedSize != size || file.ActiveRevision.ClaimedDigests is not
+            { Sha1Verified: true, Sha1: { Length: 20 } }) return null;
+        return await VideoReader.OpenAsync(sdk, file, token).ConfigureAwait(false);
+    }
+
+    internal async Task<string> PhotoNameAsync(string id, CancellationToken token)
+    {
+        var uid = await Photos.PhotoUidAsync(id, token).ConfigureAwait(false);
+        var node = await Sharing().Client().GetNodeAsync(uid, token).ConfigureAwait(false);
+        return node is not null && node.Name.TryGetValue(out var name) && name.Length is > 0 and <= 255 ? name : throw new ServiceException("Cannot verify the photo name.");
     }
 
     internal async Task<VideoReader> OriginalAsync(string id, CancellationToken token)

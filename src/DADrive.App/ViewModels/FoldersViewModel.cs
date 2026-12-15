@@ -228,6 +228,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     // --- A folder with files on demand
 
     /// <summary>A folder with files on demand: the Drive's files are listed in it, and downloaded when opened.</summary>
+    public string? ExclusionsText => Info.Exclusions is { } rules ? DisplayText.Lines(rules) : null;
     public bool HasExclusions => Info.Exclusions is not null;
     public bool IsOnDemand => Info.OnDemand is not null;
 
@@ -1035,7 +1036,7 @@ public sealed partial class FoldersViewModel : PageViewModel
     /// <summary>What step 1 says of the folder to choose.</summary>
     public string Step1Hint => OnDemand
         ? "Choose an empty folder, or name a new one: your Drive folder is shown there. Nothing is downloaded until you open a file."
-        : "Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best.";
+        : "Files and folders at any depth will sync unless excluded. A folder of its own, such as one in your home folder, works best.";
 
     /// <summary>How the last step names the place on this computer.</summary>
     public string LocalLabel => OnDemand ? "Shown in" : "This computer";
@@ -1114,7 +1115,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 // Nothing to compare: the place is empty, and the service says so when it is not.
                 PreviewProblem = null;
-                PreviewText = $"Everything in \"{DisplayText.Name(ChosenLabel)}\" is listed in this folder, with its size and date, and nothing is downloaded yet. "
+                PreviewText = $"Included files in \"{DisplayText.Name(ChosenLabel)}\" are listed in this folder, with its size and date, and nothing is downloaded yet. "
                     + "Reading a large file can fetch just the verified blocks you need. Changing it downloads the full file. Choose Keep on this computer to watch offline. What you save or change here goes up as in any sync folder.\n\n"
                     + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
                     + "Showing the folder needs your distribution's fuse3 package.";
@@ -1166,7 +1167,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: Exclusions), Methods.AddFolderLimit, adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: string.IsNullOrWhiteSpace(Exclusions) ? null : Exclusions), Methods.AddFolderLimit, adding.Token),
             };
             var kind = Kind;
             var name = NewFolderName.Trim();
@@ -1265,6 +1266,9 @@ public sealed partial class FoldersViewModel : PageViewModel
                 + (preview.SameNames > 0
                     ? $"\n\n{preview.SameNames} name{(preview.SameNames == 1 ? " is" : "s are")} on both sides already. Before syncing starts, DA Drive compares the files that are on both sides, which means reading each of them here once. Those that are the same stay as they are. Of those that differ both are kept: the one here is renamed, with \"Name clash\" in its name, and uploaded, and the Drive's is downloaded beside it."
                     : string.Empty);
+            if (!string.IsNullOrWhiteSpace(Exclusions))
+                PreviewText = $"The local folder {local}, and \"{DisplayText.Name(ChosenLabel)}\" on your Drive {remote}. "
+                    + "These counts are before exclusions. Only included items sync in either direction. A name conflict can result in two copies.";
             CanAdd = true;
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)

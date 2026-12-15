@@ -67,22 +67,29 @@ public sealed class App : Application
         };
         window.Closing += (_, e) =>
         {
-            if (quitting || e.IsProgrammatic || e.CloseReason != WindowCloseReason.WindowClosing
-                || (tray is null && !checkingTray) || Instance is null)
-                return;
+            if (quitting || e.IsProgrammatic || e.CloseReason != WindowCloseReason.WindowClosing) return;
+            var returnToTray = (tray is not null || checkingTray) && Instance is not null;
+            if (!returnToTray && !model.HasAppLock) return;
             e.Cancel = true;
             if (closing) return;
             closing = true;
             window.Hide();
             model.WindowPutAway();
-            Instance.Closing();
-            _ = ReturnToTrayAsync(Instance);
+            Instance?.Closing();
+            _ = ReturnToTrayAsync(returnToTray ? Instance : null);
         };
 
-        async Task ReturnToTrayAsync(DesktopInstance instance)
+        async Task ReturnToTrayAsync(DesktopInstance? instance)
         {
             try
             {
+                await model.LockAppAsync();
+                if (instance is null)
+                {
+                    quitting = true;
+                    desktop.Shutdown();
+                    return;
+                }
                 await instance.DisposeAsync();
                 TrayHandoff.ReplaceWindow();
             }

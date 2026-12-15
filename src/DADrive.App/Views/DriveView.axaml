@@ -90,6 +90,7 @@
         <Button Margin="0,0,8,6" Classes="quiet" Content="All photos" Command="{Binding ShowPhotosCommand}" />
         <Button Margin="0,0,8,6" Classes="quiet" Content="Favourites" Command="{Binding ShowFavouritesCommand}" />
         <Button Margin="0,0,16,6" Classes="quiet" Content="Albums" Command="{Binding ShowAlbumsCommand}" />
+        <Button Margin="0,0,8,6" Content="Private albums…" Click="OpenPrivate" />
         <Button Margin="0,0,8,6" Content="Import photos…" Click="ImportPhotos" IsVisible="{Binding CanImportPhotos}" />
         <Button Margin="0,0,8,6" Content="Import a folder…" Click="ImportPhotoFolder" IsVisible="{Binding CanImportPhotos}" />
         <Button Margin="0,0,8,6" Content="★ Favourite" Command="{Binding FavouriteCommand}" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding CanFavourite}" />

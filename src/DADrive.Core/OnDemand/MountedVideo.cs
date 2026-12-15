@@ -21,6 +21,7 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
     private VideoBlock? _previous;
     private Task<VideoBlock>? _ahead;
     private long _next = -1;
+    private long _sequential;
     private bool _reading;
     private Task? _cancelling;
 
@@ -70,7 +71,11 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
 
             var end = offset + count;
             var boundary = block.Offset + block.Bytes.Length;
-            if (offset == _next && end >= boundary - block.Bytes.Length / 2 && boundary < Size && _ahead is null
+            // After a sustained read, start the next block earlier. Random seeks never start
+            // prefetch, and there is only one speculative block even on a fast connection.
+            _sequential = offset == _next ? _sequential + count : 0;
+            var lead = _sequential >= 4194304 ? block.Bytes.Length * 3 / 4 : block.Bytes.Length / 2;
+            if (offset == _next && end >= boundary - lead && boundary < Size && _ahead is null
                 && !Contains(_previous, boundary))
             {
                 _ahead = PrefetchAsync(boundary);

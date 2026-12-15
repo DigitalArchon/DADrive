@@ -133,6 +133,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
         // Every item of the account's: the session, keys, the record of the account, the signature times, and the client
         // ID, which Proton sees on uploads and would link the next account signed in here to this one.
         vault.DeleteAll(VaultRepositoryFactory.ItemPrefix);
+        vault.DeleteAll(SealedCache.Prefix);
     }
 
     /// <summary>

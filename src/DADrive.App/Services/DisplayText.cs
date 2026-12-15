@@ -22,6 +22,9 @@ public static class DisplayText
     /// <summary>For a name in a list: made safe, and cut in the middle if very long, so that its end (the extension) shows.</summary>
     public static FuncValueConverter<string?, string?> NameConverter { get; } = new(text => text is null ? null : Name(text));
 
+    // Only for locally formatted, multiline text. A remote name must always use Safe.
+    public static string Lines(string text) => string.Join('\n', text.Split('\n').Select(Safe));
+
     public static string Safe(string text)
     {
         if (!text.Any(IsHidden))
