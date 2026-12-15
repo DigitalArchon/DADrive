@@ -2239,28 +2239,9 @@ public sealed partial class DriveViewModel : PageViewModel
             CancelMode();
         }
 
-        // Which are shown: running and failed ones first, so that a failure is never pushed out of sight by those after
-        // it. In what order: newest first, whatever each is doing, so that a line never changes places with another
-        // under the pointer as one ends or starts (they did, at every change of state).
-        var shown = state.Transfers
-            .OrderBy(t => t.Status switch { ActivityStatus.InProgress => 0, ActivityStatus.Waiting => 1, ActivityStatus.Failed => 2, _ => 3 })
-            .ThenByDescending(t => t.Id)
-            .Take(TransfersShown)
-            .OrderByDescending(t => t.Id)
-            .ToList();
-        ListSync.Update(
-            Transfers,
-            [.. shown.Select(t => t.Id)],
-            line => line.Id,
-            id => new TransferItemViewModel(
-                shown.First(t => t.Id == id),
-                () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))),
-                () => TryAsync(() => Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id))),
-                paused => TryAsync(() => Service.CallAsync(Methods.PauseTransfer, new PauseTransferRequest(id, paused)))));
-        foreach (var line in Transfers)
-        {
-            line.Update(shown.First(t => t.Id == line.Id));
-        }
+        _latestTransfers = state.Transfers;
+        if (_latestTransfers.Count <= TransfersShown) _showAllTransfers = false;
+        RefreshTransfers();
 
         // An item taken into its encrypted folder is under another name on the Drive now (and the old one gone): shown.
         if (_takingIn.Count > 0)
@@ -2272,10 +2253,48 @@ public sealed partial class DriveViewModel : PageViewModel
                 _ = LoadAsync();
             }
         }
+    }
+
+    private IReadOnlyList<TransferInfo> _latestTransfers = [];
+    private bool _showAllTransfers;
+
+    [RelayCommand]
+    private void ToggleTransfers()
+    {
+        _showAllTransfers = !_showAllTransfers;
+        RefreshTransfers();
+    }
+
+    private void RefreshTransfers()
+    {
+        // Which are shown: running and failed ones first, so that a failure is never pushed out of sight by those after
+        // it. In what order: newest first, whatever each is doing, so that a line never changes places with another
+        // under the pointer as one ends or starts (they did, at every change of state).
+        var shown = _latestTransfers
+            .OrderBy(t => t.Status switch { ActivityStatus.InProgress => 0, ActivityStatus.Waiting => 1, ActivityStatus.Failed => 2, _ => 3 })
+            .ThenByDescending(t => t.Id)
+            .Take(_showAllTransfers ? _latestTransfers.Count : TransfersShown)
+            .OrderByDescending(t => t.Id)
+            .ToList();
+        var byId = shown.ToDictionary(t => t.Id);
+        ListSync.Update(
+            Transfers,
+            [.. shown.Select(t => t.Id)],
+            line => line.Id,
+            id => new TransferItemViewModel(
+                byId[id],
+                () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))),
+                () => TryAsync(() => Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id))),
+                paused => TryAsync(() => Service.CallAsync(Methods.PauseTransfer, new PauseTransferRequest(id, paused)))));
+        foreach (var line in Transfers)
+        {
+            line.Update(byId[line.Id]);
+        }
 
         HasTransfers = Transfers.Count > 0;
-        MoreTransfers = state.Transfers.Count > TransfersShown ? $"and {state.Transfers.Count - TransfersShown} more" : null;
-        CanClearTransfers = state.Transfers.Any(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting));
+        MoreTransfers = _latestTransfers.Count <= TransfersShown ? null
+            : _showAllTransfers ? "Show fewer" : $"Show all {_latestTransfers.Count:N0} transfers";
+        CanClearTransfers = _latestTransfers.Any(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting));
     }
 
     private const int TransfersShown = 8;

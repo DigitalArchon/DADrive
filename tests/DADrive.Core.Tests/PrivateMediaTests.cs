@@ -7,6 +7,68 @@ namespace DADrive.Core.Tests;
 
 public sealed class PrivateMediaTests : HostileServerTestsBase
 {
+    [Fact]
+    public async Task Clearing_the_cache_retires_pending_writes_even_if_enabled_again()
+    {
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(Drive.Keyring, Drive.Paths.VaultDirectory,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        var once = false;
+        var old = new SealedCache(vault, "account", "blocks", 1, () =>
+        {
+            if (!once)
+            {
+                once = true;
+                SealedCache.Clear(vault);
+            }
+            return true;
+        });
+        old.Write("id", [1]);
+        var fresh = new SealedCache(vault, "account", "blocks", 1);
+        Assert.Null(fresh.Read("id", 1));
+        fresh.Write("id", [2]);
+        old.Write("id", [3]);
+        Assert.Null(old.Read("id", 1));
+        Assert.Equal(new byte[] { 2 }, fresh.Read("id", 1));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Private_saves_stop_when_cancelled_or_the_window_disappears(bool stop)
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var first = Drive.Folder.Combine("first.jpg");
+        await ProtonDriveHarness.WriteOldAsync(first, PhotosTests.Jpeg("2024:07:26 14:31:03"));
+        var transfer = service.StartImportPhotos([first], null);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Single(i => i.Id == transfer).Status == ActivityStatus.Done, "one photo");
+        var id = Assert.Single(await service.ListDriveAsync(PhotosIds.Timeline, Ct)).Id;
+        const string password = "on this computer";
+        await service.PrivatePhotosAsync(new("create", password), Ct);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Drive.Proton.HoldAnswer = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal)) return null;
+            reading.TrySetResult();
+            return release.Task;
+        };
+        try
+        {
+            if (!stop) service.PrivateSaveLease = TimeSpan.FromSeconds(2);
+            var session = service.StartPrivateSave(new("save", password, id, "Summer"));
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            if (stop) Assert.Equal(ActivityStatus.Cancelled, service.PrivateSaveStatus(new(session, Stop: true)).Status);
+            await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Status == ActivityStatus.Cancelled), "private transfer stopped");
+        }
+        finally { Drive.Proton.HoldAnswer = null; release.TrySetResult(); }
+        await Drive.WaitUntilAsync(async () =>
+        {
+            try { return (await service.PrivatePhotosAsync(new("open", password), Ct)).Photos.Length == 0; }
+            catch (ServiceException ex) when (ex.Message.Contains("already running", StringComparison.Ordinal)) { return false; }
+        }, "album released without publishing a partial copy");
+        Assert.Single(Directory.GetFiles(Drive.Paths.VaultDirectory, "private-photo-*"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -43,7 +105,19 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
         Assert.Throws<ServiceException>(() => service.StartComparePhotos([id, id]));
         const string password = "on this computer";
         await service.PrivatePhotosAsync(new("create", password), Ct);
-        var saved = await service.PrivatePhotosAsync(new("save", password, id, "Summer"), Ct);
+        var dispatcher = new RequestDispatcher(service, () => { });
+        var save = new PrivatePhotoRequest("save", password, id, "Summer");
+        var session = Protocol.FromNode<Guid>(await dispatcher.HandleAsync(Methods.StartPrivateSave, Protocol.ToNode(save), Ct));
+        var request = new PrivateSaveRequest(session);
+        Assert.Throws<ServiceException>(() => service.PrivateSaveStatus(new(Guid.NewGuid(), Stop: true)));
+        await Drive.WaitUntilAsync(() => service.PrivateSaveStatus(request).Status is ActivityStatus.Done or ActivityStatus.Failed, "a private copy");
+        var status = Protocol.FromNode<TransferInfo>(await dispatcher.HandleAsync(Methods.PrivateSaveStatus, Protocol.ToNode(request), Ct));
+        Assert.NotNull(status);
+        Assert.Equal(ActivityStatus.Done, status.Status);
+        Assert.Equal(1, status.Progress);
+        Assert.DoesNotContain("first.jpg", status.Name);
+        Assert.DoesNotContain("Summer", status.Name);
+        var saved = await service.PrivatePhotosAsync(new("open", password), Ct);
         var local = Assert.Single(saved.Photos);
         Assert.Equal("first.jpg", local.Name);
         Assert.Contains("passphrase is incorrect", (await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", "a different password"), Ct))).Message, StringComparison.Ordinal);

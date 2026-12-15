@@ -30,11 +30,58 @@ public sealed partial class DADriveService
         return Rfc2898DeriveBytes.Pbkdf2(password, salt, 600000, HashAlgorithmName.SHA256, 32);
     }
 
+    // A transfer can take longer than an IPC call. Keep no passphrase, album name or
+    // file name in the transfer list. Only the open dialog can renew its own save.
+    private (Guid Session, int Transfer)? _privateSave;
+    internal TimeSpan PrivateSaveLease { get; set; } = TimeSpan.FromSeconds(15);
+
+    internal Guid StartPrivateSave(PrivatePhotoRequest request)
+    {
+        if (request.Action != "save") throw new ServiceException("Choose a photo to save.");
+        lock (_lock)
+        {
+            if (_backend is not { } account || _vault is null || _otherAccount is not null)
+                throw new ServiceException("Sign in to the account that owns these albums.");
+            if (_privateSave is { } current && _transferCancels.ContainsKey(current.Transfer))
+                throw new ServiceException("A private copy is already being saved.");
+            var session = Guid.NewGuid();
+            var id = StartTransfer("Saving a private copy", TransferDirection.Other, async (progress, token) =>
+            {
+                await PrivatePhotosAsync(request, token, progress, account).ConfigureAwait(false);
+            });
+            _privateSave = (session, id);
+            _transferCancels[id].CancelAfter(PrivateSaveLease);
+            return session;
+        }
+    }
+
+    internal TransferInfo PrivateSaveStatus(PrivateSaveRequest request)
+    {
+        int id;
+        TransferInfo before;
+        lock (_lock)
+        {
+            if (_privateSave is not { } save || save.Session != request.Session ||
+                !_transfers.TryGetValue(save.Transfer, out var transfer))
+                throw new ServiceException("Reopen the private album to check which copies were saved.");
+            id = save.Transfer;
+            before = transfer;
+            if (!request.Stop)
+            {
+                if (_transferCancels.TryGetValue(id, out var cancel)) cancel.CancelAfter(PrivateSaveLease);
+                return transfer;
+            }
+        }
+        CancelTransfer(id);
+        lock (_lock) return _transfers.GetValueOrDefault(id, before);
+    }
+
     // The vault alone cannot open a private album. The passphrase
     // and derived key are never saved. The index is published last, after all verified blocks.
-    internal async Task<PrivatePhotoReply> PrivatePhotosAsync(PrivatePhotoRequest request, CancellationToken token)
+    internal async Task<PrivatePhotoReply> PrivatePhotosAsync(PrivatePhotoRequest request, CancellationToken token,
+        IProgress<double>? progress = null, IDriveBackend? owner = null)
     {
-        if (_vault is not { } vault || _backend is not { } session || _otherAccount is not null)
+        if (_vault is not { } vault || _backend is not { } session || _otherAccount is not null || (owner is not null && owner != session))
             throw new ServiceException("Sign in to the account that owns these albums.");
         if (!await _album.WaitAsync(0, token).ConfigureAwait(false)) throw new ServiceException("An album operation is already running.");
         var prefix = "private-photo-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.AccountId)))[..32] + "-";
@@ -129,24 +176,42 @@ public sealed partial class DADriveService
 
             async Task SaveAsync(string remote, string album)
             {
+                Check();
                 var drive = MediaBrowser(Browser());
-                var reader = await drive.OriginalAsync(remote, token).ConfigureAwait(false);
+                Check();
+                using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+                async Task<T> ReadAsync<T>(Func<CancellationToken, Task<T>> read)
+                {
+                    Check();
+                    stall.CancelAfter(DownloadStallLimit);
+                    try
+                    {
+                        return await read(stall.Token).WaitAsync(stall.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested && stall.IsCancellationRequested)
+                    {
+                        throw new ServiceException("The private copy stopped because nothing came from the Drive for a while.");
+                    }
+                    finally { stall.CancelAfter(Timeout.InfiniteTimeSpan); }
+                }
+
+                var reader = await ReadAsync(ct => drive.OriginalAsync(remote, ct)).ConfigureAwait(false);
                 var id = Guid.NewGuid().ToString("N");
                 var start = prefix + id + "-";
                 var publishing = false;
                 try
                 {
-                    var name = await drive.PhotoNameAsync(remote, token).ConfigureAwait(false);
+                    var name = await ReadAsync(ct => drive.PhotoNameAsync(remote, ct)).ConfigureAwait(false);
                     var size = reader.OpenFile(null, remote).Size;
                     if (size > 512L * 1024 * 1024) throw new ServiceException("Private copies are limited to 512 MiB per photo.");
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     var exif = "";
                     var count = 0;
-                    byte[]? preview = await drive.PreviewAsync(remote, token).ConfigureAwait(false) ??
-                        await drive.ThumbnailAsync(remote, token).ConfigureAwait(false);
+                    byte[]? preview = await ReadAsync(ct => drive.PreviewAsync(remote, ct)).ConfigureAwait(false) ??
+                        await ReadAsync(ct => drive.ThumbnailAsync(remote, ct)).ConfigureAwait(false);
                     for (long offset = 0; offset < size;)
                     {
-                        var block = await reader.ReadAsync(offset, token).ConfigureAwait(false);
+                        var block = await ReadAsync(ct => reader.ReadAsync(offset, ct)).ConfigureAwait(false);
                         Check();
                         if (offset == 0)
                         {
@@ -157,6 +222,7 @@ public sealed partial class DADriveService
                         var part = start + count++;
                         vault.Write(part, Encrypt(part, block.Bytes));
                         offset += block.Bytes.Length;
+                        progress?.Report((double)offset / size);
                     }
                     var digest = Convert.ToHexString(hash.GetHashAndReset());
                     if (photos.Any(p => p.Digest == digest && p.Info.Album == album))

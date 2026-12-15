@@ -165,6 +165,49 @@ public sealed class MediaScreenTests
     });
 
     [Fact]
+    public async Task Closing_the_dialog_stops_its_own_private_save_without_resending_the_passphrase()
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var drive = new DriveViewModel(service, _ => { });
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var request = new PrivatePhotoRequest("save", "an album passphrase", "photo", "Album");
+        double shown = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drive.SavePrivateAsync(request, value =>
+        {
+            shown = value;
+            cancel.Cancel();
+        }, cancel.Token));
+        Assert.Equal(0.4, shown);
+        var checks = service.Calls.Where(c => c.Method == Methods.PrivateSaveStatus)
+            .Select(c => Assert.IsType<PrivateSaveRequest>(c.Parameters)).ToArray();
+        Assert.Equal(2, checks.Length);
+        Assert.Equal(checks[0] with { Stop = true }, checks[1]);
+    }
+
+    [Fact]
+    public Task All_queued_transfers_remain_reachable_even_when_the_oldest_is_paused() => Headless.RunAsync(() =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var drive = new DriveViewModel(service, _ => { });
+        var transfers = Enumerable.Range(1, 14).Select(id => new TransferInfo(id, $"file-{id}", TransferDirection.Download,
+            ActivityStatus.InProgress, 0.1, null, Pause: id == 1 ? PauseState.Paused : PauseState.Running)).ToArray();
+        drive.Update(service.State with { Transfers = transfers });
+        Assert.Equal(8, drive.Transfers.Count);
+        drive.ToggleTransfersCommand.Execute(null);
+        Assert.Equal(14, drive.Transfers.Count);
+        var paused = drive.Transfers.Single(t => t.Id == 1);
+        Assert.Equal("Resume", paused.PauseButton);
+        transfers[4] = transfers[4] with { Status = ActivityStatus.Done };
+        drive.Update(service.State with { Transfers = transfers });
+        Assert.Same(paused, drive.Transfers.Last());
+        drive.ToggleTransfersCommand.Execute(null);
+        Assert.Equal(8, drive.Transfers.Count);
+        drive.Update(service.State with { Transfers = [] });
+        Assert.Null(drive.MoreTransfers);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public async Task Single_file_pause_and_resume_use_the_live_transfer()
     {
         var requests = new List<bool>();

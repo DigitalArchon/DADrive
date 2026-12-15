@@ -126,6 +126,9 @@ internal sealed class FakeService : IServiceClient
 
         object? result = method switch
         {
+            Methods.StartPrivateSave => Guid.NewGuid(),
+            Methods.PrivateSaveStatus => new TransferInfo(1, "Saving a private copy", TransferDirection.Other,
+                ((PrivateSaveRequest)parameters!).Stop ? ActivityStatus.Cancelled : ActivityStatus.InProgress, 0.4, null),
             Methods.DriveRoot => "root",
             Methods.DriveThumbnail => Thumbnails.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),

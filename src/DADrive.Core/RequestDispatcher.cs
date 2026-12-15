@@ -441,6 +441,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.WipeJournalAsync(ct);
                 return null;
 
+            case Methods.StartPrivateSave:
+                return JsonValue.Create(service.StartPrivateSave(Params<PrivatePhotoRequest>()));
+            case Methods.PrivateSaveStatus:
+                return Protocol.ToNode(service.PrivateSaveStatus(Params<PrivateSaveRequest>()));
             case Methods.PrivatePhotos:
                 return Protocol.ToNode(await service.PrivatePhotosAsync(Params<PrivatePhotoRequest>(), ct));
             case Methods.ReadExif:

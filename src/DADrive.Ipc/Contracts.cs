@@ -1080,6 +1080,8 @@ public static class Methods
     public const string ListDrive = "listDrive";
     public const string DriveThumbnail = "driveThumbnail";
     public const string PrivatePhotos = "privatePhotos";
+    public const string StartPrivateSave = "startPrivateSave";
+    public const string PrivateSaveStatus = "privateSaveStatus";
     public const string ReadExif = "readExif";
     public const string ComparePhotos = "comparePhotos";
     public const string DrivePreview = "drivePreview";
@@ -1532,6 +1534,7 @@ public sealed record DriveItemOfPathInfo(string FolderId, string? ItemId);
 
 /// <summary>One verified video block. All reads name the same playback, even after a seek.</summary>
 public sealed record PrivatePhotoRequest(string Action, string Password, string? Id = null, string? Album = null, string? Path = null);
+public sealed record PrivateSaveRequest(Guid Session, bool Stop = false);
 public sealed record PrivatePhoto(string Id, string Album, string Name, long Size);
 public sealed record PrivatePhotoReply(PrivatePhoto[] Photos, byte[]? Preview = null, string? Exif = null);
 

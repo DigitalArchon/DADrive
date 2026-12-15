@@ -14,6 +14,19 @@ internal sealed class SealedCache(SecretVault vault, string account, string purp
     internal const string Prefix = "verified-cache-";
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(SecretVault, string), byte> Busy = new();
 
+    // A clear retires existing readers even if the user immediately enables caching again.
+    // Keep the slot reserved until a write racing the clear has removed its own output.
+    private sealed class Epoch { internal long Number; }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SecretVault, Epoch> Epochs = new();
+    private readonly long _generation = Volatile.Read(ref Epochs.GetOrCreateValue(vault).Number);
+    private bool Current => _generation == Volatile.Read(ref Epochs.GetOrCreateValue(vault).Number) && enabled?.Invoke() != false;
+
+    internal static void Clear(SecretVault vault)
+    {
+        Interlocked.Increment(ref Epochs.GetOrCreateValue(vault).Number);
+        vault.DeleteAll(Prefix);
+    }
+
     private (string Name, byte[] Tag) Slot(string identity)
     {
         var tag = SHA256.HashData(Encoding.UTF8.GetBytes($"{account.Length}/{account}/{purpose}/{identity}"));
@@ -27,11 +40,11 @@ internal sealed class SealedCache(SecretVault vault, string account, string purp
     public byte[]? Read(string identity, int maximum)
     {
         var (name, tag) = Slot(identity);
-        if (enabled?.Invoke() == false || !Busy.TryAdd((vault, name), 0)) return null;
+        if (!Current || !Busy.TryAdd((vault, name), 0)) return null;
         try
         {
             var data = vault.ReadLimited(name, maximum + tag.Length);
-            if (data is null || !data.AsSpan().StartsWith(tag)) return null;
+            if (!Current || data is null || !data.AsSpan().StartsWith(tag)) return null;
             return data[tag.Length..];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or VaultItemUnreadableException) { return null; }
@@ -42,13 +55,14 @@ internal sealed class SealedCache(SecretVault vault, string account, string purp
     {
         if (bytes.Length is 0 or > 4194304) return;
         var (name, tag) = Slot(identity);
-        if (enabled?.Invoke() == false || !Busy.TryAdd((vault, name), 0)) return;
+        if (!Current || !Busy.TryAdd((vault, name), 0)) return;
         try
         {
             var data = new byte[tag.Length + bytes.Length];
             tag.CopyTo(data, 0);
             bytes.CopyTo(data, tag.Length);
             vault.Write(name, data);
+            if (!Current) vault.Delete(name);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Optional, including on a full disk. */ }
         finally { Busy.TryRemove((vault, name), out _); }

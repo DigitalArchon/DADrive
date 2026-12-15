@@ -113,7 +113,10 @@ public sealed partial class PrivateAlbums : Window
         foreach (var id in _chosen)
         {
             Status.Text = $"Saving {count + 1:N0} of {_chosen.Length:N0}…";
-            var reply = await _drive.PrivateAsync(new("save", _passphrase, id, Album.Text), token);
+            await _drive.SavePrivateAsync(new("save", _passphrase, id, Album.Text),
+                fraction => Status.Text = $"Saving {count + 1:N0} of {_chosen.Length:N0}… {fraction:P0}", token);
+            token.ThrowIfCancellationRequested();
+            var reply = await _drive.PrivateAsync(new("open", _passphrase), token);
             token.ThrowIfCancellationRequested();
             RefreshList(reply);
             count++;

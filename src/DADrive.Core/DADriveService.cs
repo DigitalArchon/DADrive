@@ -1962,7 +1962,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _settings = settings;
             if (clearCache)
             {
-                try { _vault?.DeleteAll(SealedCache.Prefix); }
+                try { if (_vault is { } cacheVault) SealedCache.Clear(cacheVault); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     _settingsNotice = "The encrypted cache is off, but some old cache files could not be removed.";
