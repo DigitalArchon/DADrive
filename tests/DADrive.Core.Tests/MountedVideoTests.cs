@@ -171,16 +171,27 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
     [Fact]
     public async Task A_streamed_video_can_be_mapped_into_memory()
     {
+        // In a process of its own, as a program that maps a file is: a read of a mapping that fails is a signal that
+        // ends the process (in this one, it ended every test with it). Python's mmap, the reviewer's own example.
+        Assert.SkipUnless(File.Exists("/usr/bin/python3"), "Needs python3");
         await using var service = await Drive.StartServiceAsync();
         var movie = await MountAsync(service);
-        using (var mapped = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(movie.Path, FileMode.Open, null, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
-        using (var view = mapped.CreateViewAccessor(Block - 64, 128, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+        const string Script = "import mmap,sys,hashlib\nf=open(sys.argv[1],'rb')\nm=mmap.mmap(f.fileno(),0,mmap.MAP_SHARED,mmap.PROT_READ)\no=int(sys.argv[2])\nprint(hashlib.sha256(m[o:o+128]).hexdigest())\n";
+        using var mapper = Process.Start(new ProcessStartInfo("/usr/bin/python3", ["-I", "-c", Script, movie.Path, (Block - 64).ToString(System.Globalization.CultureInfo.InvariantCulture)])
         {
-            var bytes = new byte[128];
-            Assert.Equal(128, view.ReadArray(0, bytes, 0, bytes.Length));
-            Assert.Equal(movie.Bytes[(Block - 64)..(Block + 64)], bytes);
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        })!;
+        var output = mapper.StandardOutput.ReadToEndAsync(Ct);
+        var errors = mapper.StandardError.ReadToEndAsync(Ct);
+        await mapper.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        if (mapper.ExitCode != 0)
+        {
+            Assert.Fail($"The mapping could not be read (exit {mapper.ExitCode}): {await errors}\nService log: {await Drive.KeepLogAsync()}");
         }
 
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(movie.Bytes.AsSpan(Block - 64, 128))), (await output).Trim());
         Assert.Equal(0, new FileInfo(movie.Stored).Length);
     }
 
