@@ -95,6 +95,15 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- Recovery from an earlier copy respects folder exclusions. A folder containing
+  excluded local items stays in place. The folder card counts local exclusions.
+- Files on demand protect excluded files during moves, cache cleanup and removal
+  of the sync pair. Turning off the encrypted cache also retires pending writes.
+- **Show in DA Drive** opens the correct path under **Computers** after a restart.
+- Seeking in a mounted video cancels an unneeded read ahead. Large private photo
+  saves show progress and can keep going past the limit for a single request.
+- **Show all** makes older transfers and their controls accessible.
+
 - **A folder with something in it that cannot be synced went quiet after a few minutes.** When an item keeps
   failing for a reason that needs you (a file this computer does not let DA Drive read, no room left, a name that
   cannot be used, a folder Proton takes no more items in), the folder says "Not all synced" and names it. The

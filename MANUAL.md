@@ -194,11 +194,20 @@ folder. The rules are written as a `.gitignore` file is, and read as git reads o
   takes the next character as it is (`\#notes`).
 
 There is a limit of 100 rules and 4,096 characters. Your file manager marks what
-the rules leave out as not synced, naming the rule.
+the rules leave out as not synced, naming the rule. The folder card counts local
+items left out by your rules. Each excluded folder counts once, including its contents.
 
 The same rules apply to both sides of this sync pair. A match is outside sync,
 including everything inside an excluded directory. Moving a synced item outside
 sync can remove the old name from the other side. Keep separate backups.
+
+In a folder with files on demand, DA Drive blocks direct renames and hard links
+that would put an included item under an excluded name. A folder move can also
+be refused if a child would become excluded or DA Drive cannot check the tree
+in time. To keep a separate local copy, copy the files and check that the copies
+open before removing the originals. Excluded files stored locally stay on disk
+when you trim the cache or remove the sync pair and discard downloads.
+
 Review the rules on the folder card. To change them, first finish syncing,
 keep any files you need locally, remove the sync pair and add it again.
 The rules do not apply to manual transfers, archives or DA Drive encrypted folders.
@@ -499,6 +508,9 @@ but not into another sync folder (an encrypted one only to the top of your Drive
 Something that is not in a sync folder can be moved anywhere, into one too: it then comes
 down to this computer. Nothing is moved into a folder that is in the trash, or below one:
 a folder in the trash is deleted for good with all that is in it.
+
+The transfer list shows up to eight entries at first. Choose **Show all** and
+scroll to reach the controls for older transfers. **Show fewer** collapses the list.
 
 **Large transfers.** When uploading a large file from the Drive page, **Checking** shows
 the first read for its checksum. **Uploading** starts a separate count. Single files with
@@ -999,7 +1011,9 @@ and back finds it where you left it.
 - **Private albums…** opens a separate library on this computer. On first use
   select **Create private albums on this computer** and set a separate passphrase.
   Select pictures in Photos before opening the window, enter an album name and
-  choose **Save private copies**. Names, previews, EXIF details and complete
+  choose **Save private copies**. The window shows progress for each photo.
+  **Stop** or closing the window cancels the current save. Copies already saved
+  stay in the album. Names, previews, EXIF details and complete
   originals are encrypted in the local vault with an additional passphrase key.
   Close the window to lock it. The library stays hidden until you authenticate.
   It is available without downloading again while signed in to the same account.
