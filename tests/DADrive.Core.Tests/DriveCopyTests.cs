@@ -8,8 +8,8 @@ namespace DADrive.Core.Tests;
 /// <summary>
 /// A copy of a Drive folder as it was at a moment, made from the versions and the trash the Drive keeps and nothing
 /// else: no Drive history, no sync folder, from a computer that never saw the folder before. On a stand-in Proton,
-/// whose items are given the times they were made. (docs/ransomware-hardening-plan.md, part 6, as its review asked for
-/// it: a copy on this computer, with nothing on the Drive changed and what is not known said.)
+/// whose items are given the times they were made. It is a copy on this computer, with nothing on the Drive changed and
+/// what is not known said.
 /// </summary>
 public sealed class DriveCopyTests : IDisposable
 {

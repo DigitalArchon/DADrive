@@ -400,7 +400,7 @@ public sealed class DriveTrashTests : IDisposable
 /// <summary>
 /// Deleting for good is the one thing asked of the service that cannot be undone, and any program of the user's can ask
 /// it. Nothing is deleted that has not been in the trash for three days, by Proton's word of when it went there: days in
-/// which it is missing from the Drive and can be put back. (docs/ransomware-hardening-plan.md, part 3a, as revised.)
+/// which it is missing from the Drive and can be put back.
 /// </summary>
 public sealed class DriveTrashWaitTests : IDisposable
 {

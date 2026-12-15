@@ -10,7 +10,6 @@ namespace DADrive.Core.Tests;
 /// An encrypted folder's header is the only place its random key is kept outside each computer's vault and the
 /// recovery sheet. No request to the service takes it away from the folder, one that is gone is put back however
 /// often it goes, and one that is in the trash is not deleted for good while the folder has no other.
-/// (docs/ransomware-hardening-plan.md, part 2.)
 /// </summary>
 public sealed class HeaderStaysOnDriveTests : EncryptedFolderSyncBase
 {

@@ -50,8 +50,9 @@ testaccount*
 /out/
 /build/cache/
 
-# Reviews and responses to them are for internal use only.
+# Reviews and responses to them are for internal use only, and so is a plan that names what is still open.
 docs/review-*.md
+docs/ransomware-hardening-plan.md
 
 # Kept for the maintainers, never published: reviews, logs, old builds, live-trial data.
 /archive/
