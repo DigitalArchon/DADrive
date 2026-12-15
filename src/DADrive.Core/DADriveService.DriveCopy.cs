@@ -126,6 +126,17 @@ public sealed partial class DADriveService
                 (job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack) = (0, read.Plan.Changed, described.Nothing);
             }
 
+            if (described.Nothing && read.Plan.LeftOut.Count > 0)
+            {
+                // Nothing that can be copied by itself, but items from then that are there and need something done
+                // first: ended here with the whole list of them, each with what to do, to be read and saved. Left at
+                // "nothing to copy", with the first twenty and nothing to start, the rest were never told (review of 15
+                // December).
+                EndRestore(job, "done", described.Text, DriveCopyEntries(null, read.Plan, []));
+
+                return;
+            }
+
             SetRestore(job, "ready", described.Text, described.Details);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -451,6 +462,15 @@ public sealed partial class DADriveService
         var details = new List<string>();
         details.AddRange(plan.LeftOut.Take(20).Select(l => $"Not in the copy: {l.Path}: {l.Why}"));
         details.AddRange(plan.MadeSinceExamples.Select(path => $"Made after then, so not in the copy: {path}"));
+        if (plan.Files.Count == 0 && plan.LeftOut.Count > 0)
+        {
+            // Not "nothing from before": there is, and none of it can be taken as it is.
+            var since = plan.MadeSince > 0 ? $" {Counted(plan.MadeSince, "file")} in it now {(plan.MadeSince == 1 ? "was" : "were")} made after then." : string.Empty;
+            var one = plan.LeftOut.Count == 1;
+
+            return ($"Nothing of \"{folder}\" as it was on {Shown(moment)} can be copied by itself. {Items(plan.LeftOut.Count)} from then {(one ? "is" : "are")} there (in the Drive's trash, or changed since), but {(one ? "it needs" : "each needs")} something done first: {(one ? "it is" : "they are all")} listed, with what to do, and the list can be saved.{since} Nothing was copied, and nothing on your Drive was changed. What was deleted from the Drive for good cannot be seen.", details, true);
+        }
+
         if (plan.Files.Count == 0)
         {
             var why = plan.MadeSince > 0

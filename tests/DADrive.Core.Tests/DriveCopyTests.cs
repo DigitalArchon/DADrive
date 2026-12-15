@@ -261,9 +261,11 @@ public sealed class DriveCopyTests : IDisposable
         Assert.True(looked.Stage == "ready" && looked.Text.Contains("1 file has not changed since then", StringComparison.Ordinal), looked.Text);
         Assert.Contains(looked.Details, d => d == "Not in the copy: over.txt: " + DADrive.Core.Restore.VersionsCopyPlanner.ChangedThenTrashed);
 
-        // An item in the trash that cannot be read here (its name is not signed by the account) is in no folder as
-        // far as this computer can tell: said, as it may have been in this one, and not passed over.
-        Assert.Contains(looked.Details, d => d.StartsWith("Not in the copy: (1 item in the Drive's trash): cannot be read on this computer, so where it was cannot be told", StringComparison.Ordinal));
+        // An item in the trash that cannot be read here (its name is not signed by the account): said, and not passed
+        // over. The folder it was in is what Proton gives of it in plain, so it is said as one of this folder's. (Until
+        // the second review of 15 December that was not taken, and it was said as "1 item in the Drive's trash" that
+        // may have been in this folder, which is still said of one whose folder Proton does not give.)
+        Assert.Contains(looked.Details, d => d == "Not in the copy: (an item in the trash whose name cannot be read): it went to the Drive's trash after then, and its name cannot be read on this computer or cannot be a file's name here");
 
         // Written over as the copy is being made, after the copy has read the folder again (whatever damaged the
         // folder is still at work): the file comes as it was read, by its version's name, not as it is by then.
@@ -291,6 +293,60 @@ public sealed class DriveCopyTests : IDisposable
         Assert.Equal("written-over-meanwhile", steady.ActiveRevisionId);
         Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["steady.txt"] = "as it was" }, RestoreCopySteps.Snapshot(done.CopyPath!));
         Assert.Contains(done.Details, d => d.StartsWith("over.txt: it was changed after then and is in the Drive's trash now", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Review of 15 December: with every file of the folder written over and then trashed, none can be copied by itself
+    /// (each is to be restored first, and its earlier version taken then). The look said "nothing from before is in the
+    /// Drive's trash", listed the first twenty, and left nothing to start and so no list of the rest. It says what is
+    /// there, and ends with the whole list.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Ransomware")]
+    public async Task A_folder_of_which_nothing_can_be_copied_by_itself_says_so_and_gives_the_whole_list_of_what_is_there()
+    {
+        var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        for (var i = 1; i <= 25; i++)
+        {
+            tree[$"paper {i:00}.txt"] = $"paper {i} as it was";
+        }
+
+        var (a, _, remote, moment) = await SyncedBeforeAsync(tree);
+        await using var _a = a;
+        var web = await _drive.SignInAsync();
+        await using var _web = web;
+        var later = _drive.Folder.Combine("later.txt");
+        await File.WriteAllTextAsync(later, "SCRAMBLED", Ct);
+        foreach (var item in await a.ListDriveAsync(remote, Ct))
+        {
+            await web.Browser.UploadNewVersionAsync(item.Id, later, null, Ct);
+            await web.Browser.TrashAsync(item.Id, Ct);
+        }
+
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        a.LookForDriveCopy(remote, moment, copies);
+        var looked = await RestoreSteps.RestoreReachesAsync(_drive, a, "ready", "done", "failed");
+        Assert.True(looked.Stage == "done", looked.Stage + ": " + looked.Text);
+        Assert.StartsWith("Nothing of \"Papers\" as it was on ", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("can be copied by itself. 25 items from then are there", looked.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nothing from before is in the Drive's trash", looked.Text, StringComparison.Ordinal);
+        Assert.Equal(25, looked.Reported);
+        Assert.Null(looked.CopyPath);
+
+        // The whole list, each with what to do: saved as any list of a copy is.
+        var saved = _drive.Folder.Combine("left out.csv");
+        await a.SaveRestoreReportAsync(saved, looked.ReportId, Ct);
+        var list = await File.ReadAllTextAsync(saved, Ct);
+        for (var i = 1; i <= 25; i++)
+        {
+            Assert.Contains($"paper {i:00}.txt", list, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("restore it", list, StringComparison.OrdinalIgnoreCase);
+
+        // Nothing was made, and there is nothing to start.
+        Assert.Throws<ServiceException>(() => a.StartCopy(RestoreInfo.DriveFolder, moment, copies));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(copies));
     }
 
     /// <summary>
