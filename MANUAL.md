@@ -2796,6 +2796,7 @@ in numbers. It names no files, no folders and not your account.
   37. identifying the exact revision behind a file shown on demand.
   38. pausing and resuming a file transfer started from the Drive page.
   39. applying the same exclusion rules to the local and Drive sides of a sync folder.
+  40. holding the Drive's report of a file's new version until its upload is recorded.
   41. checking the new paths inside a moved folder on both sides and keeping
       downloads available while the local move waits.
 
