@@ -520,8 +520,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartAddToAlbumAsync()
     {
+        var visit = _pageVisit;
         var photos = SelectedPhotos;
-        if (!InPhotoList || photos.Count == 0)
+        if (!InPhotoList || photos.Count == 0 || IsPrompting)
         {
             return;
         }
@@ -532,6 +533,9 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
+        // The list stays interactive while Proton looks up the albums. Do not offer to add
+        // a different selection from the one now shown, or replace a newer question.
+        if (visit != _pageVisit || !InPhotoList || IsPrompting || !photos.SequenceEqual(SelectedPhotos)) return;
         CancelMode();
         _targets = [.. photos];
         foreach (var album in albums.Where(album => !album.Held && album.Id != CurrentId))
@@ -883,23 +887,29 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         CancelMode();
         InTrash = false;
-        if (AwayFromMyFiles)
+        ReturnToMyFiles();
+        if (Path.Count == 0)
         {
-            Path.Clear();
-            foreach (var crumb in _ownPath)
-            {
-                Path.Add(crumb);
-            }
+            await ShownAsync();
 
-            if (Path.Count == 0)
-            {
-                await ShownAsync();
-
-                return;
-            }
+            return;
         }
 
         await LoadAsync();
+    }
+
+    private void ReturnToMyFiles()
+    {
+        if (!AwayFromMyFiles)
+        {
+            return;
+        }
+
+        Path.Clear();
+        foreach (var crumb in _ownPath)
+        {
+            Path.Add(crumb);
+        }
     }
 
     /// <summary>
@@ -1242,7 +1252,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(InFolder), nameof(InOwnFolder), nameof(EmptyText), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(ShowsNotEncrypted))]
+    [NotifyPropertyChangedFor(nameof(InFolder), nameof(InOwnFolder), nameof(AtComputers), nameof(EmptyText), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(ShowsNotEncrypted))]
     public partial bool InTrash { get; set; }
 
     public bool InFolder => !InTrash;
@@ -2649,6 +2659,8 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         CancelMode();
+        // Trash belongs to My files. Leaving a sharing view or Computers also clears its controls and invitations.
+        if (_ownPath.Count > 0) ReturnToMyFiles();
         InTrash = true;
         await LoadAsync();
     }
@@ -2657,9 +2669,7 @@ public sealed partial class DriveViewModel : PageViewModel
     private async Task LeaveTrashAsync()
     {
         _deleting?.Cancel();
-        CancelMode();
-        InTrash = false;
-        await LoadAsync();
+        await ShowMyFilesAsync();
     }
 
     /// <summary>Puts the selected items back where they were. Nothing is lost by it, so nothing is asked.</summary>

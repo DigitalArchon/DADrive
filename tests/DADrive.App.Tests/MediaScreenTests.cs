@@ -12,6 +12,63 @@ namespace DADrive.App.Tests;
 
 public sealed class MediaScreenTests
 {
+    [Theory]
+    [InlineData(760, 520)]
+    [InlineData(1040, 700)]
+    public Task Computers_navigation_and_photos_are_usable_while_transfers_are_listed(int width, int height) => Headless.RunAsync(async () =>
+    {
+        var transfers = Enumerable.Range(1, 8).Select(id =>
+            new TransferInfo(id, $"photo-{id}.jpg", TransferDirection.Download, ActivityStatus.Done, 1, null)).ToArray();
+        var service = new FakeService { State = FakeService.Busy() with { Transfers = transfers } };
+        service.Drive[Methods.Computers] = [new("pc", Methods.Computers, "Desk", true, null, null)];
+        service.Drive[PhotosIds.Timeline] = [new("photo:1", PhotosIds.Timeline, "trip.jpg", false, 1500, null)];
+        service.Drive[PhotosIds.Albums] = [new("album:1", PhotosIds.Albums, "Holiday", true, null, null)];
+        var (window, model) = Headless.Open(service);
+        try
+        {
+            window.Width = width;
+            window.Height = height;
+            model.SelectedPage = model.Drive;
+            await model.Drive.ShowComputersCommand.ExecuteAsync(null);
+            Headless.Screenshot(window, $"computers-{width}");
+            var trash = window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == model.Drive.ShowTrashCommand);
+            var right = trash.TranslatePoint(new Point(trash.Bounds.Width, 0), window)!.Value.X;
+            model.SelectedPage = model.Photos;
+            Headless.Screenshot(window, $"photos-transfers-{width}");
+            var list = window.GetVisualDescendants().OfType<ListBox>().Single(b => b.Name == "ItemList");
+            Assert.True(right <= window.Bounds.Width && list.Bounds.Height >= 60,
+                $"Trash ends at {right} of {width} pixels. Photos list height is {list.Bounds.Height}.");
+
+            model.Photos.Selected = Assert.Single(model.Photos.Items);
+            await model.Photos.StartAddToAlbumCommand.ExecuteAsync(null);
+            Headless.Screenshot(window, $"photos-choose-album-{width}");
+            var add = window.GetVisualDescendants().OfType<Button>().Single(b => b.Command == model.Photos.ConfirmAddToAlbumCommand);
+            var actions = window.GetVisualDescendants().OfType<ScrollViewer>().Single(s => s.Name == "Actions");
+            Assert.InRange(add.TranslatePoint(default, actions)!.Value.Y, 0, actions.Bounds.Height - add.Bounds.Height);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task A_late_album_listing_cannot_offer_to_add_the_previous_selection() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive[PhotosIds.Timeline] = [
+            new("photo:1", PhotosIds.Timeline, "trip.jpg", false, 1500, null),
+            new("photo:2", PhotosIds.Timeline, "work.jpg", false, 2500, null)];
+        service.Drive[PhotosIds.Albums] = [new("album:1", PhotosIds.Albums, "Holiday", true, null, null)];
+        var photos = new MainWindowViewModel(service, () => { }).Photos;
+        await photos.ShownAsync();
+        photos.Selected = photos.Items[0];
+        var release = service.Held[Methods.ListDrive] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = photos.StartAddToAlbumCommand.ExecuteAsync(null);
+        photos.Selected = photos.Items[1];
+        release.TrySetResult();
+        await pending;
+        Assert.False(photos.IsChoosingAlbum);
+        Assert.Empty(photos.AlbumChoices);
+    });
+
     [Fact]
     public Task The_private_albums_window_closes_when_the_account_is_signed_out() => Headless.RunAsync(() =>
     {
@@ -100,9 +157,17 @@ public sealed class MediaScreenTests
         Assert.Equal("place", drive.CurrentId);
 
         await drive.ShowComputersCommand.ExecuteAsync(null);
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Assert.False(drive.AtComputers);
+        await drive.LeaveTrashCommand.ExecuteAsync(null);
+        Assert.Equal("place", drive.CurrentId);
+
+        await drive.ShowComputersCommand.ExecuteAsync(null);
         await drive.ShowSharedCommand.ExecuteAsync(null);
         Assert.True(drive.InSharedTop);
-        await drive.ShowMyFilesCommand.ExecuteAsync(null);
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Assert.False(drive.InShared);
+        await drive.LeaveTrashCommand.ExecuteAsync(null);
         Assert.Equal("place", drive.CurrentId);
 
         await drive.ShowSharedByMeCommand.ExecuteAsync(null);

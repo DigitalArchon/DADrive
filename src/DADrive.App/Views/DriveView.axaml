@@ -8,7 +8,8 @@
              x:Class="DADrive.App.Views.DriveView"
              x:DataType="vm:DriveViewModel">
   <DockPanel>
-    <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
+    <ScrollViewer x:Name="Actions" DockPanel.Dock="Top" Margin="0,0,0,8" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Spacing="8">
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Classes="h1" Text="{Binding Title}" />
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsDrivePage}">
@@ -23,29 +24,30 @@
         </StackPanel>
       </StackPanel>
 
-      <!-- Where it is, with what is not about the selection at its right: looking again, and the trash. -->
-      <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding InFolder}">
-        <ItemsControl ItemsSource="{Binding Path}" VerticalAlignment="Center">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <WrapPanel Orientation="Horizontal" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:Crumb">
-              <StackPanel Orientation="Horizontal">
-                <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
-                        Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).GoToCommand}" CommandParameter="{Binding}" />
-                <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
-              </StackPanel>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
+      <!-- Wrap navigation independently of the current path, even on a narrow window. -->
+      <StackPanel Spacing="4" IsVisible="{Binding InFolder}">
+        <Grid ColumnDefinitions="*,Auto">
+          <ItemsControl ItemsSource="{Binding Path}" VerticalAlignment="Center">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:Crumb">
+                <StackPanel Orientation="Horizontal">
+                  <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).GoToCommand}" CommandParameter="{Binding}" />
+                  <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Grid.Column="1" Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource RefreshIcon}" Width="15" Height="15" /><TextBlock Text="Refresh" /></StackPanel>
           </Button>
-          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsDrivePage}">
+        </Grid>
+        <WrapPanel Orientation="Horizontal" IsVisible="{Binding IsDrivePage}">
           <Button Classes="quiet" Command="{Binding ShowSharedCommand}" IsVisible="{Binding !InShared}" ToolTip.Tip="What others share with you, and invitations to more">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared with me" /></StackPanel>
           </Button>
@@ -61,9 +63,8 @@
           <Button Classes="quiet" Command="{Binding ShowTrashCommand}" ToolTip.Tip="What was removed from your Drive">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" /><TextBlock Text="Trash" /></StackPanel>
           </Button>
-          </StackPanel>
-        </StackPanel>
-      </Grid>
+        </WrapPanel>
+      </StackPanel>
 
       <!-- Proton Photos: which list, and what can be done with photos and albums. -->
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InPhotos}">
@@ -82,33 +83,6 @@
         <Button Margin="0,0,8,6" Content="Delete album…" Command="{Binding AskToDeleteAlbumCommand}" IsVisible="{Binding InAlbums}" IsEnabled="{Binding SelectedAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
       </WrapPanel>
 
-      <Border Classes="notice" IsVisible="{Binding IsChoosingAlbum}">
-        <StackPanel Spacing="8">
-          <TextBlock Classes="wrap" Text="Choose the album to put the photos in." />
-          <ListBox ItemsSource="{Binding AlbumChoices}" SelectedItem="{Binding ChosenAlbum}" MaxHeight="160">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="ipc:DriveItemInfo">
-                <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
-            <Button Classes="accent" Content="Add" Command="{Binding ConfirmAddToAlbumCommand}" IsEnabled="{Binding ChosenAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
-          </StackPanel>
-        </StackPanel>
-      </Border>
-
-      <Border Classes="notice" IsVisible="{Binding IsConfirmingDeleteAlbum}">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding DeleteAlbumQuestion}" />
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
-            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
-            <Button Classes="accent" Content="Delete album" Command="{Binding ConfirmDeleteAlbumCommand}" />
-          </StackPanel>
-        </Grid>
-      </Border>
-
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
         <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource PlusIcon}" Width="13" Height="13" /><TextBlock Text="New folder" /></StackPanel>
@@ -116,7 +90,7 @@
         <Button Margin="0,0,8,6" Click="Upload" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource UploadIcon}" Width="13" Height="13" /><TextBlock Text="Upload…" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
+        <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}" IsVisible="{Binding !AtComputers}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="View photos" Click="ViewPictures" IsVisible="{Binding CanViewPicture}"
@@ -139,10 +113,10 @@
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
       </WrapPanel>
-      <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsPlaying}">
-        <TextBlock Text="{Binding PlayingText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420" />
-        <Button Classes="quiet" Content="Stop playback" Command="{Binding StopVideoCommand}" />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsPlaying}">
+        <TextBlock Text="{Binding PlayingText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+        <Button Grid.Column="1" Classes="quiet" Content="Stop playback" Command="{Binding StopVideoCommand}" />
+      </Grid>
       <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
 
       <!-- A folder at the top of the Drive this computer cannot place: plain, or one of the user's encrypted folders? -->
@@ -516,12 +490,54 @@
           </StackPanel>
         </StackPanel>
       </Border>
+      <StackPanel IsVisible="{Binding InPhotoList}" IsEnabled="{Binding !IsLoading}" Margin="0,0,0,4" Spacing="6">
+        <WrapPanel>
+          <TextBox Width="216" Margin="0,0,8,4" Watermark="Name or date (YYYY-MM-DD)" Text="{Binding PhotoSearch}" />
+          <ComboBox MinWidth="158" Margin="0,0,8,4" ItemsSource="{Binding PhotoViews}" SelectedIndex="{Binding PhotoView}" />
+          <Button Content="{Binding TimelineLabel}" Margin="0,0,8,4" Command="{Binding TimelineCommand}" />
+          <Button Content="Select group" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding SelectGroupCommand}" />
+          <Button Content="Verify originals" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding ComparePhotosCommand}" />
+          <Button Content="{Binding SwitchLayout}" Margin="0,0,10,4" Command="{Binding ToggleGalleryCommand}" />
+          <Button Content="←" Margin="0,0,8,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasNewerPage}" Command="{Binding PreviousPhotoPageCommand}" ToolTip.Tip="Previous page" />
+          <TextBlock Classes="small muted" VerticalAlignment="Center" Text="{Binding PhotoCount}" />
+          <Button Content="→" Margin="8,0,0,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasOlderPage}" Command="{Binding NextPhotoPageCommand}" ToolTip.Tip="Next page" />
+        </WrapPanel>
+        <TextBlock Classes="small muted wrap" Text="{Binding ReviewNote}" IsVisible="{Binding ReviewNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </StackPanel>
+
+      <Border Classes="notice" IsVisible="{Binding IsChoosingAlbum}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="wrap" Text="Choose the album to put the photos in." />
+          <ListBox ItemsSource="{Binding AlbumChoices}" SelectedItem="{Binding ChosenAlbum}" MaxHeight="160">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="ipc:DriveItemInfo">
+                <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Add" Command="{Binding ConfirmAddToAlbumCommand}" IsEnabled="{Binding ChosenAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="notice" IsVisible="{Binding IsConfirmingDeleteAlbum}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding DeleteAlbumQuestion}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Delete album" Command="{Binding ConfirmDeleteAlbumCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
     </StackPanel>
+    </ScrollViewer>
 
     <!-- Uploads and downloads started here. -->
-    <Border DockPanel.Dock="Bottom" Classes="card" Margin="0,12,0,0" Padding="12" IsVisible="{Binding HasTransfers}">
+    <Border x:Name="TransferPanel" DockPanel.Dock="Bottom" Classes="card" Margin="0,8,0,0" Padding="12,6" IsVisible="{Binding HasTransfers}">
       <StackPanel Spacing="4">
-        <ScrollViewer MaxHeight="252" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer x:Name="TransferRows" MaxHeight="100" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <ItemsControl ItemsSource="{Binding Transfers}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:TransferItemViewModel">
@@ -559,20 +575,6 @@
 
     <Border Classes="card" Padding="0">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Top" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding !IsLoading}" Margin="12,10,12,4" Spacing="6">
-          <WrapPanel>
-            <TextBox Width="216" Margin="0,0,8,4" Watermark="Name or date (YYYY-MM-DD)" Text="{Binding PhotoSearch}" />
-            <ComboBox MinWidth="158" Margin="0,0,8,4" ItemsSource="{Binding PhotoViews}" SelectedIndex="{Binding PhotoView}" />
-            <Button Content="{Binding TimelineLabel}" Margin="0,0,8,4" Command="{Binding TimelineCommand}" />
-            <Button Content="Select group" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding SelectGroupCommand}" />
-            <Button Content="Verify originals" Margin="0,0,8,4" IsVisible="{Binding Reviewing}" Command="{Binding ComparePhotosCommand}" />
-            <Button Content="{Binding SwitchLayout}" Margin="0,0,10,4" Command="{Binding ToggleGalleryCommand}" />
-            <Button Content="←" Margin="0,0,8,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasNewerPage}" Command="{Binding PreviousPhotoPageCommand}" ToolTip.Tip="Previous page" />
-            <TextBlock Classes="small muted" VerticalAlignment="Center" Text="{Binding PhotoCount}" />
-            <Button Content="→" Margin="8,0,0,4" IsVisible="{Binding ShowsPages}" IsEnabled="{Binding HasOlderPage}" Command="{Binding NextPhotoPageCommand}" ToolTip.Tip="Next page" />
-          </WrapPanel>
-          <TextBlock Classes="small muted wrap" Text="{Binding ReviewNote}" IsVisible="{Binding ReviewNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
-        </StackPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding ShowingList}">
           <TextBlock Grid.Column="1" Classes="small muted" FontWeight="SemiBold" Text="Name" />
           <TextBlock Grid.Column="2" Classes="small muted" FontWeight="SemiBold" Text="Size" TextAlignment="Right" Margin="0,0,16,0" />

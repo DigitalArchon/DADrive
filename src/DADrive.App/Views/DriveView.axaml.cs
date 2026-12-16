@@ -19,6 +19,18 @@ public sealed partial class DriveView : UserControl
     public DriveView()
     {
         InitializeComponent();
+        // Keep a usable, virtualised list between the controls and the transfer queue.
+        // Either can grow independently as selections and transfers change.
+        SizeChanged += (_, _) =>
+        {
+            TransferRows.MaxHeight = Math.Clamp(Bounds.Height / 6, 48, 180);
+            FitActions();
+        };
+        TransferPanel.SizeChanged += (_, _) => FitActions();
+        TransferPanel.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty) FitActions();
+        };
         DataContextChanged += (_, _) =>
         {
             if (_shown is not null)
@@ -39,6 +51,13 @@ public sealed partial class DriveView : UserControl
         };
     }
 
+    private void FitActions()
+    {
+        var queue = TransferPanel.IsVisible ? TransferPanel.Bounds.Height + TransferPanel.Margin.Top : 0;
+        var list = Math.Clamp(Bounds.Height / 4, 108, 160);
+        Actions.MaxHeight = Math.Max(80, Bounds.Height - queue - Actions.Margin.Bottom - list);
+    }
+
     private DriveViewModel? Model => DataContext as DriveViewModel;
 
     /// <summary>The list's selection, one item or several, is the page's: what the buttons act on.</summary>
@@ -56,6 +75,15 @@ public sealed partial class DriveView : UserControl
     /// <summary>And the other way: an item the page selects itself (it was opened at that item) shows as selected in the list.</summary>
     private void ModelChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(DriveViewModel.Mode) or nameof(DriveViewModel.CurrentId))
+        {
+            // A question just opened may be below the fold. Return to navigation when it closes.
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (Model?.IsPrompting == true) Actions.ScrollToEnd();
+                else Actions.ScrollToHome();
+            }, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
         if (Model?.ShowingTimeline == true)
         {
             if (e.PropertyName == nameof(DriveViewModel.Rows) && TimelineList.ItemCount > 0) TimelineList.ScrollIntoView(0);

@@ -11,7 +11,7 @@ public sealed partial class DriveViewModel
 {
     [ObservableProperty] public partial string ComputerName { get; set; } = "";
     public bool InComputers => Path.Count > 0 && Path[0].Id == Methods.Computers;
-    public bool AtComputers => CurrentId == Methods.Computers;
+    public bool AtComputers => !InTrash && CurrentId == Methods.Computers;
 
     [RelayCommand]
     private async Task ShowComputersAsync()
