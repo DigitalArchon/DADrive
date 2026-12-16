@@ -75,6 +75,14 @@ between runs of one build as between builds.
   already: the programs are not dumpable). AppRun sets `DOTNET_EnableDiagnostics=0` unless the user set a value; the
   runtime reads it only from the environment (`runtimeconfig.json` knobs had no effect), and the app takes it back out
   for programs it opens files and pages with.
+- **Wake-ups while idle are mostly the test Drive's own.** Counted from each thread's context switches, the idle
+  service on the test backend wakes about 32 times a second (0.13 CPU seconds in 40). A dump's timer list
+  (`dotnet-dump analyze`, `timerinfo`, on a scratch build left dumpable) has one short timer: the test Drive's change
+  feed, every 300 ms. With that one set to 30 s in a scratch build, the service wakes about 8 times a second (0.04 CPU
+  seconds in 40). Proton's own client asks the server for changes every 90 seconds, so a real idle service is near
+  the second figure. What is left is Proton's engine looking every 2 seconds for work, DA Drive's 3-second progress
+  check, the test Drive's 5-second save and the runtime's own threads (its thread-pool gate wakes twice a second while
+  the pool has had work). Measurements of wake-ups on the test backend should take its feed into account.
 - **Tried and not kept:** a smaller first GC generation (more collections for 2 MiB less), non-concurrent GC (no
   change), and tiered PGO off (1–4 MiB less in the daemon in some runs only, at a cost to throughput).
 
