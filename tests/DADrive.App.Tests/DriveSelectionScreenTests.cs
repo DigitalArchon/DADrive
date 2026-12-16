@@ -13,6 +13,40 @@ public sealed class DriveSelectionScreenTests
     private static List<object?> Sent(FakeService service, string method) => [.. service.Calls.Where(c => c.Method == method).Select(c => c.Parameters)];
 
     [Fact]
+    public Task A_late_root_lookup_does_not_clear_the_file_shown_from_the_file_manager() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Paths["docs"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files"), new DrivePlaceInfo("docs", "Documents")]);
+        var drive = new DriveViewModel(service, _ => { });
+        var release = service.Held[Methods.DriveRoot] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opening = drive.ShownAsync();
+        await drive.ShowAsync("docs", "w");
+        release.TrySetResult();
+        await opening;
+
+        Assert.Equal("docs", drive.CurrentId);
+        Assert.Equal("w", drive.Selected?.Info.Id);
+        Assert.Single(Sent(service, Methods.StartListing));
+    });
+
+    [Fact]
+    public Task Signing_out_while_the_Drive_path_is_read_does_not_reopen_the_previous_account() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Paths["docs"] = new DrivePathInfo([new DrivePlaceInfo("docs", "Documents")]);
+        var drive = new DriveViewModel(service, _ => { });
+        var release = service.Held[Methods.DrivePath] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var showing = drive.ShowAsync("docs", "w");
+        drive.Update(FakeService.SignedOut());
+        release.TrySetResult();
+        await showing;
+
+        Assert.Empty(drive.Path);
+        Assert.Empty(drive.Items);
+        Assert.Empty(Sent(service, Methods.StartListing));
+    });
+
+    [Fact]
     public Task The_Drive_row_displays_a_verified_preview_and_leaves_encrypted_items_alone() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

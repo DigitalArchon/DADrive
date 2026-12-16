@@ -844,25 +844,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>Opens the page at Shared with me, from wherever it was, or from nothing yet (the window just opened).</summary>
     public async Task ShowSharedWithMeAsync()
     {
-        if (Path.Count == 0)
-        {
-            try
-            {
-                var root = await Service.CallAsync<string>(Methods.DriveRoot);
-                if (Path.Count == 0)
-                {
-                    Path.Add(new Crumb(root!, "My files"));
-                }
-            }
-            catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
-            {
-                Report(ex.Message);
-
-                return;
-            }
-        }
-
-        await ShowSharedAsync();
+        if (await EnsureLocationAsync()) await ShowSharedAsync();
     }
 
     [RelayCommand]
@@ -2156,10 +2138,13 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public string CurrentId => Path.Count > 0 ? Path[^1].Id : string.Empty;
 
+    private int _pageVisit;
+
     // ShownAsync reads this location afresh. Keep the path, layout and filters,
     // but release a hidden listing unless a pending operation still needs it.
     internal void LeavePage()
     {
+        _pageVisit++;
         if (IsPrompting || IsDeleting || IsReadingToEmpty || (!IsLoading && !FindingPhotos && Items.Count == 0)) return;
         var loading = _loading;
         _loading = null;
@@ -2187,27 +2172,38 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
-        if (Path.Count == 0)
+        if (await EnsureLocationAsync()) await LoadAsync();
+    }
+
+    // Opening the page and showing a specific file (from the file manager) can overlap. A late
+    // root lookup must not restart that file's listing, clear its selection or reopen a hidden page.
+    private async Task<bool> EnsureLocationAsync()
+    {
+        if (Path.Count > 0) return true;
+        _loading?.Cancel();
+        var loading = _loading = new CancellationTokenSource();
+        IsLoading = true;
+        LoadingText = "Reading the folder…";
+        try
         {
-            try
-            {
-                var root = await Service.CallAsync<string>(Methods.DriveRoot);
-
-                // Unless the page was opened at a place meanwhile (ShowAsync).
-                if (Path.Count == 0)
-                {
-                    Path.Add(new Crumb(root!, "My files"));
-                }
-            }
-            catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
-            {
-                Report(ex.Message);
-
-                return;
-            }
+            var root = await Service.CallAsync<string>(Methods.DriveRoot, cancellationToken: loading.Token);
+            if (loading != _loading || loading.IsCancellationRequested || Path.Count > 0) return false;
+            Path.Add(new Crumb(root!, "My files"));
+            return true;
         }
-
-        await LoadAsync();
+        catch (OperationCanceledException) when (loading.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            if (loading == _loading) Report(ex.Message);
+            return false;
+        }
+        finally
+        {
+            if (loading == _loading) IsLoading = false;
+        }
     }
 
     public override void Update(ServiceState state)
@@ -2249,8 +2245,14 @@ public sealed partial class DriveViewModel : PageViewModel
             SignedOut?.Invoke();
             ResetPhotoView();
             // Signed out: nothing of the account before is left for the next, a question half asked included.
+            _pageVisit++;
             _loading?.Cancel();
+            _loading = null;
+            IsLoading = false;
             _deleting?.Cancel();
+            _sharedIds.Clear();
+            Invitations.Clear();
+            InvitationsProblem = null;
             _lockedFolders.Clear();
             Path.Clear();
             Items.Clear();
@@ -2387,8 +2389,10 @@ public sealed partial class DriveViewModel : PageViewModel
     /// </summary>
     public async Task ShowAsync(string folderId, string? itemId)
     {
+        var visit = ++_pageVisit;
         DrivePathInfo? path = null;
-        if (!await TryAsync(async () => path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(folderId), ChangeLimit)) || path is not { Folders.Count: > 0 })
+        if (!await TryAsync(async () => path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(folderId), ChangeLimit))
+            || visit != _pageVisit || path is not { Folders.Count: > 0 })
         {
             return;
         }
@@ -2401,7 +2405,7 @@ public sealed partial class DriveViewModel : PageViewModel
             Path.Add(new Crumb(place.Id, place.Name));
         }
 
-        if (await LoadAsync() && CurrentId == folderId && itemId is not null)
+        if (await LoadAsync() && visit == _pageVisit && CurrentId == folderId && itemId is not null)
         {
             Selected = Items.FirstOrDefault(i => i.Info.Id == itemId);
             if (Selected is null)

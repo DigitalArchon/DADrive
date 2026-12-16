@@ -39,6 +39,7 @@ public static class DriveListing
                 cancellationToken.ThrowIfCancellationRequested();
                 var page = await service.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, from), cancellationToken: cancellationToken)
                     ?? throw new ServiceException("The listing was not understood");
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (page.Items.Count > 0)
                 {
