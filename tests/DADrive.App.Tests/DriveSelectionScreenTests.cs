@@ -261,6 +261,47 @@ public sealed class DriveSelectionScreenTests
         Assert.True(drive.HasNoLink);
     });
 
+    /// <summary>
+    /// Review of 16 December, B3: moving something into a folder the user shares, or into a folder inside one, made it
+    /// seen by those it is shared with, and nothing said so. The move picker says it, without asking: not where the
+    /// items are in that folder already, nor where what is shared is not known.
+    /// </summary>
+    [Fact]
+    public Task Moving_into_a_shared_folder_says_who_can_then_see_it() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.SharedByMe.Add(new DriveItemInfo("docs", string.Empty, "Documents", true, null, null));
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await WaitForAsync(() => drive.Items.Single(i => i.Name == "Documents").IsShared);
+
+        drive.SetSelection([drive.Items.Single(i => i.Name == "notes.md")]);
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Assert.Null(drive.MoveSharedNote);
+        drive.MovePicker.Selected = drive.MovePicker.Folders.Single(f => f.Name == "Documents");
+        Assert.Equal("\"Documents\" is shared, so those it is shared with can see what you move into it.", drive.MoveSharedNote);
+        Headless.Screenshot(window, "10r-drive-move-into-shared");
+        drive.MovePicker.Selected = drive.MovePicker.Folders.Single(f => f.Name == "Photos");
+        Assert.Null(drive.MoveSharedNote);
+
+        // A folder inside it.
+        await drive.MovePicker.OpenCommand.ExecuteAsync(drive.MovePicker.Folders.Single(f => f.Name == "Documents"));
+        drive.MovePicker.Selected = drive.MovePicker.Folders.Single(f => f.Name == "Taxes");
+        Assert.Equal("\"Taxes\" is in \"Documents\", which is shared, so those it is shared with can see what you move into it.", drive.MoveSharedNote);
+        drive.CancelModeCommand.Execute(null);
+
+        // Moving within it: those it is shared with see it already.
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Documents"));
+        await WaitForAsync(() => drive.Items.Any(i => i.Name == "Welcome.txt"));
+        drive.SetSelection([drive.Items.Single(i => i.Name == "Welcome.txt")]);
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Assert.Equal("Documents", drive.MovePicker.CurrentName);
+        drive.MovePicker.Selected = drive.MovePicker.Folders.Single(f => f.Name == "Taxes");
+        Assert.Null(drive.MoveSharedNote);
+    });
+
     [Fact]
     public Task What_the_user_shares_is_marked_where_it_is_and_listed_under_Shared_by_me() => Headless.RunAsync(async () =>
     {

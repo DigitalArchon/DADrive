@@ -552,7 +552,9 @@ good…** work on several the same way.
 
 **Move…** shows your Drive's folders. Click a folder to choose it, or double-click to go
 into it; the button names the folder the items will go to ("Move to …"), so that a folder
-you clicked is never mistaken for the one above it. **What is in a sync folder moves only
+you clicked is never mistaken for the one above it. Where that folder is one you share, or is
+inside one, it says so under the list: those it is shared with can then see what you move
+there (not said where the items are in that shared folder already). **What is in a sync folder moves only
 within that sync folder:** the list starts at the sync folder's top and goes no higher.
 Moved out of it on the Drive, an item would no longer be synced, and would be removed from
 this computer (to the Trash) while it stays on the Drive. A sync folder itself can be moved,

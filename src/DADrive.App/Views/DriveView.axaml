@@ -482,6 +482,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
+          <TextBlock Text="{Binding MoveSharedNote}" Classes="wrap small muted" IsVisible="{Binding MoveSharedNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
             <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
             <Button Classes="accent" Command="{Binding ConfirmMoveCommand}">

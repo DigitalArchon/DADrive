@@ -386,8 +386,8 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         IsPhotosPage = photos;
         MovePicker = new RemoteFolderPickerViewModel(service, report);
-        MovePicker.PropertyChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
-        MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
+        MovePicker.PropertyChanged += (_, _) => MoveChosenChanged();
+        MovePicker.Path.CollectionChanged += (_, _) => MoveChosenChanged();
         Path.CollectionChanged += (_, _) =>
         {
             foreach (var name in (string[])[nameof(AtComputers), nameof(InComputers), nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(DateColumn), nameof(CanPlay), nameof(CanViewPicture), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(InLockedFolder), nameof(CanCopyAsItWas)])
@@ -759,6 +759,8 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             item.IsShared = _sharedIds.Contains(item.Info.Id);
         }
+
+        OnPropertyChanged(nameof(MoveSharedNote));
     }
 
     /// <summary>Where the page was in "My files" when "Shared with me" was opened: where "My files" leads back to.</summary>
@@ -1544,6 +1546,43 @@ public sealed partial class DriveViewModel : PageViewModel
     public string MoveHereText => MovePicker.Path.Count == 0
         ? "Move here"
         : $"Move to \"{DisplayText.Safe(MovePicker is { IsAtTop: true, HasChosenInList: false } ? MovePicker.Path[0].Name : MovePicker.ChosenName)}\"";
+
+    /// <summary>
+    /// Said under the move picker when the folder the items would go to is one the user shares, or is in one (as last
+    /// read): what is moved there can then be seen by those it is shared with, which a move does not otherwise say
+    /// (review of 16 December, B3). Not where the items are in that folder already, nor where it is not known what is
+    /// shared: nothing is said then. It asks nothing: the move is the user's to make.
+    /// </summary>
+    public string? MoveSharedNote
+    {
+        get
+        {
+            if (!IsMoving || MovePicker.Path.Count == 0 || _sharedIds.Count == 0)
+            {
+                return null;
+            }
+
+            // The folder chosen, then those it is in, nearest first.
+            var chosen = MovePicker.Selected is { } picked ? [new Crumb(picked.Id, picked.Name)] : Array.Empty<Crumb>();
+            var shared = chosen.Concat(MovePicker.Path.Reverse()).FirstOrDefault(c => _sharedIds.Contains(c.Id));
+            if (shared is null || Path.Any(c => c.Id == shared.Id))
+            {
+                return null;
+            }
+
+            var why = "so those it is shared with can see what you move into it.";
+
+            return shared.Id == MovePicker.ChosenId
+                ? $"\"{DisplayText.Safe(shared.Name)}\" is shared, {why}"
+                : $"\"{DisplayText.Safe(MovePicker.ChosenName)}\" is in \"{DisplayText.Safe(shared.Name)}\", which is shared, {why}";
+        }
+    }
+
+    private void MoveChosenChanged()
+    {
+        OnPropertyChanged(nameof(MoveHereText));
+        OnPropertyChanged(nameof(MoveSharedNote));
+    }
 
     /// <summary>The Drive folders synced on this computer, with what they are called here: kept from the latest state.</summary>
     private IReadOnlyList<FolderInfo> _syncFolders = [];

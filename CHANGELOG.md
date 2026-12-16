@@ -60,6 +60,9 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Changed
 
+- **Moving something on the Drive page into a folder you share says so.** The move picker says, under its list,
+  when the folder chosen is one you share or is inside one: those it is shared with can then see what you move
+  there. It asks nothing, and says nothing where the items are in that shared folder already.
 - Large single-file transfers show how much has been checked or transferred, the average
   speed and estimated time left. Photos downloads give slow disks time to finish writing.
 
