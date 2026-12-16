@@ -204,7 +204,8 @@ impl Link {
         self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program, "video": video }))
     }
 
-    pub fn check_move(&self, from: &str, to: &str, directory: bool) -> Option<(u64, Receiver<Answer>)> {
+    /// `to` is none for a name that is not valid text: one sync never holds.
+    pub fn check_move(&self, from: &str, to: Option<&str>, directory: bool) -> Option<(u64, Receiver<Answer>)> {
         self.ask(|id| json!({ "moveCheck": id, "from": from, "to": to, "directory": directory }))
     }
 

@@ -786,7 +786,9 @@ public sealed partial class DADriveService
                 var actual = LinuxFs.Describe(child);
                 if (actual.Id != item.Id || actual.Device != device || actual.MountRoot) throw new StoreNotOwnException();
                 Visit(child, oldChild, newChild, depth + 1);
-            }, () => throw new IOException("Unreadable name in the folder being moved"), token);
+            // A name that is not valid text is never synced, nor is anything below it: the rules say nothing of it, and
+            // it is passed over. It made the whole move fail (review of 16 December).
+            }, null, token);
         }
     }
 

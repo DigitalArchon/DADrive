@@ -657,22 +657,39 @@ impl Store {
         String::from_utf8(rest.to_vec()).ok()
     }
 
-    fn child_path(&self, parent: INodeNo, fd: RawFd, name: &OsStr) -> Result<String, Errno> {
-        let name = name.to_str().ok_or(Errno::EINVAL)?;
-        if parent == INodeNo::ROOT {
-            return Ok(name.to_owned());
+    /// The path of an item below the store's top, as sync knows it, for a move's check: none if a name on the way is
+    /// not valid text, which sync never holds. An error if it cannot be told: it is not there any more.
+    fn sync_path(&self, fd: RawFd) -> Result<Option<String>, Errno> {
+        let path = sys::path_of(fd).map_err(|_| Errno::ENOENT)?;
+        if path.ends_with(b" (deleted)") {
+            return Err(Errno::ENOENT);
         }
-        let dir = self.relative_path(fd).ok_or(Errno::ENOENT)?;
-        Ok(format!("{dir}/{name}"))
+        let rest = path.strip_prefix(self.root_path.as_slice()).and_then(|rest| rest.strip_prefix(b"/")).ok_or(Errno::ENOENT)?;
+        Ok(String::from_utf8(rest.to_vec()).ok())
     }
 
-    fn check_rename(&self, parent: RawFd, name: &std::ffi::CStr, from: &str, to: &str) -> Result<(), Errno> {
+    /// A name in a folder, as sync knows it: as [`Self::sync_path`].
+    fn child_path(&self, parent: INodeNo, fd: RawFd, name: &OsStr) -> Result<Option<String>, Errno> {
+        let Some(name) = name.to_str() else { return Ok(None) };
+        if parent == INodeNo::ROOT {
+            return Ok(Some(name.to_owned()));
+        }
+        Ok(self.sync_path(fd)?.map(|dir| format!("{dir}/{name}")))
+    }
+
+    fn check_rename(&self, parent: RawFd, name: &std::ffi::CStr, from: Option<&str>, to: Option<&str>) -> Result<(), Errno> {
+        // From a name that is not valid text, nothing leaves sync: it never held it, nor anything below it, and the
+        // rules say nothing of it. The check refused such a rename, which DA Drive itself tells the user to make to have
+        // the item synced, and every save in a folder so named (review of 16 December).
+        let Some(from) = from else { return Ok(()) };
         let fd = sys::open_at(parent, name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
         let st = sys::stat_fd(fd.as_raw_fd()).map_err(errno)?;
         self.check_move(from, to, st.st_mode & libc::S_IFMT == libc::S_IFDIR)
     }
 
-    fn check_move(&self, from: &str, to: &str, directory: bool) -> Result<(), Errno> {
+    /// Asks the service whether the folder's rules let `from` go to `to`. To a name that is not valid text (none), the
+    /// item leaves sync as it would into an excluded place, and is refused as there if it is synced now.
+    fn check_move(&self, from: &str, to: Option<&str>, directory: bool) -> Result<(), Errno> {
         let (id, answers) = self.link.check_move(from, to, directory).ok_or(Errno::EAGAIN)?;
         match answers.recv_timeout(Duration::from_secs(3)) {
             Ok(Answer::Done) => Ok(()),
@@ -1174,9 +1191,9 @@ impl Filesystem for Mount {
             if std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
                 let old = store.child_path(parent, from.as_raw_fd(), name)?;
                 let new = store.child_path(newparent, to.as_raw_fd(), newname)?;
-                store.check_rename(from.as_raw_fd(), &cname, &old, &new)?;
+                store.check_rename(from.as_raw_fd(), &cname, old.as_deref(), new.as_deref())?;
                 if flags.contains(RenameFlags::RENAME_EXCHANGE) {
-                    store.check_rename(to.as_raw_fd(), &cnew, &new, &old)?;
+                    store.check_rename(to.as_raw_fd(), &cnew, new.as_deref(), old.as_deref())?;
                 }
             }
             sys::rename_at(from.as_raw_fd(), &cname, to.as_raw_fd(), &cnew, flags.bits()).map_err(errno)
@@ -1195,9 +1212,11 @@ impl Filesystem for Mount {
             let cname = sys::cstr(newname).map_err(errno)?;
             // A no-overwrite move can also be implemented as link followed by unlink.
             if std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
-                let old = store.relative_path(fd.as_raw_fd()).ok_or(Errno::ENOENT)?;
-                let new = store.child_path(newparent, parent.as_raw_fd(), newname)?;
-                store.check_move(&old, &new, false)?;
+                // As for a rename: from a name that is not valid text, nothing leaves sync.
+                if let Some(old) = store.sync_path(fd.as_raw_fd())? {
+                    let new = store.child_path(newparent, parent.as_raw_fd(), newname)?;
+                    store.check_move(&old, new.as_deref(), false)?;
+                }
             }
             sys::link_at(fd.as_raw_fd(), parent.as_raw_fd(), &cname).map_err(errno)?;
             store.enter(newparent, &parent, newname)

@@ -202,7 +202,9 @@ including everything inside an excluded directory. Moving a synced item outside
 sync can remove the old name from the other side. Keep separate backups.
 
 In a folder with files on demand, DA Drive blocks direct renames and hard links
-that would put an included item under an excluded name. A folder move can also
+that would put an included item under an excluded name, or under a name that is
+not valid text (UTF-8), which sync leaves out too. An item that already has such
+a name, or is in a folder that does, can be renamed freely. A folder move can also
 be refused if a child would become excluded or DA Drive cannot check the tree
 in time. To keep a separate local copy, copy the files and check that the copies
 open before removing the originals. Excluded files stored locally stay on disk

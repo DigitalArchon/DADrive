@@ -413,14 +413,17 @@ public sealed class OnDemandMount : IAsyncDisposable
             // A placeholder would become unreachable outside the engine's tree.
             var id = message["moveCheck"]!.GetValue<long>();
             var result = Errno.Invalid;
+            string? to = null;
             if (message["from"] is JsonValue source && source.TryGetValue<string>(out var from)
-                && message["to"] is JsonValue target && target.TryGetValue<string>(out var to)
+                && message.TryGetPropertyValue("to", out var target) && (target is null || target is JsonValue place && place.TryGetValue(out to))
                 && message["directory"] is JsonValue kind && kind.TryGetValue<bool>(out var directory)
                 && _store.IsExcluded is { } excluded)
             {
+                // To none: to a name that is not valid text, which sync never holds. The item leaves sync, as it would
+                // into an excluded place (review of 16 December).
                 var included = !excluded(from, directory);
-                result = included && excluded(to, directory) ? Errno.Denied : 0;
-                if (result == 0 && included && directory && _store.CheckDescendants is { } check)
+                result = included && (to is null || excluded(to, directory)) ? Errno.Denied : 0;
+                if (result == 0 && to is not null && included && directory && _store.CheckDescendants is { } check)
                 {
                     // The pipe reader must remain available for other programs and cancellations.
                     var reply = _line;
