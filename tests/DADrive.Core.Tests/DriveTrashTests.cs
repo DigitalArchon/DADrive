@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core.Tests;
 
@@ -45,6 +47,31 @@ public sealed class DriveTrashTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public void Dispose() => _drive.Dispose();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Checks_before_moves_and_deletions_never_accept_a_partial_path(bool throughTrash)
+    {
+        var client = new EncryptionLayerTests.Drive();
+        var browser = new ProtonDriveBrowser(_ => Task.FromResult<IFileSystemClient<string>>(client));
+        Task<IReadOnlyList<string>> ReadAsync(string id) =>
+            throughTrash ? browser.AncestryThroughTrashAsync(id, Ct) : browser.AncestryAsync(id, Ct);
+
+        client.Info["root"] = NodeInfo<string>.Directory().WithId("root");
+        var parent = "root";
+        for (var i = 1; i <= 256; i++)
+        {
+            var id = $"folder-{i}";
+            client.Info[id] = NodeInfo<string>.Directory().WithId(id).WithParentId(parent);
+            parent = id;
+        }
+
+        Assert.Equal("root", (await ReadAsync("folder-255"))[^1]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadAsync("folder-256"));
+        client.Info["root"] = client.Info["root"].WithParentId("folder-1");
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadAsync("folder-1"));
+    }
 
     private async Task<(DADriveService Service, string Local, string Remote)> SyncedAsync(params string[] files)
     {

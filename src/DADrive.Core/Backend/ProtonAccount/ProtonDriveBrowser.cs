@@ -667,26 +667,24 @@ internal sealed partial class ProtonDriveBrowser(
         return (await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false)).Attributes.HasFlag(FileAttributes.Directory);
     }
 
-    public async Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken) =>
+        ReadAncestryAsync(id, null, cancellationToken);
+
+    public Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) =>
+        ReadAncestryAsync(id, trash, cancellationToken);
+
+    private async Task<IReadOnlyList<string>> ReadAncestryAsync(string id, IDriveTrash? throughTrash, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var chain = new List<string>();
-        for (var current = id; current is { Length: > 0 } && chain.Count < MaxDepth;)
+        for (var current = id; current is { Length: > 0 };)
         {
-            chain.Add(current);
-            var info = await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false);
-            current = info.ParentId;
-        }
+            // Moves and permanent deletions rely on having checked every folder up to the root.
+            if (chain.Count == MaxDepth)
+            {
+                throw new InvalidDataException("There are too many folders above this item to check them all");
+            }
 
-        return chain;
-    }
-
-    public async Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken)
-    {
-        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
-        var chain = new List<string>();
-        for (var current = id; current is { Length: > 0 } && chain.Count < MaxDepth;)
-        {
             if (chain.Contains(current))
             {
                 throw new InvalidDataException("The folders above an item lead round in a circle");
@@ -695,7 +693,7 @@ internal sealed partial class ProtonDriveBrowser(
             chain.Add(current);
 
             // A folder in the trash is not one the sync client reads: where it was is read with the trash's own request.
-            if (trash is not null && (await trash.ReadAsync([current], cancellationToken).ConfigureAwait(false)).FirstOrDefault(n => n.Id == current) is { } trashed)
+            if (throughTrash is not null && (await throughTrash.ReadAsync([current], cancellationToken).ConfigureAwait(false)).FirstOrDefault(n => n.Id == current) is { } trashed)
             {
                 current = trashed.ParentId ?? throw new InvalidDataException("A folder in the trash does not say where it was");
                 continue;
