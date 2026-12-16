@@ -413,6 +413,187 @@ public sealed class BackgroundTrayTests
         }
     }
 
+    /// <summary>
+    /// Review of 16 December, A3: without a tray (stock GNOME has none), the background process said once that DA Drive
+    /// syncs in the background, and ended; with the window closed, nothing said anything on the desktop any more, not
+    /// even a program held waiting for the user's answer, which then got "permission denied" after ten minutes.
+    /// </summary>
+    [Fact]
+    public async Task Without_a_tray_what_needs_the_user_is_still_said_and_why_there_is_no_icon_is_said_once()
+    {
+        var runtime = Directory.CreateTempSubdirectory("dad-notray-");
+        try
+        {
+            await using var instance = await DesktopInstance.StartAsync(runtime.FullName, true, new());
+            Assert.NotNull(instance);
+            var notices = new List<string>();
+            var said = false;
+            var looks = 0;
+            var desktop = Desktop(
+                () => { Interlocked.Increment(ref looks); return Task.FromResult(false); },
+                _ => throw new InvalidOperationException("there is no tray"),
+                notices,
+                () => Volatile.Read(ref said),
+                () => Volatile.Write(ref said, true));
+            var service = new FakeService { State = FakeService.Busy() };
+            var gate = new Lock();
+            var staying = BackgroundTray.StayAsync(instance, service, gate, desktop);
+
+            lock (gate) service.Set(FakeService.Busy() with { HeldPrograms = [new HeldProgramInfo("rsync", "Drive", 21, DateTime.UtcNow)] });
+            await WaitForAsync(() => Said(notices, "waiting for your answer") == 1);
+            Assert.Equal(1, Said(notices, BackgroundTray.NoTrayTitle));
+            Assert.True(Volatile.Read(ref said));
+
+            // The tray is looked for again now and then; what is said, is said once.
+            var looked = Volatile.Read(ref looks);
+            await WaitForAsync(() => Volatile.Read(ref looks) >= looked + 2);
+            Assert.Equal(1, Said(notices, BackgroundTray.NoTrayTitle));
+            Assert.Equal(1, Said(notices, "waiting for your answer"));
+            Assert.False(staying.IsCompleted);
+
+            // Started again, DA Drive opens its window: this process becomes it.
+            Assert.Null(await DesktopInstance.StartAsync(runtime.FullName, false, new()));
+            Assert.True(await staying.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            runtime.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task Why_there_is_no_icon_is_not_said_again_at_a_later_login()
+    {
+        var runtime = Directory.CreateTempSubdirectory("dad-notray-");
+        try
+        {
+            await using var instance = await DesktopInstance.StartAsync(runtime.FullName, true, new());
+            Assert.NotNull(instance);
+            var notices = new List<string>();
+            var looks = 0;
+            var desktop = Desktop(
+                () => { Interlocked.Increment(ref looks); return Task.FromResult(false); },
+                _ => throw new InvalidOperationException("there is no tray"),
+                notices,
+                () => true,
+                () => throw new InvalidOperationException("noted again"));
+            var staying = BackgroundTray.StayAsync(instance, new FakeService { State = FakeService.Busy() }, new Lock(), desktop);
+
+            await WaitForAsync(() => Volatile.Read(ref looks) >= 3);
+            Assert.Equal(0, Said(notices, BackgroundTray.NoTrayTitle));
+
+            Assert.Null(await DesktopInstance.StartAsync(runtime.FullName, false, new()));
+            Assert.True(await staying.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            runtime.Delete(true);
+        }
+    }
+
+    /// <summary>
+    /// A panel that comes up late, or is restarted: the icon goes in when it comes, and comes back after a restart. A
+    /// restart used to end the background process, and with it everything said on the desktop.
+    /// </summary>
+    [Fact]
+    public async Task A_tray_that_comes_later_or_comes_back_gets_the_icon_and_what_needs_the_user_is_said_meanwhile()
+    {
+        var runtime = Directory.CreateTempSubdirectory("dad-latetray-");
+        try
+        {
+            await using var instance = await DesktopInstance.StartAsync(runtime.FullName, true, new());
+            Assert.NotNull(instance);
+            var notices = new List<string>();
+            var panel = false;
+            var icons = new List<StandInTray>();
+            var desktop = Desktop(
+                () => Task.FromResult(Volatile.Read(ref panel)),
+                _ =>
+                {
+                    var icon = new StandInTray();
+                    lock (icons) icons.Add(icon);
+                    return Task.FromResult<ITrayIcon>(icon);
+                },
+                notices,
+                () => true,
+                () => { });
+            var service = new FakeService { State = FakeService.Busy() };
+            var gate = new Lock();
+            var staying = BackgroundTray.StayAsync(instance, service, gate, desktop);
+
+            Volatile.Write(ref panel, true);
+            await WaitForAsync(() => { lock (icons) return icons.Count == 1 && icons[0].Status is not null; });
+            Assert.Equal(BackgroundTray.Describe(service), icons[0].Status);
+
+            // The panel is restarted: the icon is let go of, what needs the user is still said, and the icon comes back.
+            Volatile.Write(ref panel, false);
+            icons[0].Disconnect();
+            await WaitForAsync(() => icons[0].Disposed);
+            lock (gate) service.Set(FakeService.Busy() with { HeldPrograms = [new HeldProgramInfo("rsync", "Drive", 21, DateTime.UtcNow)] });
+            await WaitForAsync(() => Said(notices, "waiting for your answer") == 1);
+            Volatile.Write(ref panel, true);
+            await WaitForAsync(() => { lock (icons) return icons.Count == 2; });
+            Assert.False(staying.IsCompleted);
+
+            Assert.Null(await DesktopInstance.StartAsync(runtime.FullName, false, new()));
+            Assert.True(await staying.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            Assert.True(icons[1].Disposed);
+        }
+        finally
+        {
+            runtime.Delete(true);
+        }
+    }
+
+    /// <summary>A program held for the user's answer: said with a notice that opens the window, where the question is.</summary>
+    [Fact]
+    public void A_program_waiting_for_an_answer_is_said_with_a_notice_that_opens_the_window()
+    {
+        var plain = new List<string>();
+        var clickable = new List<string>();
+        var notices = new DesktopNotices { SayHeld = (_, body) => { clickable.Add(body); return Task.FromResult(true); } };
+        Task Notify(string title, string body) { plain.Add(title); return Task.CompletedTask; }
+        notices.Update(FakeService.Busy() with { HeldPrograms = [new HeldProgramInfo("rsync", "Drive", 21, DateTime.UtcNow)] }, Notify, Notify);
+
+        Assert.Contains(clickable, body => body.Contains("\"rsync\"", StringComparison.Ordinal) && body.Contains("Click here", StringComparison.Ordinal));
+        Assert.DoesNotContain(plain, title => title.Contains("waiting for your answer", StringComparison.Ordinal));
+    }
+
+    private static BackgroundDesktop Desktop(Func<Task<bool>> hasTrayHost, Func<Action<bool>, Task<ITrayIcon>> registerTray, List<string> notices, Func<bool> noTraySaid, Action noteNoTraySaid) => new()
+    {
+        HasTrayHost = hasTrayHost,
+        RegisterTray = registerTray,
+        Notify = (title, _) => { lock (notices) notices.Add(title); return Task.CompletedTask; },
+        NoTraySaid = noTraySaid,
+        NoteNoTraySaid = noteNoTraySaid,
+        Notices = new DesktopNotices(),
+        LookAtStartFor = TimeSpan.Zero,
+        LookAtStartEvery = TimeSpan.FromMilliseconds(20),
+        LookLaterEvery = TimeSpan.FromMilliseconds(20),
+    };
+
+    private static int Said(List<string> notices, string title)
+    {
+        lock (notices) return notices.Count(said => said.Contains(title, StringComparison.Ordinal));
+    }
+
+    private sealed class StandInTray : ITrayIcon
+    {
+        private readonly TaskCompletionSource _gone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string? Status { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public Task Disconnected => _gone.Task;
+
+        public void Update(string status, TrayBadge badge) => Status = status;
+
+        public void Disconnect() => _gone.TrySetResult();
+
+        public void Dispose() => Disposed = true;
+    }
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         var started = Stopwatch.StartNew();

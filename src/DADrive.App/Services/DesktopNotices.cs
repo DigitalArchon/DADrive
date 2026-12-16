@@ -293,6 +293,13 @@ internal sealed class DesktopNotices
         refused.Items == 1 ? "DA Drive did not delete an item for good" : $"DA Drive did not delete {refused.Items:N0} items for good",
         $"It was asked to delete {(refused.Items == 1 ? "it" : "them")} from your Drive's trash. {refused.Why} If it was not you who asked, a program on this computer did.");
 
+    /// <summary>
+    /// Says that a program is held, as a notice that opens the window at the question when clicked (set by the app); when
+    /// not set, as any notice. Without a tray, the notice is the only way the question reaches the user while the window
+    /// is closed.
+    /// </summary>
+    internal Func<string, string, Task<bool>>? SayHeld { get; set; }
+
     /// <summary>The programs held by the brake that were said, each once while it is held. Under <see cref="_gate"/>.</summary>
     private readonly HashSet<string> _heldProgramsSaid = new(StringComparer.Ordinal);
 
@@ -315,11 +322,14 @@ internal sealed class DesktopNotices
             return;
         }
 
+        var say = SayHeld;
         foreach (var program in fresh)
         {
-            _ = notify(
-                "DA Drive: a program is waiting for your answer",
-                $"\"{program.Program}\" is opening many files that are on your Drive only. Open DA Drive to allow or block it.");
+            const string Title = "DA Drive: a program is waiting for your answer";
+            var opening = $"\"{program.Program}\" is opening many files that are on your Drive only.";
+            _ = say is not null
+                ? say(Title, opening + " Click here to allow or block it in DA Drive.")
+                : notify(Title, opening + " Open DA Drive to allow or block it.");
         }
     }
 

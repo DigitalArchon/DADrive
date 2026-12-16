@@ -103,6 +103,9 @@ if (instance is null)
 DesktopNotices.Current.SayShared = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body, () => instance.Request(new(SharedWithMe: true)));
 DesktopNotices.Current.SayRefused = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body);
 
+// Clicked, a notice that a program waits for the user's answer opens the window, where the question is.
+DesktopNotices.Current.SayHeld = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body, () => instance.Request(new()));
+
 try
 {
     if (trayOnly)

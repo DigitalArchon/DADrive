@@ -98,9 +98,17 @@ from the AppImage, start it with `DADRIVE_NO_UNPACK=1`. The desktop still starts
 **The system tray.** Where the desktop has a tray (KDE Plasma, Cinnamon, Xfce, MATE and
 others; on GNOME, with the AppIndicator extension), DA Drive puts an icon there while it
 runs: its tooltip and the top of its menu say how syncing is going, a click opens the
-window, and its menu has Quit. Closing the window then leaves DA Drive in the tray. Without
-a tray, closing the window ends the app as before; syncing carries on either way. Started a
-second time, DA Drive shows the window of the one already running. A DA Drive of another
+window, and its menu has Quit. Closing the window then leaves DA Drive in the tray.
+
+**Without a tray** (stock GNOME has none, and a panel can be restarted), DA Drive stays in
+the background all the same, without an icon: closing the window, or starting at login,
+leaves a small process that says on the desktop, by notification, whatever needs you while
+the window is closed, as it does with a tray. A program waiting for your answer to open
+files on demand is said so, and a click on the notification opens the window at the
+question. The first time, a notification says that DA Drive goes on without a tray. A tray
+that comes later (the AppIndicator extension turned on, a panel started or restarted) gets
+the icon then. **Quit DA Drive** in the window ends it. Syncing carries on either way. Started
+a second time, DA Drive shows the window of the one already running. A DA Drive of another
 version (a new AppImage, opened while the old one runs) does not: the one running closes to
 make way, and the new one starts in its place, with its own sync service. Versions up to
 1.0.0-rc.7 do not know to make way: to move on from one of them, use **Quit DA Drive** first
@@ -122,8 +130,8 @@ none of the window's toolkit; opening the window starts it again.
 
 **Starting at login** (Settings) puts an entry in `~/.config/autostart`, which starts DA
 Drive in the tray at login, and with it syncing. A panel that comes up after it is waited
-for, up to a minute. Where there is no tray, it starts the sync service, says so in a
-notification, and leaves. With the AppImage, the entry points at the
+for, up to a minute. Where there is none, it starts the sync service and stays in the
+background without an icon (see **Without a tray**, above). With the AppImage, the entry points at the
 `.AppImage` file: keep it where it is (where an AppImage manager such as Gear Lever keeps
 it), and turn the setting off and on again if you move it. A session reads
 `~/.config/autostart` on GNOME, KDE Plasma, Cinnamon, Xfce, MATE, LXQt and Budgie, and on

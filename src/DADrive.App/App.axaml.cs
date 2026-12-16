@@ -57,7 +57,6 @@ public sealed class App : Application
         var window = new MainWindow { DataContext = model };
         desktop.MainWindow = window;
         StatusNotifier? tray = null;
-        var checkingTray = ServiceOverride is null;
         bool closing = false;
         desktop.Exit += (_, _) =>
         {
@@ -65,10 +64,11 @@ public sealed class App : Application
             Instance?.Closing();
             tray?.Dispose();
         };
+        // Closed, the window gives way to the small background process, with a tray or without one: without one, it is
+        // what says on the desktop what needs the user while the window is closed (see BackgroundTray.StayAsync).
         window.Closing += (_, e) =>
         {
-            if (quitting || e.IsProgrammatic || e.CloseReason != WindowCloseReason.WindowClosing
-                || (tray is null && !checkingTray) || Instance is null)
+            if (quitting || e.IsProgrammatic || e.CloseReason != WindowCloseReason.WindowClosing || Instance is null)
                 return;
             e.Cancel = true;
             if (closing) return;
@@ -154,10 +154,6 @@ public sealed class App : Application
             catch (Exception ex) when (StatusNotifier.IsUnavailable(ex))
             {
                 // The desktop panel went away while the window was opening.
-            }
-            finally
-            {
-                checkingTray = false;
             }
         }
     }

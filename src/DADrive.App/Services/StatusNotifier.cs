@@ -6,7 +6,7 @@ using Tmds.DBus.Protocol;
 namespace DADrive.App.Services;
 
 /// <summary>A session-bus tray icon and menu. Showing them needs no window toolkit, display connection or renderer.</summary>
-internal sealed class StatusNotifier : IDisposable
+internal sealed class StatusNotifier : ITrayIcon
 {
     internal const string Watcher = "org.kde.StatusNotifierWatcher";
     internal const string Item = "org.kde.StatusNotifierItem";
@@ -77,7 +77,7 @@ internal sealed class StatusNotifier : IDisposable
     }
 
     /// <summary>The words shown for the status, and the badge on the icon. A changed badge redraws the icon and tells the panel.</summary>
-    internal void Update(string status, TrayBadge badge = TrayBadge.None)
+    public void Update(string status, TrayBadge badge = TrayBadge.None)
     {
         if (badge != _badge)
         {
@@ -121,7 +121,7 @@ internal sealed class StatusNotifier : IDisposable
     internal static bool IsUnavailable(Exception ex) =>
         ex is IOException or TimeoutException or DBusException or DisconnectedException or InvalidOperationException or System.Net.Sockets.SocketException;
 
-    internal Task Disconnected => _bus.DisconnectedAsync();
+    public Task Disconnected => _bus.DisconnectedAsync();
 
     public void Dispose() => _bus.Dispose();
 

@@ -110,6 +110,14 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **Without a tray, nothing was said on the desktop while the window was closed.** On a desktop with no system tray
+  (stock GNOME, or any panel that was restarted), DA Drive started at login said once that it syncs in the background
+  and left, and closing its window ended it: from then on nothing said anything on the desktop, not a program waiting
+  for your answer to open files on demand (it waited ten minutes, then got "permission denied"), not a deletion DA
+  Drive refused, not something shared with you. Now DA Drive stays in the background without an icon and says such
+  things by notification, as it does with a tray; a click on the one about a waiting program opens the window at the
+  question. The first time, it says that it goes on without a tray. A tray that comes later, or a panel back after a
+  restart, gets the icon. **Quit DA Drive** in the window ends it.
 - **A file saved into a folder removed on the Drive could stop the whole sync folder.** When a folder was removed on
   the Drive (on another computer, say) and a file in it had just been saved here, Proton's sync engine keeps the save:
   it moves the file out of the folder, to the top of the sync folder, makes it anew on the Drive, and then removes the
