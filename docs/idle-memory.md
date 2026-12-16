@@ -88,6 +88,8 @@ between runs of one build as between builds.
   Private memory is about the same (the compiled code is mapped from the file, so shared and clean). Two builds from
   nothing gave the same 224 files, byte for byte. The compiler pack (`microsoft.netcore.app.crossgen2.linux-x64`) is
   pinned by hash in `build/toolchain.lock`, fetched with the runtime packs and checked after the build as they are.
+  `build/check-appimage.sh --quick` built the AppImage twice from clean with it: the same file, byte for byte; in the
+  image, `Avalonia.Base.dll` is 6.5 MB where it is 2.1 MB uncompiled, and the image is 5.4 MB larger than 1.2.0-beta.1's.
 - **A Drive folder's items are given to the page as they come.** A request for a page with nothing in it yet waits
   for items, the end of the reading or a second, whichever is first; the app asks again after 20 ms where it waited
   300. A folder appeared up to 0.3 seconds after the service had it, and was marked complete up to that much later
