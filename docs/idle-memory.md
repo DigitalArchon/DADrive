@@ -50,3 +50,45 @@ These are single runs. Timing of collection and the thread pool can change betwe
 - Visible timelines and duplicate review still scale with the number of loaded items. Recovery planning and verification can also use significant memory during an operation. The mounted reader needs the signed block manifest for the lifetime of an open handle, including while paused. The browser keeps at most two player sessions. A lost client can leave those manifests until replacement or account teardown.
 - Computer routing metadata grows with the number of distinct computer items visited during an account session. Evicting a mapping without a verified way to recover it could route a later request to the wrong share. This remains a scaling risk. A very large library or computer tree warrants a separate long-running test.
 - The probe excludes the open graphical window, active media decoder, live Proton account, large real photo catalogue and active FUSE mounts. Their memory needs are workload dependent. Separate tests exercise real FUSE reads, paused handles and headless media playback against local fixtures.
+
+## Follow-up, 16 December: the tray, runtime threads and the window's start
+
+Measured with a copy of `tests/tools/measure-idle.py` that also records thread names (60 seconds to settle, then 60 of
+sampling, 1,024 files, the test Drive), on Release builds of this branch published as `build/build-appimage.sh`
+publishes them. "Diagnostics off" is `DOTNET_EnableDiagnostics=0`, which AppRun now sets. Two or three runs of each:
+
+| Build | Daemon private at end | Tray private at end | Combined at end | Combined peak | Threads at end |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Review branch (`f9146e1`) | 18.5–20.9 MiB | 22.5–24.2 MiB | 41.9–43.4 MiB | 67.4–84.5 MiB | 27–28 |
+| With the changes below | 20.4–21.0 MiB | 7.8–8.2 MiB | 28.6–28.7 MiB | 53.9–54.0 MiB | 20–22 |
+| The same, app compiled ahead of time | 21.6–23.6 MiB | 8.0–8.8 MiB | 30.4–31.6 MiB | 65.2–70.7 MiB | 20–22 |
+
+CPU stayed at about 0.2 seconds a minute for both processes. The time a sync took (10–32 seconds) varied as much
+between runs of one build as between builds.
+
+- **The tray gives its memory back when status messages stop** (`QuietMemory`). Each message from the service is
+  parsed and drawn into the icon and menu; nothing collected the garbage of that once they stopped, and the tray kept
+  22–24 MiB after a sync. Half a minute after the last message, if at least 4 MiB were allocated since the last time,
+  it now makes one compacting collection and gives the C library's free memory back (`malloc_trim`): 8 MiB.
+- **No .NET diagnostics threads.** The runtime's debugger, its pipe and its event tracing are three threads in each
+  process, with a socket in `/tmp` through which any program of the user's could trace the service (dumps are refused
+  already: the programs are not dumpable). AppRun sets `DOTNET_EnableDiagnostics=0` unless the user set a value; the
+  runtime reads it only from the environment (`runtimeconfig.json` knobs had no effect), and the app takes it back out
+  for programs it opens files and pages with.
+- **Tried and not kept:** a smaller first GC generation (more collections for 2 MiB less), non-concurrent GC (no
+  change), and tiered PGO off (1–4 MiB less in the daemon in some runs only, at a cost to throughput).
+
+### Responsiveness
+
+- **The window starts in about half the time with the app compiled ahead of time (ReadyToRun).** From a tray click
+  (the D-Bus `Activate` a panel sends) to the window shown on a virtual display: 0.674–0.692 seconds as the app is
+  now, 0.345–0.364 compiled ahead of time, five runs each. A fresh start of the window: 0.74–0.89 against 0.37–0.43.
+  Compiling only the app gives all of it (0.41–0.43); the daemon starts once, at login, so it is left as it is. The
+  cost is disk: the app's folder grows from 103 to 117 MB, 36.6 to 42.3 MB compressed as the AppImage compresses it.
+  Private memory is about the same (the compiled code is mapped from the file, so shared and clean). Two builds from
+  nothing gave the same 224 files, byte for byte. The compiler pack (`microsoft.netcore.app.crossgen2.linux-x64`) is
+  pinned by hash in `build/toolchain.lock`, fetched with the runtime packs and checked after the build as they are.
+- **A Drive folder's items are given to the page as they come.** A request for a page with nothing in it yet waits
+  for items, the end of the reading or a second, whichever is first; the app asks again after 20 ms where it waited
+  300. A folder appeared up to 0.3 seconds after the service had it, and was marked complete up to that much later
+  again.

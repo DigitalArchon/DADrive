@@ -92,6 +92,21 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   code of its own for the session (an archive). An item in the trash that cannot be read on this computer, and
   was in such a folder, is kept the same way, since it may be that header; it can be deleted once the folder
   has a header in place.
+- **DA Drive's window opens in about half the time.** Its code is compiled when DA Drive is built, no longer
+  each time the window opens: from a click on the tray icon to the window took 0.69 seconds on a fast computer,
+  and takes 0.36 now. A slower computer takes longer for both, and saves more. The AppImage is about 6 MB larger
+  for it.
+- **A folder opened on the Drive page shows its items as soon as the sync service has them.** The page asked
+  the service for more every third of a second, so a folder appeared up to that much after the service had
+  read it, and was marked complete up to that much later again. Each request is now answered as the items come.
+- **Less memory and fewer threads in the background.** The tray's process gives back the memory its status
+  updates used, half a minute after they stop: after a folder of a thousand files has synced, it keeps about
+  8 MiB of its own where it kept about 23. The sync service gives back the lists of folders, the parts of
+  videos and the buffers it no longer needs. Together, the service and the tray keep about 29 MiB of their own
+  after such a sync, where 1.2.0-beta.1 kept about 49. And DA Drive's programs run without the .NET runtime's
+  diagnostics service, which nothing in DA Drive uses: three threads fewer in each, and no socket in `/tmp`
+  through which another program running as you could trace the sync service (the manual's **Privacy** says
+  more).
 
 ### Fixed
 
