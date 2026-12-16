@@ -171,7 +171,9 @@ public sealed class OnDemandMount : IAsyncDisposable
         start.Environment.Clear();
         start.Environment["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
         start.Environment["LANG"] = "C.UTF-8";
-        if (_store.IsExcluded is not null) start.Environment["DADRIVE_CHECK_MOVES"] = "1";
+        // With rules, every rename and link is asked about (the mount does not know them); without, only one to a name
+        // that is not valid text, which sync leaves out whatever the rules.
+        start.Environment["DADRIVE_CHECK_MOVES"] = _store.IsExcluded is null ? "names" : "rules";
 
         Process process;
         try
@@ -410,25 +412,35 @@ public sealed class OnDemandMount : IAsyncDisposable
         }
         else if (message["moveCheck"]?.GetValueKind() == JsonValueKind.Number)
         {
-            // A placeholder would become unreachable outside the engine's tree.
+            // An item leaves sync by a rename or link to a name the rules leave out, or to one that is not valid text (to:
+            // none), which sync never holds. Only what is here may: a placeholder outside sync could no longer be fetched,
+            // and its content would be in the Drive's trash only. So is a folder moved within sync, where a rule about a
+            // path may leave part of it out. Everything else goes ahead at once.
             var id = message["moveCheck"]!.GetValue<long>();
             var result = Errno.Invalid;
             string? to = null;
             if (message["from"] is JsonValue source && source.TryGetValue<string>(out var from)
                 && message.TryGetPropertyValue("to", out var target) && (target is null || target is JsonValue place && place.TryGetValue(out to))
-                && message["directory"] is JsonValue kind && kind.TryGetValue<bool>(out var directory)
-                && _store.IsExcluded is { } excluded)
+                && message["directory"] is JsonValue kind && kind.TryGetValue<bool>(out var directory))
             {
-                // To none: to a name that is not valid text, which sync never holds. The item leaves sync, as it would
-                // into an excluded place (review of 16 December).
-                var included = !excluded(from, directory);
-                result = included && (to is null || excluded(to, directory)) ? Errno.Denied : 0;
-                if (result == 0 && to is not null && included && directory && _store.CheckDescendants is { } check)
+                var link = message["link"]?.GetValueKind() == JsonValueKind.True;
+                var excluded = _store.IsExcluded;
+                var included = excluded is null || !excluded(from, directory);
+                var leaving = included && (to is null || excluded?.Invoke(to, directory) == true);
+                if (!included || (!leaving && !directory))
+                {
+                    result = 0;
+                }
+                else if (_store.CheckMove is { } check)
                 {
                     // The pipe reader must remain available for other programs and cancellations.
                     var reply = _line;
-                    _ = Task.Run(() => CheckMove(reply, id, check, from, to));
+                    _ = Task.Run(() => CheckMove(reply, id, check, new MoveCheck(from, to, directory, link, leaving)));
                     return;
+                }
+                else
+                {
+                    result = leaving ? Errno.Denied : 0;
                 }
             }
             _line?.Answer(id, result);
@@ -487,18 +499,19 @@ public sealed class OnDemandMount : IAsyncDisposable
         foreach (var handle in _videos.Keys) CloseVideo(handle);
     }
 
-    private static void CheckMove(MountLine? reply, long id, Action<string, string, CancellationToken> check, string from, string to)
+    private static void CheckMove(MountLine? reply, long id, Action<MoveCheck, CancellationToken> check, MoveCheck move)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
-            check(from, to, limit.Token);
+            check(move, limit.Token);
             limit.Token.ThrowIfCancellationRequested();
             reply?.Answer(id, 0);
         }
         catch (UnauthorizedAccessException) { reply?.Answer(id, Errno.Denied); }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or FileSystemClientException)
+        catch (Exception)
         {
+            // Not told in time, or failed: refused, at once rather than at the helper's own limit.
             reply?.Answer(id, Errno.IO);
         }
     }

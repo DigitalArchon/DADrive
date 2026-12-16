@@ -319,6 +319,12 @@ internal sealed partial class LinuxFileSystemClient
                         throw new FileSystemClientException<long>("The file was changed while its space was to be freed", FileSystemErrorCode.SharingViolation, id);
                     }
 
+                    if (_onDemand.IsLeaving(id))
+                    {
+                        // Being renamed out of sync, as it was found here: it stays here (see OnDemandStore.KeepForLeaving).
+                        throw new FileSystemClientException<long>("The file is being moved out of sync", FileSystemErrorCode.SharingViolation, id);
+                    }
+
                     // The state first: from that moment the mount takes the file for one on the Drive only, and waits for it.
                     ReturnToPlaceholder(file, state, seen);
                 }
@@ -499,6 +505,12 @@ internal sealed partial class LinuxFileSystemClient
                         {
                             // Fetched, or changed, since it was first looked at: not emptied unseen.
                             throw new FileSystemClientException<long>("The file was changed while its newer version arrived", FileSystemErrorCode.SharingViolation, id);
+                        }
+
+                        if (!state.IsPlaceholder && store.IsLeaving(id))
+                        {
+                            // Being renamed out of sync, as it was found here: it stays here (see OnDemandStore.KeepForLeaving).
+                            throw new FileSystemClientException<long>("The file is being moved out of sync", FileSystemErrorCode.SharingViolation, id);
                         }
 
                         (state with { Free = false }).Placeholder(size, time).InSyncAt(size, time).Write(file, id);

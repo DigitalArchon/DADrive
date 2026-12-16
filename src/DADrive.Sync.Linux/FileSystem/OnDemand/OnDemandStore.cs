@@ -92,7 +92,79 @@ public sealed class OnDemandStore
     /// <summary>Includes exclusions inherited from a parent after a rename.</summary>
     internal Func<string, bool, bool>? IsExcluded { get; init; }
 
-    internal Action<string, string, CancellationToken>? CheckDescendants { get; init; }
+    /// <summary>
+    /// Asked by the mount, on a worker within a limit, before a rename or link that takes an item out of sync, and before
+    /// a folder is moved within sync (a rule may leave part of it out at its new place). Throws
+    /// <see cref="UnauthorizedAccessException"/> to refuse, and an <see cref="IOException"/> or
+    /// <see cref="OperationCanceledException"/> when it could not tell in time (refused too). Without it, an item is
+    /// never let out of sync.
+    /// </summary>
+    internal Action<MoveCheck, CancellationToken>? CheckMove { get; init; }
+
+    // ---- Files leaving sync --------------------------------------------------------------------------------------------
+
+    private readonly ConcurrentDictionary<long, long> _leaving = new();
+    private long _leavingSwept;
+
+    /// <summary>
+    /// How long a file found here before a rename that takes it out of sync is kept here: its content is not let go of
+    /// meanwhile (<see cref="IsLeaving"/>). The rename follows the answer at once; this is a margin, not a wait.
+    /// </summary>
+    internal TimeSpan LeavingHold { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Whether a file's content is here, looked at under its state lock; if it is, it is kept here for
+    /// <see cref="LeavingHold"/>. A file outside sync is one the engine no longer fetches: one whose content is on the
+    /// Drive only (a placeholder, or a state that cannot be read) is refused, and one that is here must not be emptied
+    /// between this answer and the rename. Everything that empties a file looks at <see cref="IsLeaving"/> under the
+    /// same lock: either it emptied the file before this look, which then sees a placeholder, or it sees the hold.
+    /// </summary>
+    internal bool KeepForLeaving(SafeFd file, long id)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (StateLockOf(id))
+        {
+            if (!OnDemandState.TryRead(file.Value, out var state) || state.IsPlaceholder)
+            {
+                return false;
+            }
+
+            _leaving[id] = now;
+        }
+
+        // Each hold ends by itself; those never asked about again are dropped once in a while.
+        var swept = Volatile.Read(ref _leavingSwept);
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(swept, now) >= LeavingHold && Interlocked.CompareExchange(ref _leavingSwept, now, swept) == swept)
+        {
+            foreach (var (held, since) in _leaving)
+            {
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(since, now) >= LeavingHold)
+                {
+                    _leaving.TryRemove(new KeyValuePair<long, long>(held, since));
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a file is held here as it leaves sync (<see cref="KeepForLeaving"/>): asked under its state lock.</summary>
+    internal bool IsLeaving(long id)
+    {
+        if (!_leaving.TryGetValue(id, out var since))
+        {
+            return false;
+        }
+
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(since) < LeavingHold)
+        {
+            return true;
+        }
+
+        _leaving.TryRemove(new KeyValuePair<long, long>(id, since));
+
+        return false;
+    }
 
     internal TimeSpan NoProgressLimit { get; }
 

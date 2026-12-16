@@ -110,6 +110,41 @@ public sealed class DownloadCacheTests
         }
     }
 
+    /// <summary>
+    /// A file found here before a rename takes it out of sync is not emptied before the rename: out of sync, an empty
+    /// placeholder could no longer be fetched. The hold ends by itself; one already emptied is not found here.
+    /// </summary>
+    [Fact]
+    public async Task A_file_leaving_sync_is_not_freed_while_it_goes()
+    {
+        using var root = new TestFolder();
+        await using var records = ContentRecords.Open(null, 1, NullLogger.Instance);
+        var path = root.Combine("leaving");
+        var data = RandomNumberGenerator.GetBytes(32);
+        File.WriteAllBytes(path, data);
+        using (var made = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDWR, "open"))
+        {
+            var stat = LinuxFs.Describe(made);
+            new OnDemandState().InSyncAt(stat.Size, stat.LastWriteTimeUtc).Write(made, stat.Id);
+            records.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, new ContentHashes(SHA256.HashData(data), SHA1.HashData(data)));
+            Assert.True(records.TryGet(stat.Id, out var record));
+            DownloadCache.NoteDownload(made, record.RecordedUtc.Ticks);
+        }
+
+        var id = TestFolder.IdOf(root.Path);
+        using var file = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY, "open");
+        var held = new OnDemandStore(root.Path, NullLogger.Instance, records);
+        Assert.True(held.KeepForLeaving(file, TestFolder.IdOf(path)));
+        Assert.Equal(0, DownloadCache.Trim(held, id, 1, () => true, Ct));
+        Assert.Equal(32, new FileInfo(path).Length);
+
+        var ended = new OnDemandStore(root.Path, NullLogger.Instance, records) { LeavingHold = TimeSpan.Zero };
+        Assert.True(ended.KeepForLeaving(file, TestFolder.IdOf(path)));
+        Assert.Equal(32, DownloadCache.Trim(ended, id, 1, () => true, Ct));
+        Assert.Equal(0, new FileInfo(path).Length);
+        Assert.False(held.KeepForLeaving(file, TestFolder.IdOf(path)));
+    }
+
     [Fact]
     public void Automatic_trimming_skips_an_excluded_tree_but_manual_inventory_still_visits_it()
     {

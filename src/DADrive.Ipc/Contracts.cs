@@ -308,6 +308,12 @@ public sealed record HeldProgramInfo(string Program, string Folder, int Opened, 
 public sealed record OpenFailureInfo(string Path, string Why, DateTime AtUtc);
 
 /// <summary>
+/// A rename, move or hard link in a folder with files on demand that DA Drive refused, as it would have taken something
+/// on the Drive only out of sync: the item, where it is shown; why, in words for the user; whether it was a hard link.
+/// </summary>
+public sealed record RefusedMoveInfo(string Path, string Why, bool Link, DateTime AtUtc);
+
+/// <summary>
 /// A request to delete items in the Drive's trash for good that DA Drive refused, in whole or in part, by a rule of its
 /// own: how many items it kept, why (in words for the user), and when. Kept by the service whoever asked, the app or any
 /// other program of the user's, for the app to say on the desktop.
@@ -378,7 +384,8 @@ public sealed record ServiceState(
     IReadOnlyList<HeldProgramInfo>? HeldPrograms = null,
     IReadOnlyList<OpenFailureInfo>? OpenFailures = null,
     IReadOnlyList<FolderInfo>? Archives = null,
-    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null)
+    IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null,
+    IReadOnlyList<RefusedMoveInfo>? RefusedMoves = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a

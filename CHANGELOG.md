@@ -114,6 +114,14 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   excluded local items stays in place. The folder card counts local exclusions.
 - Files on demand protect excluded files during moves, cache cleanup and removal
   of the sync pair. Turning off the encrypted cache also retires pending writes.
+- **Renaming out of sync in a folder with files on demand works as in a folder synced in full.** A rename or
+  move to a name your rules leave out, or to a name that is not valid text, takes the item out of sync: it stays
+  on this computer, and its Drive copy goes to your Drive's trash. DA Drive refused every such rename; now it
+  refuses only one that would take out something that is on your Drive only, which out of sync could no longer
+  be downloaded, and says why on the desktop (the program that asked is told only "permission denied").
+  Download it first, or change the rule. A file being renamed out of sync is not emptied to free space
+  meanwhile. Without rules, a file on your Drive only could be given a name that is not valid text and was then
+  out of reach: that is refused too. A second name (a hard link) outside sync is still refused, now with why.
 - **Show in DA Drive** opens the correct path under **Computers** after a restart.
 - Seeking in a mounted video cancels an unneeded read ahead. Large private photo
   saves show progress and can keep going past the limit for a single request.

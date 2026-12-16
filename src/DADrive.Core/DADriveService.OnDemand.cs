@@ -122,11 +122,12 @@ public sealed partial class DADriveService
         {
             if (!_stores.TryGetValue(folder.Id, out var store))
             {
-                store = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id))
+                var rules = RulesOf(folder);
+                OnDemandStore? made = null;
+                store = made = new OnDemandStore(folder.LocalPath, _loggerFactory.CreateLogger<OnDemandStore>(), content ?? _content.GetValueOrDefault(folder.Id))
                 {
-                    IsExcluded = ExclusionsOf(folder),
-                    CheckDescendants = RulesOf(folder) is { HasPathRules: true } rules
-                        ? (from, to, token) => CheckMovedTree(folder, rules, from, to, token) : null,
+                    IsExcluded = rules is null ? null : rules.IsExcluded,
+                    CheckMove = (move, token) => CheckMove(folder, made!, rules, move, token),
                     LimitDownloads = () => _settings.CacheGiB > 0,
                 };
                 _stores[folder.Id] = store;
@@ -290,6 +291,39 @@ public sealed partial class DADriveService
     /// <summary>The last files that could not be opened, newest first, for the app to say on the desktop.</summary>
     private readonly List<OpenFailureInfo> _openFailures = [];
 
+    /// <summary>
+    /// The last renames, moves and links refused in folders with files on demand, newest first, for the app to say on
+    /// the desktop: the program that made one was told only "permission denied". Guarded by <see cref="_lock"/>.
+    /// </summary>
+    private readonly List<RefusedMoveInfo> _refusedMoves = [];
+
+    private void RefusedMove(SyncFolder folder, MoveCheck move, string why)
+    {
+        _logger.LogInformation("A {What} in a folder with files on demand was refused", move.Link ? "hard link" : "rename");
+        if (folder.MountPath is not { } shown)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            // Each later than the last, so that the app can tell one it has said from one it has not.
+            var at = DateTime.UtcNow;
+            if (_refusedMoves.Count > 0 && at <= _refusedMoves[0].AtUtc)
+            {
+                at = _refusedMoves[0].AtUtc.AddTicks(1);
+            }
+
+            _refusedMoves.Insert(0, new RefusedMoveInfo(Path.Combine(shown, move.From), why, move.Link, at));
+            if (_refusedMoves.Count > 5)
+            {
+                _refusedMoves.RemoveAt(_refusedMoves.Count - 1);
+            }
+        }
+
+        OnChanged();
+    }
+
     private void OnFetchFailed(string shown, MountOpen open, string why) => _ = RecordFetchFailureAsync(shown, open, why);
 
     /// <summary>
@@ -411,6 +445,8 @@ public sealed partial class DADriveService
     };
 
     private IReadOnlyList<OpenFailureInfo>? OpenFailuresInfo() => _openFailures.Count == 0 ? null : [.. _openFailures];
+
+    private IReadOnlyList<RefusedMoveInfo>? RefusedMovesInfo() => _refusedMoves.Count == 0 ? null : [.. _refusedMoves];
 
     private void OnFileOpened(string shown, MountOpen open, string? refusal)
     {
@@ -759,9 +795,117 @@ public sealed partial class DADriveService
     private Func<string, bool, bool>? ExclusionsOf(SyncFolder folder) =>
         RulesOf(folder) is { } rules ? rules.IsExcluded : null;
 
-    // A rename between two included folders can still put a child under an anchored rule.
-    // Called only for directory moves with path-dependent rules, on a worker with a deadline.
-    private static void CheckMovedTree(SyncFolder folder, FolderRules rules, string from, string to, CancellationToken token)
+    /// <summary>
+    /// A rename, move or link in a folder with files on demand, asked about by its mount before it is made (see
+    /// <see cref="OnDemandStore.CheckMove"/>). What takes an item out of sync goes only if all of its content is here;
+    /// a second name (hard link) for a synced file is never one outside sync. A refusal is said to the user, with why:
+    /// the program that asked is only told "permission denied".
+    /// </summary>
+    /// <remarks>
+    /// Review of 16 December: every item was refused, its content here or not, where in a folder synced in full the same
+    /// rename takes the item out of sync (its Drive copy goes to the Drive's trash) and keeps it on this computer. That
+    /// is what an excluded name is for, and what editors do with backups (`file~`). A file on the Drive only is what
+    /// cannot leave: out of sync it could no longer be fetched, and its content would be in the Drive's trash only.
+    /// </remarks>
+    private void CheckMove(SyncFolder folder, OnDemandStore store, FolderRules? rules, MoveCheck move, CancellationToken token)
+    {
+        try
+        {
+            if (move.Leaving)
+            {
+                if (move.Link)
+                {
+                    throw new UnauthorizedAccessException(move.To is null
+                        ? "It was to have a second name (a hard link) that is not valid text (UTF-8), which sync leaves out. Copy the file instead."
+                        : $"It was to have a second name (a hard link), \"{move.To}\", that your rules leave out of sync. Copy the file instead.");
+                }
+
+                CheckAllHere(folder, store, rules, move.From, token);
+            }
+            else if (move.Directory && move.To is { } to && rules is { HasPathRules: true })
+            {
+                CheckMovedTree(folder, store, rules, move.From, to, token);
+            }
+        }
+        catch (NotHereException ex)
+        {
+            RefusedMove(folder, move, NotHereWhy(move, ex));
+            throw;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            RefusedMove(folder, move, ex.Message);
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
+        {
+            RefusedMove(folder, move, (move.Leaving ? LeavingWhere(move) : "It was to be moved where your rules may leave part of it out of sync")
+                + $", and DA Drive could not check{(ex is OperationCanceledException ? " in time" : string.Empty)} that all of it is on this computer. "
+                + "Try again, or download it first (Keep on this computer).");
+            throw;
+        }
+    }
+
+    /// <summary>What is on the Drive only, below the store: <see cref="Item"/>, where it would go out of sync at <see cref="At"/>.</summary>
+    private sealed class NotHereException(string item, string? at) : UnauthorizedAccessException("Its content is on the Drive only")
+    {
+        public string Item { get; } = item;
+
+        public string? At { get; } = at;
+    }
+
+    private static string LeavingWhere(MoveCheck move) => move.To is null
+        ? "Its new name is not valid text (UTF-8), which sync leaves out"
+        : $"Your rules leave \"{move.To}\" out of sync";
+
+    private static string NotHereWhy(MoveCheck move, NotHereException found)
+    {
+        var where = move.Leaving ? LeavingWhere(move) : $"At its new place, your rules leave \"{found.At}\" out of sync";
+        var what = found.Item == move.From ? "it is on your Drive only"
+            : $"\"{Path.GetRelativePath(move.From, found.Item)}\" in it is on your Drive only";
+        var fix = move.Leaving && move.To is null ? "choose a name that is valid text" : "change your rules";
+        return $"{where}, and {what}: out of sync, it could no longer be downloaded. Download it first (open it, or choose Keep on this computer), or {fix}.";
+    }
+
+    /// <summary>
+    /// Checks that all the content of what is at <paramref name="path"/> (below the store) is here, and keeps it here
+    /// while it leaves sync (<see cref="OnDemandStore.KeepForLeaving"/>). What is out of sync already (excluded where it
+    /// is, or under a name that is not valid text) is passed over: leaving changes nothing for it.
+    /// </summary>
+    /// <exception cref="NotHereException">A file of it is on the Drive only.</exception>
+    private static void CheckAllHere(SyncFolder folder, OnDemandStore store, FolderRules? rules, string path, CancellationToken token, string? at = null)
+    {
+        var parentPath = Path.GetDirectoryName(path) ?? string.Empty;
+        using var parent = OpenInStore(folder.LocalPath, Path.Combine(folder.LocalPath, parentPath), folder);
+        var device = LinuxFs.StatRaw(parent).Device;
+        Check(parent, Path.GetFileName(path), path, 0);
+
+        void Check(SafeFd directory, string name, string relative, int depth)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!LinuxFs.TryDescribeAt(directory.Value, name, out var item, idOnlyOnDevice: device) || item.Kind == NodeKind.Other) return;
+            if (item.Device != device || item.MountRoot) throw new StoreNotOwnException();
+            if (depth > 0 && rules?.IsExcluded(relative, item.Kind == NodeKind.Directory) == true) return;
+            if (item.Kind == NodeKind.File)
+            {
+                using var file = LinuxFs.Open(directory.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+                var actual = LinuxFs.Describe(file);
+                if (actual.Id != item.Id || actual.Device != device) throw new StoreNotOwnException();
+                if (!store.KeepForLeaving(file, actual.Id)) throw new NotHereException(relative, at);
+                return;
+            }
+
+            if (depth >= 128) throw new IOException("Folder too deep to check before moving");
+            using var child = LinuxFs.OpenDirectory(directory.Value, name);
+            var opened = LinuxFs.Describe(child);
+            if (opened.Id != item.Id || opened.Device != device || opened.MountRoot) throw new StoreNotOwnException();
+            LinuxFs.VisitNames(child, inner => Check(child, inner, Path.Combine(relative, inner), depth + 1), null, token);
+        }
+    }
+
+    // A rename between two included folders can still put a child under an anchored rule: that child leaves sync, and
+    // must be all here. Called only for folder moves with path-dependent rules, on a worker with a deadline.
+    private static void CheckMovedTree(SyncFolder folder, OnDemandStore store, FolderRules rules, string from, string to, CancellationToken token)
     {
         using var root = OpenInStore(folder.LocalPath, Path.Combine(folder.LocalPath, from), folder);
         var device = LinuxFs.StatRaw(root).Device;
@@ -780,7 +924,11 @@ public sealed partial class DADriveService
                 if (rules.Of(oldChild, directory) is not null) return;
                 var newChild = Path.Combine(newPath, name);
                 if (rules.Of(newChild, directory) is not null)
-                    throw new UnauthorizedAccessException("The move would exclude an item from sync");
+                {
+                    // It leaves sync there, with all below it.
+                    CheckAllHere(folder, store, rules, oldChild, token, at: newChild);
+                    return;
+                }
                 if (!directory) return;
                 using var child = LinuxFs.OpenDirectory(parent.Value, name);
                 var actual = LinuxFs.Describe(child);

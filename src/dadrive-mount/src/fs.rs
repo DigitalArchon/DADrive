@@ -682,15 +682,20 @@ impl Store {
         // rules say nothing of it. The check refused such a rename, which DA Drive itself tells the user to make to have
         // the item synced, and every save in a folder so named (review of 16 December).
         let Some(from) = from else { return Ok(()) };
+        // Without rules, only a name that is not valid text takes an item out of sync.
+        if to.is_some() && !checks_by_rules() {
+            return Ok(());
+        }
         let fd = sys::open_at(parent, name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
         let st = sys::stat_fd(fd.as_raw_fd()).map_err(errno)?;
-        self.check_move(from, to, st.st_mode & libc::S_IFMT == libc::S_IFDIR)
+        self.check_move(from, to, st.st_mode & libc::S_IFMT == libc::S_IFDIR, false)
     }
 
-    /// Asks the service whether the folder's rules let `from` go to `to`. To a name that is not valid text (none), the
-    /// item leaves sync as it would into an excluded place, and is refused as there if it is synced now.
-    fn check_move(&self, from: &str, to: Option<&str>, directory: bool) -> Result<(), Errno> {
-        let (id, answers) = self.link.check_move(from, to, directory).ok_or(Errno::EAGAIN)?;
+    /// Asks the service whether `from` may go to `to` (or have `to` as a second name, a hard link). One that takes an
+    /// item out of sync, to a name the rules leave out or one that is not valid text (none), may go only if all of its
+    /// content is on this computer: out of sync, a file on the Drive only could no longer be fetched.
+    fn check_move(&self, from: &str, to: Option<&str>, directory: bool, link: bool) -> Result<(), Errno> {
+        let (id, answers) = self.link.check_move(from, to, directory, link).ok_or(Errno::EAGAIN)?;
         match answers.recv_timeout(Duration::from_secs(3)) {
             Ok(Answer::Done) => Ok(()),
             Ok(Answer::Failed(code)) => Err(Errno::from_i32(code)),
@@ -1215,7 +1220,9 @@ impl Filesystem for Mount {
                 // As for a rename: from a name that is not valid text, nothing leaves sync.
                 if let Some(old) = store.sync_path(fd.as_raw_fd())? {
                     let new = store.child_path(newparent, parent.as_raw_fd(), newname)?;
-                    store.check_move(&old, new.as_deref(), false)?;
+                    if new.is_none() || checks_by_rules() {
+                        store.check_move(&old, new.as_deref(), false, true)?;
+                    }
                 }
             }
             sys::link_at(fd.as_raw_fd(), parent.as_raw_fd(), &cname).map_err(errno)?;
@@ -1491,6 +1498,12 @@ impl Mount {
             Err(e) => reply.error(e),
         }
     }
+}
+
+/// Whether the service has rules for the folder (DADRIVE_CHECK_MOVES=rules): every rename and link is asked about
+/// then. Otherwise ("names") only one to a name that is not valid text, which sync leaves out whatever the rules.
+fn checks_by_rules() -> bool {
+    std::env::var_os("DADRIVE_CHECK_MOVES").is_some_and(|mode| mode != "names")
 }
 
 #[cfg(test)]

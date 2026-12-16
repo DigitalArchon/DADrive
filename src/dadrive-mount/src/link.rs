@@ -204,9 +204,9 @@ impl Link {
         self.ask(|id| json!({ "fetch": id, "inode": inode, "path": path, "pid": pid, "program": program, "video": video }))
     }
 
-    /// `to` is none for a name that is not valid text: one sync never holds.
-    pub fn check_move(&self, from: &str, to: Option<&str>, directory: bool) -> Option<(u64, Receiver<Answer>)> {
-        self.ask(|id| json!({ "moveCheck": id, "from": from, "to": to, "directory": directory }))
+    /// `to` is none for a name that is not valid text: one sync never holds. `link`: a second name for the file.
+    pub fn check_move(&self, from: &str, to: Option<&str>, directory: bool, link: bool) -> Option<(u64, Receiver<Answer>)> {
+        self.ask(|id| json!({ "moveCheck": id, "from": from, "to": to, "directory": directory, "link": link }))
     }
 
     pub fn range(&self, video: u64, offset: u64, size: u32) -> Option<(u64, Receiver<Answer>)> {

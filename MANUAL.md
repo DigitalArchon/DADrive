@@ -201,14 +201,20 @@ The same rules apply to both sides of this sync pair. A match is outside sync,
 including everything inside an excluded directory. Moving a synced item outside
 sync can remove the old name from the other side. Keep separate backups.
 
-In a folder with files on demand, DA Drive blocks direct renames and hard links
-that would put an included item under an excluded name, or under a name that is
-not valid text (UTF-8), which sync leaves out too. An item that already has such
-a name, or is in a folder that does, can be renamed freely. A folder move can also
-be refused if a child would become excluded or DA Drive cannot check the tree
-in time. To keep a separate local copy, copy the files and check that the copies
-open before removing the originals. Excluded files stored locally stay on disk
-when you trim the cache or remove the sync pair and discard downloads.
+In a folder with files on demand, renaming or moving an item to an excluded name,
+or to a name that is not valid text (UTF-8), which sync leaves out too, takes it
+out of sync as in any sync folder: it stays on this computer, and its Drive copy
+goes to your Drive's trash (at the next look for changes, within about a minute).
+That works only for what is on this computer. A file that is on your Drive only
+could no longer be downloaded once out of sync, so such a rename is refused, and
+so is a folder move that would take one out; DA Drive says why on the desktop.
+Download it first (open it, or choose **Keep on this computer**), or change the
+rule. Some programs, refused, copy the item instead, which downloads it. A move
+is refused too if DA Drive cannot check a large folder in time. A second name (a
+hard link) outside sync is always refused: copy the file instead. An item that
+already has an excluded name, or one that is not valid text, can be renamed
+freely. Excluded files stored locally stay on disk when you trim the cache or
+remove the sync pair and discard downloads.
 
 Review the rules on the folder card. To change them, first finish syncing,
 keep any files you need locally, remove the sync pair and add it again.

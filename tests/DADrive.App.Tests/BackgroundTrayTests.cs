@@ -97,6 +97,38 @@ public sealed class BackgroundTrayTests
         Assert.Equal([state.Reminder, state.Reminder], messages);
     }
 
+    /// <summary>
+    /// A rename refused in a folder with files on demand is said once, with why: the program that made it was told only
+    /// "permission denied". Neither it nor a file that did not open is said again by the tray that takes over from the
+    /// window (a file that did not open was, 16 December).
+    /// </summary>
+    [Fact]
+    public void A_refused_rename_is_said_on_the_desktop_once_with_why_also_after_the_window_goes_to_the_tray()
+    {
+        var said = new List<(string Summary, string Body)>();
+        Task Notify(string summary, string body) { said.Add((summary, body)); return Task.CompletedTask; }
+        var at = new DateTime(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc);
+        var moved = new RefusedMoveInfo("/home/me/Drive/report.pdf", "Your rules leave \"report.pdf~\" out of sync, and it is on your Drive only.", false, at);
+        var linked = new RefusedMoveInfo("/home/me/Drive/notes.txt", "It was to have a second name.", true, at.AddSeconds(1));
+        var failed = new OpenFailureInfo("/home/me/Drive/film.mkv", "it did not arrive.", at);
+        var state = FakeService.SignedOut() with { RefusedMoves = [moved], OpenFailures = [failed] };
+
+        var window = new DesktopNotices();
+        window.Update(state, Notify, Notify);
+        window.Update(state, Notify, Notify);
+        Assert.Equal(2, said.Count);
+        Assert.Contains(("DA Drive did not rename or move \"report.pdf\"", moved.Why), said);
+        Assert.Contains(("DA Drive could not open \"film.mkv\"", "It is on your Drive only, and it did not arrive."), said);
+
+        var tray = new DesktopNotices();
+        tray.Restore(window.Export());
+        tray.Update(state, Notify, Notify);
+        Assert.Equal(2, said.Count);
+        tray.Update(state with { RefusedMoves = [linked, moved] }, Notify, Notify);
+        Assert.Equal(("DA Drive did not give \"notes.txt\" a second name", "It was to have a second name."), said[^1]);
+        Assert.Equal(3, said.Count);
+    }
+
     [Fact]
     public void A_refused_request_to_delete_for_good_is_said_on_the_desktop_once_with_how_many_items_and_why()
     {

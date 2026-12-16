@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// Renames, moves and hard links in a folder with files on demand that would take an item out of sync: to a name the
+/// rules leave out, or one that is not valid text. As in a folder synced in full, what is on this computer goes (its
+/// Drive copy leaves the Drive folder); what is on the Drive only is refused, as out of sync it could no longer be
+/// downloaded, and the user is told why.
+/// </summary>
+public sealed class MountedRenameTests : OnDemandAttackTestsBase
+{
+    private const string Rules = "*.log\n/private/\n/after/inner/note.txt";
+
+    private const string Fix = ": out of sync, it could no longer be downloaded. Download it first (open it, or choose Keep on this computer), or change your rules.";
+
+    private sealed record Shown(string Top, string Store);
+
+    /// <summary>The Drive's file.txt ("data") shown with files on demand, on the Drive only.</summary>
+    private async Task<Shown> MountAsync(DADriveService service, string? rules)
+    {
+        Assert.SkipUnless(CanMount, NeedsMount);
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var source = Drive.Folder.Combine("file.txt");
+        await ProtonDriveHarness.WriteOldAsync(source, "data"u8.ToArray());
+        var transfer = service.StartUpload(source, remote);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "file uploaded");
+        var (top, store) = await ShowWithRulesAsync(service, remote, rules, "file.txt");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "placeholder synced");
+        Assert.Equal(0, new FileInfo(Path.Combine(store, "file.txt")).Length);
+        return new Shown(top, store);
+    }
+
+    /// <summary>Downloads a file by reading it through the mount, as a program would.</summary>
+    private static async Task DownloadAsync(string path, string content)
+    {
+        var read = await ReadAsync(path);
+        Assert.True(read.ExitCode == 0, read.Error);
+        Assert.Equal(content, System.Text.Encoding.UTF8.GetString(read.Output));
+    }
+
+    private static RefusedMoveInfo Newest(DADriveService service) => service.GetState().RefusedMoves!.MaxBy(r => r.AtUtc)!;
+
+    // Made and renamed by a program of its own, as an old archive unpacked there would be: .NET's names are text.
+    private static async Task<(int Code, string Error)> BashAsync(string script, string folder)
+    {
+        using var bash = Process.Start(new ProcessStartInfo("bash", ["-c", script, "bash", folder]) { RedirectStandardError = true })!;
+        var error = bash.StandardError.ReadToEndAsync(Ct);
+        await bash.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        return (bash.ExitCode, await error);
+    }
+
+    [Fact]
+    public async Task A_file_here_leaves_sync_by_a_rename_and_one_on_the_Drive_only_is_refused_with_why()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, Rules);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var stored = Path.Combine(shown.Store, "file.txt");
+
+        // On the Drive only: refused before anything changes, and the user is told why. (A plain rename: .NET's move
+        // without overwriting tries a hard link, then a rename, and then copies the file, which downloads it.)
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(path, Path.Combine(shown.Top, "file.log"), overwrite: true));
+        var excluded = Directory.CreateDirectory(Path.Combine(shown.Top, "private")).FullName;
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(path, Path.Combine(excluded, "file.txt"), overwrite: true));
+        Assert.Equal(0, new FileInfo(stored).Length);
+        var refused = Newest(service);
+        Assert.Equal(path, refused.Path);
+        Assert.False(refused.Link);
+        Assert.Equal("Your rules leave \"private/file.txt\" out of sync, and it is on your Drive only" + Fix, refused.Why);
+        Assert.Equal(2, service.GetState().RefusedMoves!.Count);
+
+        // A second name outside sync, never: the file would be in sync and out of it at once.
+        Assert.Throws<IOException>(() => DADrive.Sync.Linux.Tests.TestFolder.HardLink(path, Path.Combine(shown.Top, "link.log")));
+        refused = Newest(service);
+        Assert.True(refused.Link);
+        Assert.Equal("It was to have a second name (a hard link), \"link.log\", that your rules leave out of sync. Copy the file instead.", refused.Why);
+
+        // Here: it goes, as in a folder synced in full, and stays on this computer, out of sync. (Its Drive copy leaves
+        // the Drive folder at the engine's next look for changes, up to a minute later: not waited for here.)
+        await DownloadAsync(path, "data");
+        Assert.Equal(4, new FileInfo(stored).Length);
+        File.Move(path, Path.Combine(shown.Top, "file.log"), overwrite: true);
+        Assert.Equal("data", await File.ReadAllTextAsync(Path.Combine(shown.Top, "file.log"), Ct));
+        Assert.Equal(3, service.GetState().RefusedMoves!.Count);
+
+        // What is out of sync already moves freely.
+        File.Move(Path.Combine(shown.Top, "file.log"), Path.Combine(excluded, "file.log"), overwrite: true);
+        Assert.Equal("data", await File.ReadAllTextAsync(Path.Combine(excluded, "file.log"), Ct));
+    }
+
+    [Fact]
+    public async Task A_folder_leaves_sync_only_with_all_of_it_here()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, Rules);
+        var box = Directory.CreateDirectory(Path.Combine(shown.Top, "box")).FullName;
+        Directory.CreateDirectory(Path.Combine(box, "deep"));
+        await File.WriteAllTextAsync(Path.Combine(box, "deep", "local.txt"), "local", Ct);
+        File.Move(Path.Combine(shown.Top, "file.txt"), Path.Combine(box, "deep", "file.txt"), overwrite: true);
+        var excluded = Directory.CreateDirectory(Path.Combine(shown.Top, "private")).FullName;
+
+        Assert.ThrowsAny<IOException>(() => Directory.Move(box, Path.Combine(excluded, "box")));
+        var refused = Newest(service);
+        Assert.Equal(box, refused.Path);
+        Assert.Equal("Your rules leave \"private/box\" out of sync, and \"deep/file.txt\" in it is on your Drive only" + Fix, refused.Why);
+        Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(box, "deep", "local.txt"), Ct));
+
+        await DownloadAsync(Path.Combine(box, "deep", "file.txt"), "data");
+        Directory.Move(box, Path.Combine(excluded, "box"));
+        Assert.Equal("data", await File.ReadAllTextAsync(Path.Combine(excluded, "box", "deep", "file.txt"), Ct));
+        Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(excluded, "box", "deep", "local.txt"), Ct));
+    }
+
+    [Fact]
+    public async Task A_folder_moved_within_sync_where_a_rule_leaves_part_of_it_out_needs_that_part_here()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, Rules);
+        var before = Path.Combine(shown.Top, "before");
+        var inner = Directory.CreateDirectory(Path.Combine(before, "inner")).FullName;
+        File.Move(Path.Combine(shown.Top, "file.txt"), Path.Combine(inner, "note.txt"), overwrite: true);
+
+        Assert.ThrowsAny<IOException>(() => Directory.Move(before, Path.Combine(shown.Top, "after")));
+        Assert.Equal("At its new place, your rules leave \"after/inner/note.txt\" out of sync, and \"inner/note.txt\" in it is on your Drive only" + Fix, Newest(service).Why);
+
+        // A local file there (it was refused too, 16 December), or one downloaded: the folder goes.
+        await File.WriteAllTextAsync(Path.Combine(inner, "other.txt"), "other", Ct);
+        await DownloadAsync(Path.Combine(inner, "note.txt"), "data");
+        Directory.Move(before, Path.Combine(shown.Top, "after"));
+        Assert.Equal("data", await File.ReadAllTextAsync(Path.Combine(shown.Top, "after", "inner", "note.txt"), Ct));
+        Assert.Equal("other", await File.ReadAllTextAsync(Path.Combine(shown.Top, "after", "inner", "other.txt"), Ct));
+    }
+
+    /// <summary>
+    /// Without rules, a name that is not valid text still takes an item out of sync: a file on the Drive only was let take
+    /// one, and could no longer be downloaded (16 December).
+    /// </summary>
+    [Fact]
+    public async Task Without_rules_a_name_that_is_not_valid_text_needs_the_file_here()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+
+        var leaving = await BashAsync("cd \"$1\" && mv file.txt $'fil\\xe9.txt'", shown.Top);
+        Assert.NotEqual(0, leaving.Code);
+        Assert.Contains("Permission denied", leaving.Error, StringComparison.Ordinal);
+        Assert.Equal(
+            "Its new name is not valid text (UTF-8), which sync leaves out, and it is on your Drive only: out of sync, it could no longer be downloaded. "
+            + "Download it first (open it, or choose Keep on this computer), or choose a name that is valid text.",
+            Newest(service).Why);
+
+        // Text to text is not asked about, and from a name that is not text nothing leaves sync.
+        File.Move(Path.Combine(shown.Top, "file.txt"), Path.Combine(shown.Top, "renamed.txt"), overwrite: true);
+        var made = await BashAsync("cd \"$1\" && printf x > $'caf\\xe9.txt' && mv $'caf\\xe9.txt' cafe.txt", shown.Top);
+        Assert.True(made.Code == 0, made.Error);
+
+        await DownloadAsync(Path.Combine(shown.Top, "renamed.txt"), "data");
+        var left = await BashAsync("cd \"$1\" && mv renamed.txt $'fil\\xe9.txt' && cat $'fil\\xe9.txt'", shown.Top);
+        Assert.True(left.Code == 0, left.Error);
+        Assert.Single(service.GetState().RefusedMoves!);
+    }
+
+    /// <summary>
+    /// Review of 16 December: with rules, a rename from a name that is not valid text failed, though sync never held it
+    /// and the rules say nothing of it, and DA Drive itself tells the user to make that rename to have it synced; so did
+    /// every save in a folder so named, and a folder holding such a name could not be moved at all. They go as they do
+    /// without rules. A file on the Drive only given such a name leaves sync, and is refused as into an excluded place.
+    /// </summary>
+    [Fact]
+    public async Task Names_that_are_not_valid_text_are_renamed_and_moved_as_without_rules()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, Rules);
+        var top = shown.Top;
+
+        var renamed = await BashAsync("cd \"$1\" && printf x > $'caf\\xe9.txt' && mv $'caf\\xe9.txt' cafe.txt", top);
+        Assert.True(renamed.Code == 0, renamed.Error);
+        Assert.Equal("x", await File.ReadAllTextAsync(Path.Combine(top, "cafe.txt"), Ct));
+
+        var saved = await BashAsync("cd \"$1\" && mkdir $'d\\xe9j\\xe0' && printf z > $'d\\xe9j\\xe0/.note.tmp' && mv $'d\\xe9j\\xe0/.note.tmp' $'d\\xe9j\\xe0/note.txt'", top);
+        Assert.True(saved.Code == 0, saved.Error);
+
+        var moved = await BashAsync("cd \"$1\" && mkdir held && printf y > $'held/r\\xe9sum\\xe9' && mv held kept", top);
+        Assert.True(moved.Code == 0, moved.Error);
+        Assert.Single(Directory.GetFiles(Path.Combine(top, "kept")));
+
+        // Excluded already, an item can take such a name too; one on the Drive only cannot, by a rename or a link.
+        var excluded = await BashAsync("cd \"$1\" && printf l > notes.log && mv notes.log $'n\\xf6tes.log'", top);
+        Assert.True(excluded.Code == 0, excluded.Error);
+        var leaving = await BashAsync("cd \"$1\" && mv file.txt $'fil\\xe9.txt'", top);
+        Assert.NotEqual(0, leaving.Code);
+        Assert.Contains("Permission denied", leaving.Error, StringComparison.Ordinal);
+        var linked = await BashAsync("cd \"$1\" && ln file.txt $'fil\\xe9.txt'", top);
+        Assert.NotEqual(0, linked.Code);
+        Assert.Contains("Permission denied", linked.Error, StringComparison.Ordinal);
+        Assert.Equal("data", await File.ReadAllTextAsync(Path.Combine(top, "file.txt"), Ct));
+    }
+}

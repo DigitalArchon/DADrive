@@ -978,7 +978,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 heldPrograms,
                 OpenFailuresInfo(),
                 archives,
-                _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions]);
+                _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions],
+                RefusedMovesInfo());
         }
     }
 
@@ -1251,6 +1252,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 _heldItems = null;
                 _openFailures.Clear();
+                _refusedMoves.Clear();
                 ForgetDriveCheck();
                 _restore?.Cancel.Cancel();
                 _restore = null;
@@ -3590,6 +3592,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _failing.Forget();
             _heldItems = null;
             _openFailures.Clear();
+            _refusedMoves.Clear();
             ForgetDriveCheck();
         }
 
@@ -4056,6 +4059,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     // What is held stays listed until the user signs in again (or signs out).
                     _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
                     _openFailures.Clear();
+                    _refusedMoves.Clear();
                     _backend = null;
                     _backendReady = false;
                     _storage = null;

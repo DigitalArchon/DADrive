@@ -15,7 +15,7 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
 
     private int Blobs => Drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal));
 
-    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null, string name = Name, string? rules = null)
+    private async Task<Movie> MountAsync(DADriveService service, byte[]? content = null, string name = Name)
     {
         Assert.SkipUnless(CanMount, NeedsMount);
         var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
@@ -29,86 +29,12 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         var transfer = service.StartUpload(source, remote);
         await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "video uploaded");
         var id = Assert.Single(await service.ListDriveAsync(remote, Ct)).Id;
-        var (shown, store) = await ShowWithRulesAsync(service, remote, rules, name);
+        var (shown, store) = await ShowAsync(service, remote, name);
         await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "video placeholder synced");
         var path = Path.Combine(shown, name);
         var stored = Path.Combine(store, name);
         Assert.Equal(0, new FileInfo(stored).Length);
         return new Movie(path, stored, service.GetState().Folders.Single().Id, id, content);
-    }
-
-    [Fact]
-    public async Task Moving_a_placeholder_into_an_excluded_place_is_refused_before_anything_changes()
-    {
-        await using var service = await Drive.StartServiceAsync();
-        var movie = await MountAsync(service, "data"u8.ToArray(), "file.txt", "*.log\n/private/\n/after/inner/note.txt");
-        var top = Path.GetDirectoryName(movie.Path)!;
-        var excluded = Directory.CreateDirectory(Path.Combine(top, "private")).FullName;
-        Assert.Throws<IOException>(() => DADrive.Sync.Linux.Tests.TestFolder.HardLink(movie.Path, Path.Combine(top, "link.log")));
-        Assert.Throws<UnauthorizedAccessException>(() => File.Move(movie.Path, Path.Combine(top, "file.log"), overwrite: true));
-        Assert.Throws<UnauthorizedAccessException>(() => File.Move(movie.Path, Path.Combine(excluded, "file.txt"), overwrite: true));
-        Assert.Equal(0, new FileInfo(movie.Stored).Length);
-        Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Path, Ct));
-        var local = Path.Combine(excluded, "one");
-        await File.WriteAllTextAsync(local, "local", Ct);
-        File.Move(local, Path.Combine(excluded, "two"));
-        Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(excluded, "two"), Ct));
-        await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([excluded], "free", Ct));
-        var before = Path.Combine(top, "before");
-        var inner = Directory.CreateDirectory(Path.Combine(before, "inner")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(inner, "note.txt"), "keep", Ct);
-        Assert.Throws<IOException>(() => Directory.Move(before, Path.Combine(top, "after")));
-        Directory.Move(before, Path.Combine(top, "allowed"));
-        Assert.Equal("keep", await File.ReadAllTextAsync(Path.Combine(top, "allowed", "inner", "note.txt"), Ct));
-    }
-
-    /// <summary>
-    /// Review of 16 December: with rules, a rename from a name that is not valid text failed, though sync never held it
-    /// and the rules say nothing of it, and DA Drive itself tells the user to make that rename to have it synced; so did
-    /// every save in a folder so named, and a folder holding such a name could not be moved at all. They go as they do
-    /// without rules. A synced item given such a name leaves sync, and is refused as it is going into an excluded place.
-    /// </summary>
-    [Fact]
-    public async Task Names_that_are_not_valid_text_are_renamed_and_moved_as_without_rules()
-    {
-        await using var service = await Drive.StartServiceAsync();
-        var movie = await MountAsync(service, "data"u8.ToArray(), "file.txt", "*.log\n/private/\n/after/inner/note.txt");
-        var top = Path.GetDirectoryName(movie.Path)!;
-
-        // Made and renamed by a program of its own, as an old archive unpacked there would be: .NET's names are text.
-        static async Task<(int Code, string Error)> BashAsync(string script, string folder)
-        {
-            using var bash = Process.Start(new ProcessStartInfo("bash", ["-c", script, "bash", folder]) { RedirectStandardError = true })!;
-            var error = bash.StandardError.ReadToEndAsync(Ct);
-            await bash.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
-
-            return (bash.ExitCode, await error);
-        }
-
-        var renamed = await BashAsync("cd \"$1\" && printf x > $'caf\\xe9.txt' && mv $'caf\\xe9.txt' cafe.txt", top);
-        Assert.True(renamed.Code == 0, renamed.Error);
-        Assert.Equal("x", await File.ReadAllTextAsync(Path.Combine(top, "cafe.txt"), Ct));
-
-        var saved = await BashAsync("cd \"$1\" && mkdir $'d\\xe9j\\xe0' && printf z > $'d\\xe9j\\xe0/.note.tmp' && mv $'d\\xe9j\\xe0/.note.tmp' $'d\\xe9j\\xe0/note.txt'", top);
-        Assert.True(saved.Code == 0, saved.Error);
-
-        var moved = await BashAsync("cd \"$1\" && mkdir held && printf y > $'held/r\\xe9sum\\xe9' && mv held kept", top);
-        Assert.True(moved.Code == 0, moved.Error);
-        Assert.Single(Directory.GetFiles(Path.Combine(top, "kept")));
-
-        // Excluded already, an item can take such a name too; a synced one cannot, by a rename or a link.
-        var excluded = await BashAsync("cd \"$1\" && printf l > notes.log && mv notes.log $'n\\xf6tes.log'", top);
-        Assert.True(excluded.Code == 0, excluded.Error);
-        var leaving = await BashAsync("cd \"$1\" && mv file.txt $'fil\\xe9.txt'", top);
-        Assert.NotEqual(0, leaving.Code);
-        Assert.Contains("Permission denied", leaving.Error, StringComparison.Ordinal);
-        var linked = await BashAsync("cd \"$1\" && ln file.txt $'fil\\xe9.txt'", top);
-        Assert.NotEqual(0, linked.Code);
-        Assert.Contains("Permission denied", linked.Error, StringComparison.Ordinal);
-        Assert.Equal("data", await File.ReadAllTextAsync(movie.Path, Ct));
-
-        // The rules still hold for what they are about.
-        Assert.Throws<UnauthorizedAccessException>(() => File.Move(movie.Path, Path.Combine(top, "file.log"), overwrite: true));
     }
 
     [Fact]

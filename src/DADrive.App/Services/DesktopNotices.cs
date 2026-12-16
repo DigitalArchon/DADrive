@@ -98,6 +98,7 @@ internal sealed class DesktopNotices
 
         SayHeldPrograms(state.HeldPrograms, notify);
         SayOpenFailures(state.OpenFailures, notify);
+        SayRefusedMoves(state.RefusedMoves, notify);
         SayRefusedDeletions(state.RefusedDeletions, notify);
 
         if (state.Invitations is { } invitations)
@@ -135,6 +136,38 @@ internal sealed class DesktopNotices
             _ = notify($"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why);
         }
     }
+
+    /// <summary>The newest refused rename that was said; older ones are not said again.</summary>
+    private DateTime _refusedMoveSaid = DateTime.MinValue;
+
+    /// <summary>
+    /// Says on the desktop why a rename, move or hard link in a folder with files on demand was refused: the program that
+    /// made it was told only "permission denied". The newest only, when several came at once.
+    /// </summary>
+    private void SayRefusedMoves(IReadOnlyList<RefusedMoveInfo>? refused, Func<string, string, Task>? notify)
+    {
+        RefusedMoveInfo? newest;
+        lock (_gate)
+        {
+            newest = (refused ?? []).Where(r => r.AtUtc > _refusedMoveSaid).MaxBy(r => r.AtUtc);
+            if (newest is not null)
+            {
+                _refusedMoveSaid = newest.AtUtc;
+            }
+        }
+
+        if (newest is not null && notify is not null)
+        {
+            var (summary, body) = RefusedMoveWords(newest);
+            _ = notify(summary, body);
+        }
+    }
+
+    internal static (string Summary, string Body) RefusedMoveWords(RefusedMoveInfo refused) => (
+        refused.Link
+            ? $"DA Drive did not give \"{Path.GetFileName(refused.Path)}\" a second name"
+            : $"DA Drive did not rename or move \"{Path.GetFileName(refused.Path)}\"",
+        refused.Why);
 
     /// <summary>The newest refused request to delete for good that the desktop took a notice of; older ones are not said again. Under <see cref="_gate"/>.</summary>
     private DateTime _refusedDeletionSaid = DateTime.MinValue;
@@ -471,33 +504,32 @@ internal sealed class DesktopNotices
     {
         lock (_gate)
         {
-            // The refused deletion last said comes third, when there is one: the tray does not say it again.
-            var refused = _refusedDeletionSaid == DateTime.MinValue ? null : _refusedDeletionSaid.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // After the invitations said: the newest refused deletion, file that did not open and refused rename said,
+            // when there are: the tray does not say them again. (Only the refused deletion was handed on: a tray that took
+            // over from the window said the last file that did not open again.)
+            static string Ticks(DateTime said) => said == DateTime.MinValue ? string.Empty : said.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            List<string> parts = [string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)), Ticks(_refusedDeletionSaid), Ticks(_openFailureSaid), Ticks(_refusedMoveSaid)];
+            while (parts.Count > 0 && parts[^1].Length == 0)
+            {
+                parts.RemoveAt(parts.Count - 1);
+            }
 
-            return (_protonChange ? "1" : "0") + _reminderDigest
-                + (_saidInOrder.Count > 0 || refused is not null ? "|" + string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)) : string.Empty)
-                + (refused is not null ? "|" + refused : string.Empty);
+            return (_protonChange ? "1" : "0") + _reminderDigest + string.Concat(parts.Select(part => "|" + part));
         }
     }
 
     internal void Restore(string? saved)
     {
-        var parts = saved?.Split('|', 3);
+        var parts = saved?.Split('|', 5);
         if (parts is null || parts[0] is not { Length: 1 or 65 } head) return;
         _protonChange = head[0] == '1';
         _reminderDigest = head.Length > 1 ? head[1..] : null;
-        if (parts.Length == 3 && long.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)
-            && ticks <= DateTime.MaxValue.Ticks)
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                _refusedDeletionSaid = new DateTime(ticks, DateTimeKind.Utc);
-            }
-        }
-
-        if (parts.Length >= 2)
-        {
-            lock (_gate)
+            _refusedDeletionSaid = Said(2) ?? _refusedDeletionSaid;
+            _openFailureSaid = Said(3) ?? _openFailureSaid;
+            _refusedMoveSaid = Said(4) ?? _refusedMoveSaid;
+            if (parts.Length >= 2)
             {
                 foreach (var hash in parts[1].Split(',').Where(IsShort).Take(ServiceState.ListedAtMost))
                 {
@@ -505,6 +537,10 @@ internal sealed class DesktopNotices
                 }
             }
         }
+
+        DateTime? Said(int index) =>
+            parts.Length > index && long.TryParse(parts[index], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)
+            && ticks <= DateTime.MaxValue.Ticks ? new DateTime(ticks, DateTimeKind.Utc) : null;
     }
 
     // --- Kept across starts

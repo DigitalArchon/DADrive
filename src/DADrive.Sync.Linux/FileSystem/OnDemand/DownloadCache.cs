@@ -172,7 +172,7 @@ internal static class DownloadCache
                     !OnDemandState.TryRead(file.Value, out var state) ||
                     !Eligible(store, file, stat, state, out var latest) || latest.RecordedTicks != item.RecordedTicks ||
                     !hashes.Sha256.AsSpan().SequenceEqual(latest.Sha256) ||
-                    store.IsFetching(stat.Id) || store.IsBeingWritten(stat.Id)) return false;
+                    store.IsFetching(stat.Id) || store.IsBeingWritten(stat.Id) || store.IsLeaving(stat.Id)) return false;
                 hold = store.Hold(stat.Id);
                 LinuxFileSystemClient.ReturnToPlaceholder(file, state, stat);
             }
