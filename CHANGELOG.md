@@ -110,6 +110,16 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **A program writing into a file lost what it saved when the Drive changed the file.** When a newer version of a
+  file came from the Drive, or the file or its folder was removed on the Drive, while a program had the file open for
+  writing (a database, a log, a disk image, an editor that saves into the file it opened), DA Drive put the newer
+  version in its place, or moved the file to the Trash, as it does any file. Windows does not allow that with a file in
+  use; Linux does, and the program went on writing into the version taken away. What it saved from then on was only in
+  the Trash: it never reached the Drive or the sync folder, and the folder said it was up to date. Now such a file is
+  left as it is until the program closes it, and the folder names it meanwhile. A few seconds after the program
+  closes it, the Drive's change comes; what the program saved is kept too, both versions, as with any two edits made
+  at once. This holds in folders with files on demand as well. Found by comparing other Linux clients for Proton Drive,
+  which lose such writes outright.
 - Files on demand check the contents of .ts files before streaming them.
   TypeScript and translation files download in full when opened.
 - Moving or renaming a folder that stays in sync reapplies path rules to its

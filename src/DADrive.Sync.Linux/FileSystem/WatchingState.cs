@@ -31,6 +31,37 @@ internal sealed class WatchingState
     public const string NewFileRefusal =
         "This folder was removed on the Drive while a new file here was still being written; it is removed once that file has been looked at";
 
+    /// <summary>
+    /// Files whose change from the Drive is held because a program had them open for writing (see <see cref="Writers"/>),
+    /// by file ID: once one is closed, the engine is to try again at once, rather than after its own wait for a failed
+    /// operation (a minute at first, up to half an hour).
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _heldForWriters = new();
+
+    /// <summary>The most files kept as held for writers; a file closed beyond it is tried again at the engine's own pace.</summary>
+    private const int HeldForWritersKept = 10_000;
+
+    /// <summary>Called when a file held for a program that writes it is closed: the folder has the engine try again now.</summary>
+    public Action? WritersClosed { get; set; }
+
+    /// <summary>A change from the Drive to the file <paramref name="id"/> waits for a program to close it.</summary>
+    public void HeldForWriters(long id)
+    {
+        if (_heldForWriters.Count < HeldForWritersKept)
+        {
+            _heldForWriters.TryAdd(id, 0);
+        }
+    }
+
+    /// <summary>A program that had the file <paramref name="id"/> open for writing closed it.</summary>
+    public void ClosedAfterWriting(long id)
+    {
+        if (_heldForWriters.TryRemove(id, out _))
+        {
+            WritersClosed?.Invoke();
+        }
+    }
+
     private volatile Func<bool>? _holdsNewFiles;
     private volatile Func<string?, bool>? _alsoHolding;
 

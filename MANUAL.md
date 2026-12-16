@@ -457,7 +457,8 @@ on this computer, stays the default.
   once are held for your answer, as always). A file replaced whole (as a shell's `>` does) is
   not downloaded first; one a program opens to change in place is. A file a program still has
   open for writing goes up once it is closed (or after two minutes, for a program that keeps a
-  file open), never half written.
+  file open), never half written. A newer version from the Drive, or a removal on the Drive,
+  waits until it is closed (see [Keeping your files safe](#keeping-your-files-safe)).
 - **Move to Trash** is not offered there: your file manager (Files, Nemo, Dolphin) says the item
   cannot be moved to the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
   Drive page's Trash (or Proton's web app) puts it back.
@@ -1394,6 +1395,17 @@ DA Drive's first rule is not to lose your files.
   does it take along a change of yours not yet synced: if a file in it was saved or made here
   since it was last synced (as the folder was being removed on the Drive), the folder stays,
   and the file goes up to the Drive.
+- **A file a program has open for writing is left as it is.** While a program has a file open
+  to write into it (a database, a log, a disk image, an editor that saves into the file it
+  opened), a newer version from the Drive is not put in its place, and a removal on the Drive
+  does not take it, or a folder that holds it, to the Trash. The program would go on writing
+  into the version taken away, and nothing it saved from then on would reach the Drive. (On
+  Windows, where Proton's sync engine comes from, a file in use cannot be replaced at all; on
+  Linux nothing stops it, so DA Drive asks the system before each one.) Meanwhile the folder
+  says "Not all synced" and names the file. A few seconds after the program closes it, the
+  Drive's change comes; if the program saved something in the meantime, both versions are
+  kept, as with any two edits made at once. A file a program keeps open for as long as it
+  runs waits as long.
 - **Many removals or replacements are held.** When more files would be removed or replaced
   than the limit in Settings, in either direction, the rest are held, and the app asks you
   before passing them on. Files inside a removed folder count. This is what stops a server

@@ -38,7 +38,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Listing_a_folder_gives_files_and_folders_with_ids_and_leaves_out_links_and_special_files()
     {
-        File.WriteAllText(In("a.txt"), "12345");
+        WriteText(In("a.txt"), "12345");
         File.SetLastWriteTimeUtc(In("a.txt"), SomeTime);
         Directory.CreateDirectory(In("sub"));
         File.CreateSymbolicLink(In("link"), In("a.txt"));
@@ -69,7 +69,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         {
             for (var i = 0; i < 40; i++)
             {
-                File.WriteAllText(In($"photo {i:00}.jpg"), $"photo {i}");
+                WriteText(In($"photo {i:00}.jpg"), $"photo {i}");
                 TestFolder.HardLink(In($"photo {i:00}.jpg"), Path.Combine(elsewhere, $"copy {i:00}.jpg"));
             }
 
@@ -91,11 +91,11 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Links_special_files_and_files_named_as_temporary_ones_are_counted_so_that_nobody_takes_them_for_synced()
     {
-        File.WriteAllText(In("a.txt"), "a");
+        WriteText(In("a.txt"), "a");
         Directory.CreateDirectory(In("Downloads"));
-        File.WriteAllText(In("Downloads", "film.mkv.part"), "half of it");
-        File.WriteAllText(In("Downloads", "~$report.docx"), "lock");
-        File.WriteAllText(In("Downloads", ".~photo.jpg-Temp-Ab12Cd.tmp"), "the engine's own, while a file comes down: not counted");
+        WriteText(In("Downloads", "film.mkv.part"), "half of it");
+        WriteText(In("Downloads", "~$report.docx"), "lock");
+        WriteText(In("Downloads", ".~photo.jpg-Temp-Ab12Cd.tmp"), "the engine's own, while a file comes down: not counted");
         File.CreateSymbolicLink(In("Downloads", "Music"), "/somewhere/else");
         Shell("mkfifo \"$1/Downloads/pipe\"", _root);
         var skipped = new SkippedEntries(_root) { Settle = TimeSpan.FromMilliseconds(20) };
@@ -131,7 +131,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_folder_that_cannot_be_read_and_a_name_that_is_not_text_are_left_out_and_told()
     {
         Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");
-        File.WriteAllText(In("a.txt"), "a");
+        WriteText(In("a.txt"), "a");
         Directory.CreateDirectory(In("locked"));
         File.SetUnixFileMode(In("locked"), UnixFileMode.None);
         Shell("touch \"$1/$(printf 'caf\\351.txt')\"", _root);
@@ -208,9 +208,9 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         }
 
         // There before the folder is listed (seen on a real computer: left out, as the manual says, and nothing said).
-        File.WriteAllText(In("a.txt"), "a");
+        WriteText(In("a.txt"), "a");
         Btrfs("subvolume", "create", In("Snapshots"));
-        File.WriteAllText(In("Snapshots", "inside.txt"), "the user's file all the same");
+        WriteText(In("Snapshots", "inside.txt"), "the user's file all the same");
         var skipped = new SkippedEntries(_root);
         var nothing = new NoExtras();
         var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped, syncRootPath: _root);
@@ -294,7 +294,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Looking_at_one_entry_returns_it_or_says_precisely_why_not()
     {
-        File.WriteAllText(In("a.txt"), "x");
+        WriteText(In("a.txt"), "x");
         File.CreateSymbolicLink(In("link"), In("a.txt"));
         var id = TestFolder.IdOf(In("a.txt"));
 
@@ -340,7 +340,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         await AssertFails(FileSystemErrorCode.InvalidName, () => _client.CreateDirectoryAsync(Folder(path).WithName(name), Ct));
         await AssertFails(FileSystemErrorCode.InvalidName, () => _client.CreateFileAsync(FileAt(path).WithName(name), ".~t.tmp", null!, null!, null, Ct));
-        File.WriteAllText(In("f"), "x");
+        WriteText(In("f"), "x");
         await AssertFails(FileSystemErrorCode.InvalidName, () => _client.MoveAsync(FileAt(In("f")), FileAt(path).WithName(name), Ct));
 
         Assert.Equal(["a", "f"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName).Order());
@@ -357,9 +357,9 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     {
         var documents = _folder.Combine("Documents");
         Directory.CreateDirectory(Path.Combine(documents, "inner"));
-        File.WriteAllText(Path.Combine(documents, "inner", "letter.txt"), "mine");
+        WriteText(Path.Combine(documents, "inner", "letter.txt"), "mine");
         File.CreateSymbolicLink(In("Docs"), documents);
-        File.WriteAllText(In("f"), "x");
+        WriteText(In("f"), "x");
         var f = Known(await _client.GetInfoAsync(FileAt(In("f")), Ct), In("f"));
 
         foreach (var parentId in (long[])[0, TestFolder.IdOf(Path.Combine(documents, "inner"))])
@@ -444,7 +444,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_backup_name_too_long_in_bytes_is_shortened_and_keeps_its_extension()
     {
         var name = new string('文', 80) + ".txt";
-        File.WriteAllText(In(name), "local edits");
+        WriteText(In(name), "local edits");
         var before = await _client.GetInfoAsync(FileAt(In(name)), Ct);
         var backupName = new string('文', 80) + " (Conflict 2026-12-01).txt";
 
@@ -494,13 +494,13 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_new_download_never_replaces_a_file_that_appeared_under_its_name()
     {
-        File.WriteAllText(In("taken.txt"), "mine");
+        WriteText(In("taken.txt"), "mine");
         await AssertFails(FileSystemErrorCode.DuplicateName, () => _client.CreateFileAsync(FileAt(In("taken.txt")), ".~t.tmp", null!, null!, null, Ct));
 
         await using (var revision = await _client.CreateFileAsync(FileAt(In("late.txt")), ".~l.tmp", null!, null!, null, Ct))
         {
             await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
-            File.WriteAllText(In("late.txt"), "created locally meanwhile");
+            WriteText(In("late.txt"), "created locally meanwhile");
 
             await AssertFails(FileSystemErrorCode.DuplicateName, () => revision.FinishAsync(FileContentChecksum.Empty, Ct));
         }
@@ -522,7 +522,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     {
         // The Trash is on another file system here (as for a sync folder in a subvolume of its own), so the version
         // replaced is copied there: the longest the user's file ever sits under the download's name.
-        File.WriteAllText(In("thesis.odt"), "the user's version, edited an hour ago and not yet synced");
+        WriteText(In("thesis.odt"), "the user's version, edited an hour ago and not yet synced");
         File.SetLastWriteTimeUtc(In("thesis.odt"), DateTime.UtcNow.AddHours(-1));
         var before = await _client.GetInfoAsync(FileAt(In("thesis.odt")), Ct);
         const string TempName = ".~thesis.odt-Temp-k3j2h1.tmp";
@@ -584,7 +584,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute)]
     public async Task A_new_version_replaces_the_file_keeps_its_permissions_and_puts_the_old_one_in_the_Trash(UnixFileMode mode)
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         File.SetUnixFileMode(In("notes.txt"), mode);
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
@@ -612,11 +612,11 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_new_version_is_not_put_in_place_when_the_old_one_cannot_go_to_the_Trash()
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
         // No usable Trash: where it should be, there is a file.
-        File.WriteAllText(_trash, "not a folder");
+        WriteText(_trash, "not a folder");
 
         await using (var revision = await _client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
         {
@@ -641,7 +641,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [InlineData("by rename")]
     public async Task A_save_made_while_a_new_version_had_the_files_name_survives_the_old_one_not_going_to_the_Trash(string save)
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
         var trash = new DesktopTrash(_trash)
         {
@@ -650,11 +650,11 @@ public sealed class LinuxFileSystemClientTests : IDisposable
                 Assert.Equal("remote", File.ReadAllText(In("notes.txt")));
                 if (save == "in place")
                 {
-                    File.WriteAllText(In("notes.txt"), "typed into the Drive's version");
+                    WriteText(In("notes.txt"), "typed into the Drive's version");
                 }
                 else if (save == "by rename")
                 {
-                    File.WriteAllText(In("notes.txt.swp"), "saved by the editor");
+                    WriteText(In("notes.txt.swp"), "saved by the editor");
                     File.Move(In("notes.txt.swp"), In("notes.txt"), overwrite: true);
                 }
 
@@ -697,13 +697,13 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_new_version_does_not_replace_a_file_that_was_edited_while_it_downloaded()
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
         await using (var revision = await _client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
         {
             await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
-            File.AppendAllText(In("notes.txt"), " plus what I just typed");
+            AppendText(In("notes.txt"), " plus what I just typed");
 
             await AssertFails(FileSystemErrorCode.MetadataMismatch, () => revision.FinishAsync(FileContentChecksum.Empty, Ct));
         }
@@ -715,7 +715,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_new_version_does_not_replace_a_file_that_was_swapped_for_another_while_it_downloaded()
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
         await using (var revision = await _client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
@@ -723,7 +723,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
             await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
 
             // An editor saving by "write a new file, rename it over the old one".
-            File.WriteAllText(In("notes.txt.swp"), "saved by the editor");
+            WriteText(In("notes.txt.swp"), "saved by the editor");
             File.Move(In("notes.txt.swp"), In("notes.txt"), overwrite: true);
 
             var error = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => revision.FinishAsync(FileContentChecksum.Empty, Ct));
@@ -737,9 +737,9 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_new_version_is_refused_at_once_when_the_file_is_not_as_the_engine_last_saw_it()
     {
-        File.WriteAllText(In("notes.txt"), "old");
+        WriteText(In("notes.txt"), "old");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
-        File.AppendAllText(In("notes.txt"), "!");
+        AppendText(In("notes.txt"), "!");
 
         await AssertFails(
             FileSystemErrorCode.MetadataMismatch,
@@ -751,7 +751,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task When_the_engine_asks_for_a_backup_the_old_file_is_kept_under_the_backup_name()
     {
-        File.WriteAllText(In("notes.txt"), "local edits");
+        WriteText(In("notes.txt"), "local edits");
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
         await using (var revision = await _client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
@@ -771,7 +771,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_file_opened_for_upload_is_read_from_the_same_file_and_notices_changes()
     {
         var content = RandomNumberGenerator.GetBytes(200_000);
-        File.WriteAllBytes(In("up.bin"), content);
+        WriteBytes(In("up.bin"), content);
         var info = Known(await _client.GetInfoAsync(FileAt(In("up.bin")), Ct), In("up.bin"));
 
         using var revision = await _client.OpenFileForReadingAsync(info, Ct);
@@ -782,7 +782,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         // Renamed away and another file put in its place: the open file is still the one being uploaded.
         File.Move(In("up.bin"), In("moved.bin"));
-        File.WriteAllText(In("up.bin"), "impostor");
+        WriteText(In("up.bin"), "impostor");
 
         var copy = new MemoryStream();
         await revision.CopyContentToAsync(copy, Ct);
@@ -791,7 +791,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.True(revision.TryGetFileHasChanged(out var changed));
         Assert.False(changed);
 
-        File.AppendAllText(In("moved.bin"), "more");
+        AppendText(In("moved.bin"), "more");
         Assert.True(revision.TryGetFileHasChanged(out changed));
         Assert.True(changed);
     }
@@ -804,7 +804,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         // Read for upload.
         var up = RandomNumberGenerator.GetBytes(150_000);
-        File.WriteAllBytes(In("up.bin"), up);
+        WriteBytes(In("up.bin"), up);
         File.SetLastWriteTimeUtc(In("up.bin"), SomeTime);
         using (var revision = await client.OpenFileForReadingAsync(Known(await client.GetInfoAsync(FileAt(In("up.bin")), Ct), In("up.bin")), Ct))
         {
@@ -833,10 +833,10 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         var witness = new RecordingWitness();
         var client = new LinuxFileSystemClient(new NoExtras(), new NoExtras(), new NoExtras(), new DesktopTrash(_trash), NullLoggerFactory.Instance, witness);
 
-        File.WriteAllBytes(In("busy.bin"), RandomNumberGenerator.GetBytes(50_000));
+        WriteBytes(In("busy.bin"), RandomNumberGenerator.GetBytes(50_000));
         using (var revision = await client.OpenFileForReadingAsync(Known(await client.GetInfoAsync(FileAt(In("busy.bin")), Ct), In("busy.bin")), Ct))
         {
-            File.AppendAllText(In("busy.bin"), "written meanwhile");
+            AppendText(In("busy.bin"), "written meanwhile");
             await revision.GetContentChecksumAsync(Ct);
         }
 
@@ -852,7 +852,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Opening_for_upload_fails_when_the_file_is_not_what_the_engine_expects()
     {
-        File.WriteAllText(In("a.txt"), "content");
+        WriteText(In("a.txt"), "content");
         Directory.CreateDirectory(In("folder"));
         File.CreateSymbolicLink(In("link"), In("a.txt"));
         Mkfifo(In("pipe"));
@@ -870,8 +870,8 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Renaming_and_moving_keep_the_file_and_never_replace_another()
     {
-        File.WriteAllText(In("a.txt"), "a");
-        File.WriteAllText(In("b.txt"), "b");
+        WriteText(In("a.txt"), "a");
+        WriteText(In("b.txt"), "b");
         Directory.CreateDirectory(In("sub"));
         var a = Known(await _client.GetInfoAsync(FileAt(In("a.txt")), Ct), In("a.txt"));
 
@@ -894,7 +894,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Moving_fails_when_the_file_changed_or_is_another_file()
     {
-        File.WriteAllText(In("a.txt"), "a");
+        WriteText(In("a.txt"), "a");
         var a = Known(await _client.GetInfoAsync(FileAt(In("a.txt")), Ct), In("a.txt"));
 
         await AssertFails(FileSystemErrorCode.IdentityMismatch, () => _client.MoveAsync(a.Copy().WithId(a.Id + 1), NodeInfo<long>.File().WithName("x"), Ct));
@@ -908,10 +908,10 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task Removing_moves_to_the_trash_with_a_record_of_where_it_was()
     {
         const string name = "report 100% é.txt";
-        File.WriteAllText(In(name), "first");
+        WriteText(In(name), "first");
         await _client.DeleteAsync(Known(await _client.GetInfoAsync(FileAt(In(name)), Ct), In(name)), Ct);
 
-        File.WriteAllText(In(name), "second");
+        WriteText(In(name), "second");
         await _client.DeleteAsync(Known(await _client.GetInfoAsync(FileAt(In(name)), Ct), In(name)), Ct);
 
         Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
@@ -929,7 +929,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task Removing_a_folder_moves_all_of_it_to_the_trash()
     {
         Directory.CreateDirectory(In("album", "inner"));
-        File.WriteAllText(In("album", "inner", "p.jpg"), "x");
+        WriteText(In("album", "inner", "p.jpg"), "x");
         var album = Known(await _client.GetInfoAsync(Folder(In("album")), Ct), In("album")).WithLastWriteTimeUtc(DateTime.MinValue);
 
         await _client.DeleteAsync(album, Ct);
@@ -946,7 +946,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task A_file_saved_over_while_it_goes_to_the_Trash_is_put_back()
     {
-        File.WriteAllText(In("Notes.odt"), "as the engine knows it");
+        WriteText(In("Notes.odt"), "as the engine knows it");
         var trash = new DesktopTrash(_trash);
         var nothing = new NoExtras();
         var client = new LinuxFileSystemClient(nothing, nothing, nothing, trash, NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root);
@@ -955,7 +955,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         trash.BeforeMove = () =>
         {
             trash.BeforeMove = null;
-            File.WriteAllText(In(".Notes.odt.saving"), "saved just now");
+            WriteText(In(".Notes.odt.saving"), "saved just now");
             File.Move(In(".Notes.odt.saving"), In("Notes.odt"), overwrite: true);
         };
 
@@ -988,12 +988,12 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(SomeTime, File.GetLastWriteTimeUtc(In("Plan.protondoc")));
 
         // A copy of it, which carries no mark, and the file itself once it holds something else: left as they are.
-        File.Copy(In("Plan.protondoc"), In("Copy.protondoc"));
+        CopyFile(In("Plan.protondoc"), In("Copy.protondoc"));
         File.SetLastWriteTimeUtc(In("Copy.protondoc"), SomeTime.AddDays(4));
         Assert.Equal(SomeTime.AddDays(4), (await _client.GetInfoAsync(FileAt(In("Copy.protondoc")), Ct)).LastWriteTimeUtc);
 
         File.SetUnixFileMode(In("Plan.protondoc"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.WriteAllText(In("Plan.protondoc"), DocumentPlaceholders.Note.ToUpperInvariant());
+        WriteText(In("Plan.protondoc"), DocumentPlaceholders.Note.ToUpperInvariant());
         var edited = File.GetLastWriteTimeUtc(In("Plan.protondoc"));
         Assert.Equal(edited, (await _client.GetInfoAsync(FileAt(In("Plan.protondoc")), Ct)).LastWriteTimeUtc);
     }
@@ -1007,7 +1007,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_folder_removed_on_the_Drive_stays_while_a_layer_above_the_watcher_still_holds_a_change_in_it()
     {
         Directory.CreateDirectory(In("Projects", "a"));
-        File.WriteAllText(In("Projects", "a", "new.odt"), "passed on by the watcher, not yet to the engine");
+        WriteText(In("Projects", "a", "new.odt"), "passed on by the watcher, not yet to the engine");
         var watching = new WatchingState();
         watching.Watching(() => false);
         var asked = new List<string?>();
@@ -1040,8 +1040,8 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_folder_removed_on_the_Drive_stays_while_changes_here_are_not_noticed()
     {
         Directory.CreateDirectory(In("Projects", "a", "b"));
-        File.WriteAllText(In("Projects", "a", "b", "new.odt"), "never seen by the engine");
-        File.WriteAllText(In("loose.txt"), "x");
+        WriteText(In("Projects", "a", "b", "new.odt"), "never seen by the engine");
+        WriteText(In("loose.txt"), "x");
         var watching = new WatchingState();
         var nothing = new NoExtras();
         var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root, watchingState: watching);
@@ -1082,7 +1082,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task A_folder_holding_something_never_synced_is_left_where_it_is(string what)
     {
         Directory.CreateDirectory(In("album", "inner"));
-        File.WriteAllText(In("album", "inner", "p.jpg"), "x");
+        WriteText(In("album", "inner", "p.jpg"), "x");
         var inner = In("album", "inner");
         Action moveOut = what switch
         {
@@ -1109,7 +1109,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         static string Written(string path)
         {
-            File.WriteAllText(path, "x");
+            WriteText(path, "x");
 
             return path;
         }
@@ -1126,9 +1126,9 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Removing_fails_and_leaves_the_file_when_it_changed_since_the_engine_saw_it()
     {
-        File.WriteAllText(In("a.txt"), "seen");
+        WriteText(In("a.txt"), "seen");
         var seen = Known(await _client.GetInfoAsync(FileAt(In("a.txt")), Ct), In("a.txt"));
-        File.WriteAllText(In("a.txt"), "edited after");
+        WriteText(In("a.txt"), "edited after");
 
         await AssertFails(FileSystemErrorCode.MetadataMismatch, () => _client.DeleteAsync(seen, Ct));
         await AssertFails(FileSystemErrorCode.MetadataMismatch, () => _client.DeletePermanentlyAsync(seen, Ct));
@@ -1140,10 +1140,10 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     [Fact]
     public async Task Permanent_removal_takes_a_file_or_an_empty_folder_but_never_a_folder_with_content()
     {
-        File.WriteAllText(In("a.txt"), "x");
+        WriteText(In("a.txt"), "x");
         Directory.CreateDirectory(In("empty"));
         Directory.CreateDirectory(In("full"));
-        File.WriteAllText(In("full", "keep.txt"), "x");
+        WriteText(In("full", "keep.txt"), "x");
 
         await _client.DeletePermanentlyAsync(Known(await _client.GetInfoAsync(FileAt(In("a.txt")), Ct), In("a.txt")), Ct);
         await _client.DeletePermanentlyAsync(Folder(In("empty")), Ct);
@@ -1157,7 +1157,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     public async Task Paths_with_dot_segments_are_refused()
     {
         Directory.CreateDirectory(In("a"));
-        File.WriteAllText(_folder.Combine("secret.txt"), "x");
+        WriteText(_folder.Combine("secret.txt"), "x");
 
         await AssertFails(FileSystemErrorCode.InvalidName, () => _client.GetInfoAsync(FileAt(_root + "/a/../../secret.txt"), Ct));
         await AssertFails(FileSystemErrorCode.InvalidName, () => _client.OpenFileForReadingAsync(FileAt(_root + "/a/../../secret.txt"), Ct));
@@ -1197,6 +1197,42 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     private string In(params string[] parts) => Path.Combine([_root, .. parts]);
+
+    // The file client leaves alone a file a program has open for writing (see Writers). A program another test starts
+    // in this process holds, for an instant, every file this process has open: one written here meanwhile would be open
+    // for writing when the client looks, a moment after it was closed. So files are written as Programs says, holding
+    // its gate, which every start of a program holds too.
+    private static void WriteText(string path, string text)
+    {
+        lock (Programs.Gate)
+        {
+            File.WriteAllText(path, text);
+        }
+    }
+
+    private static void WriteBytes(string path, byte[] bytes)
+    {
+        lock (Programs.Gate)
+        {
+            File.WriteAllBytes(path, bytes);
+        }
+    }
+
+    private static void AppendText(string path, string text)
+    {
+        lock (Programs.Gate)
+        {
+            File.AppendAllText(path, text);
+        }
+    }
+
+    private static void CopyFile(string from, string to)
+    {
+        lock (Programs.Gate)
+        {
+            File.Copy(from, to);
+        }
+    }
 
     private sealed class NoExtras : IThumbnailGenerator, IFileMetadataGenerator, IPhotoTagsGenerator
     {

@@ -375,6 +375,7 @@ public sealed class FolderSync : IAsyncDisposable
         Directory.CreateDirectory(_stateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
         var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval, _options.EventsThrottleInterval);
+        _writersClosedQuiet = appConfig.MinDelayBeforeFileUpload + WritersClosedMargin;
 
         // The journal reads what the Drive says as it says it; the change records' layer (when given) sits above it, so
         // the engine sees only what a DA Drive recorded, and what the engine changes is recorded.
@@ -445,7 +446,7 @@ public sealed class FolderSync : IAsyncDisposable
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
-        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = exclude };
+        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = exclude, WritersClosed = OnWritersClosed };
         _skipped = new SkippedEntries(_folder.LocalPath)
         {
             ReadOnly = watching.ReadOnly,
@@ -869,6 +870,57 @@ public sealed class FolderSync : IAsyncDisposable
 
     /// <summary>How long files closed after being written through a mount are waited for, to ask the engine once for them all.</summary>
     internal static readonly TimeSpan WritingEndedTogether = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>
+    /// A file whose change from the Drive waited for a program writing it was closed (see
+    /// <see cref="DADrive.Sync.Linux.FileSystem.Writers"/>): the engine is asked to try again once no such file has been
+    /// closed for a while, instead of after its own wait for a failed operation (a minute at first, up to half an hour).
+    /// Not at once: what the program saved is too new for the engine to upload until it is
+    /// <see cref="AppConfig.MinDelayBeforeFileUpload"/> old, and asked sooner, the engine had taken a file saved into a
+    /// folder removed on the Drive out of that folder, failed to upload it as too new, removed the folder, and at its
+    /// next try lost track of the file and stopped syncing the folder ("Database is faulty"; a fault of the engine's own,
+    /// which a retry that soon brought about in the tests of this).
+    /// </summary>
+    private void OnWritersClosed()
+    {
+        lock (_writersClosedGate)
+        {
+            _writersClosedLast = Stopwatch.GetTimestamp();
+            _writersClosedPending ??= TryAgainWhenWritersQuietAsync();
+        }
+    }
+
+    private async Task TryAgainWhenWritersQuietAsync()
+    {
+        while (true)
+        {
+            TimeSpan left;
+            lock (_writersClosedGate)
+            {
+                left = _writersClosedQuiet - Stopwatch.GetElapsedTime(_writersClosedLast);
+                if (left <= TimeSpan.Zero)
+                {
+                    _writersClosedPending = null;
+                    break;
+                }
+            }
+
+            await Task.Delay(left).ConfigureAwait(false);
+        }
+
+        _agent?.ForgetRetryDelays();
+        _agent?.Synchronize();
+    }
+
+    /// <summary>How much longer than the engine's own minimum age for an upload the last close is waited for.</summary>
+    private static readonly TimeSpan WritersClosedMargin = TimeSpan.FromSeconds(1);
+
+    private readonly Lock _writersClosedGate = new();
+    private long _writersClosedLast;
+    private Task? _writersClosedPending;
+
+    /// <summary>How long after the last close the engine is asked (the engine's minimum age for an upload, and a margin).</summary>
+    private TimeSpan _writersClosedQuiet = TimeSpan.FromSeconds(4) + WritersClosedMargin;
 
     private readonly AskedTogether _writingEnded;
 

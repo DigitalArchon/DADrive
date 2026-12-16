@@ -39,7 +39,8 @@ internal static class NeverSynced
     /// Whether the folder is in the store of a folder with files on demand: a file whose content is not here is then
     /// synced by what it is (it holds nothing of its own).
     /// </param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool>? exclude = null, string relative = "")
+    /// <param name="writing">Told the ID of a file found open for writing (<see cref="Writers.Found"/>).</param>
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool>? exclude = null, string relative = "", Action<long>? writing = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -100,6 +101,14 @@ internal static class NeverSynced
                 return Changed;
             }
 
+            // Taken to the Trash with the folder, the program would go on writing into it there, unseen (see Writers).
+            if (entry.Kind == NodeKind.File && Writers.At(folder, name) == true)
+            {
+                writing?.Invoke(entry.Id);
+
+                return Writers.Found;
+            }
+
             if (entry.Kind == NodeKind.Directory)
             {
                 if (!LinuxFs.CanList(folder.Value, name))
@@ -108,7 +117,7 @@ internal static class NeverSynced
                 }
 
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
-                if (FindIn(inner, device, cancellationToken, asSynced, onDemand, exclude, path) is { } below)
+                if (FindIn(inner, device, cancellationToken, asSynced, onDemand, exclude, path, writing) is { } below)
                 {
                     return below;
                 }

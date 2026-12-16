@@ -133,6 +133,9 @@ internal sealed partial class LinuxFileSystemClient
 
             if (!free && (keep || !away))
             {
+                // Content that is here, which a program may be writing into through the mount (see Writers).
+                Writers.ThrowIfAny(parent, name, original.Id, _loggerFactory.CreateLogger<LinuxFileSystemClient>(), _watchingState);
+
                 return CreateProcess(parent, parentStat, tempName, name, initialInfo: info, finalInfo, original.Mode & 0xFFF, progressCallback, onDemandAfter: new OnDemandState(Keep: keep));
             }
 

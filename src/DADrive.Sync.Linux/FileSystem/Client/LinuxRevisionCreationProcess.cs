@@ -83,6 +83,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
     public NodeInfo<long> BackupInfo { get; set; } = NodeInfo<long>.Empty();
 
+    /// <summary>The sync folder's shared state: a file held for a program writing it is noted there (see Writers).</summary>
+    public WatchingState? Watching { get; init; }
+
     /// <summary>Where a replaced file is said to have been, in the Trash: in a folder with files on demand, its place on the mount.</summary>
     public Func<string, string>? TrashedPath { get; init; }
 
@@ -316,6 +319,11 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             return;
         }
 
+        // Nor while a program has the file open for writing: it would go on writing into the version replaced, which
+        // goes to the Trash, and nothing it saved from then on would reach the Drive (see Writers). Asked again here, as
+        // the download took its time; and of what came out, below, for a program that opened it in between.
+        Writers.ThrowIfAny(_parent, _finalName, _initialInfo.Id, _logger, Watching);
+
         // Swap, then look at what came out. Between the check above and this point the file may have been
         // edited or replaced; a plain replacing rename would silently destroy that.
         Check(Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE), "rename");
@@ -324,6 +332,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         {
             var replaced = DescribeOriginal(_tempName);
             ThrowIfNotExpected(replaced, _initialInfo);
+            Writers.ThrowIfAny(_parent, _tempName, _initialInfo.Id, _logger, Watching);
 
             if (_onDemandAfter is not null && replaced.Placeholder.HasFlag(PlaceholderState.Partial))
             {

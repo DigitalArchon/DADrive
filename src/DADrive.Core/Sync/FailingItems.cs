@@ -314,6 +314,8 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, an excluded item, or a temporary file). Once they are moved out, it goes to the Trash"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded, StringComparison.Ordinal)
             ? "it stays on this computer because your rules exclude it from sync"
+        : message.Contains(DADrive.Sync.Linux.FileSystem.Writers.Refusal, StringComparison.Ordinal)
+            ? "a program has it open for writing, so the change from the Drive waits until the program closes it; what the program saves meanwhile goes up as an edit of its own"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.MoveNeedsDownload, StringComparison.Ordinal)
             ? "a move on Drive could take online-only files out of sync here. Choose Keep on this computer for the folder"
         : message.Contains(GuardedRemoteFileSystemClientFactory.ExcludedItem, StringComparison.Ordinal)

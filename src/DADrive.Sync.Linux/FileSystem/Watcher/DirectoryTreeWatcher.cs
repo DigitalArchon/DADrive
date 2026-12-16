@@ -770,7 +770,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 // A change made through a further name is reported under the file's own.
                 if ((raw.Mask & ContentMask) != 0 && OwnNameOf(raw.TargetId, directory, name) is { } own)
                 {
-                    Change(own.Directory, own.Name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0);
+                    Change(own.Directory, own.Name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0, closed: (raw.Mask & Libc.FAN_CLOSE_WRITE) != 0);
                 }
             }
             else if (_newFiles.TryGetValue(raw.TargetId, out var newFile))
@@ -800,7 +800,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             }
             else if (!isDirectory && (raw.Mask & ContentMask) != 0)
             {
-                Change(directory, name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0);
+                Change(directory, name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0, closed: (raw.Mask & Libc.FAN_CLOSE_WRITE) != 0);
             }
             else if (isDirectory && (raw.Mask & Libc.FAN_ATTRIB) != 0)
             {
@@ -1333,7 +1333,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _touchedDirectories.Clear();
     }
 
-    private void Change(WatchedDirectory directory, string name, long id, NodeStat stat, bool final)
+    private void Change(WatchedDirectory directory, string name, long id, NodeStat stat, bool final, bool closed)
     {
         var now = Stopwatch.GetTimestamp();
 
@@ -1346,7 +1346,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _recentChanges[id] = new RecentChange(now, directory.Id, name, Pending: false);
-        Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name), Placeholder: stat.Placeholder, Marks: stat.Marks));
+        Emit(new WatcherEvent(WatcherChange.Changed, id, directory.Id, name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, name), Placeholder: stat.Placeholder, Marks: stat.Marks, Closed: closed));
     }
 
     private void FlushTrailingChanges()

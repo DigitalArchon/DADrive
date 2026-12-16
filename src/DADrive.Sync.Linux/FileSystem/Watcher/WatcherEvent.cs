@@ -34,6 +34,7 @@ internal enum WatcherChange
 /// <param name="OldPath">For <see cref="WatcherChange.Moved"/>, the relative path it had before.</param>
 /// <param name="Placeholder">In the store of a folder with files on demand, how a file stands (see OnDemandView).</param>
 /// <param name="Marks">There, its "keep" and "free up space" marks.</param>
+/// <param name="Closed">For <see cref="WatcherChange.Changed"/>, whether a program that had the file open for writing closed it.</param>
 internal readonly record struct WatcherEvent(
     WatcherChange Change,
     long Id = 0,
@@ -45,4 +46,5 @@ internal readonly record struct WatcherEvent(
     string? Path = null,
     string? OldPath = null,
     Proton.Drive.Shared.IO.PlaceholderState Placeholder = Proton.Drive.Shared.IO.PlaceholderState.NoStates,
-    FileAttributes Marks = 0);
+    FileAttributes Marks = 0,
+    bool Closed = false);

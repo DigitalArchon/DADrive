@@ -219,6 +219,18 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "flock", SetLastError = true)]
     public static partial int Flock(int fd, int operation);
 
+    public const int F_SETSIG = 10;
+    public const int F_SETLEASE = 1024;
+    public const int F_RDLCK = 0;
+    public const int F_UNLCK = 2;
+
+    /// <summary>Urgent data on a socket: a signal nothing in DA Drive asks for, so the system ignores it.</summary>
+    public const int SIGURG = 23;
+
+    /// <summary>fcntl with a number for its argument (as F_SETLEASE and F_SETSIG take).</summary>
+    [LibraryImport(LibraryName, EntryPoint = "fcntl", SetLastError = true)]
+    public static partial int Fcntl(int fd, int command, int argument);
+
     [LibraryImport(LibraryName, EntryPoint = "ftruncate64", SetLastError = true)]
     public static partial int FTruncate(int fd, long length);
 

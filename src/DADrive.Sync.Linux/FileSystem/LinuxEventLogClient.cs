@@ -358,6 +358,16 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 
         LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<long>(entries));
 
+        // A file whose change from the Drive waited for a program writing it: closed now, after the engine has heard of
+        // what the program saved, so that it is tried again together with that (see Writers).
+        foreach (var closed in events)
+        {
+            if (closed is { Change: WatcherChange.Changed, IsDirectory: false, Closed: true, Id: not 0 })
+            {
+                _watchingState?.ClosedAfterWriting(closed.Id);
+            }
+        }
+
         if (events.Any(e => e.Change == WatcherChange.Failed))
         {
             OnWatchingFailed(watcher);

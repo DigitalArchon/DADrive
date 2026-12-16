@@ -340,6 +340,10 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             ThrowIfIdentityMismatch(original.Id, info.Id);
             ThrowIfMetadataMismatch(original, info);
 
+            // Not fetched at all while a program has the file open for writing: it could not be put in place before the
+            // program closes it (see Writers), and each try would fetch it whole again.
+            Writers.ThrowIfAny(parent, name, original.Id, _loggerFactory.CreateLogger<LinuxFileSystemClient>(), _watchingState);
+
             var finalInfo = info.Copy().WithSize(size).WithLastWriteTimeUtc(lastWriteTime);
 
             // The new version keeps the permissions of the file it replaces; one that replaces a document's placeholder
@@ -481,6 +485,13 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
                 throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.Excluded, FileSystemErrorCode.UnauthorizedAccess, info.Id);
         }
 
+        // A file a program has open for writing stays until it is closed: taken to the Trash, the program would go on
+        // writing into it there, and what it saved would never reach the Drive (see Writers).
+        if (stat.Kind == NodeKind.File)
+        {
+            Writers.ThrowIfAny(parent, name, stat.Id, _loggerFactory.CreateLogger<LinuxFileSystemClient>(), _watchingState);
+        }
+
         if (_onDemand is not null && DeleteOnDemand(parent, parentStat, name, stat, info, cancellationToken))
         {
             return Task.CompletedTask;
@@ -500,8 +511,16 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
             Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
             if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced,
-                onDemand: _onDemand is not null, exclude: exclude, relative: relative), info.Id) is { } found)
+                onDemand: _onDemand is not null, exclude: exclude, relative: relative, writing: id => _watchingState?.HeldForWriters(id)), info.Id) is { } found)
             {
+                if (found == Writers.Found)
+                {
+                    // Gone to the Trash whole, the folder would take the file the program writes into with it (see Writers).
+                    _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning(Writers.Logged);
+
+                    throw DADrive.Sync.Safety.Refusal.Of(Writers.Refusal, FileSystemErrorCode.SharingViolation, info.Id);
+                }
+
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive as it is", found);
 
                 // This error code makes the engine leave its records alone and try again later; a change found in it
@@ -905,6 +924,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
                 onDemandAfter)
             {
                 TrashedPath = _onDemand is null ? null : TrashedPath,
+                Watching = _watchingState,
             };
         }
         catch
