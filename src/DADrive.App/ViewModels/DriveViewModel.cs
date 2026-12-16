@@ -877,7 +877,11 @@ public sealed partial class DriveViewModel : PageViewModel
         InTrash = false;
         if (!InShared)
         {
-            _ownPath = [.. Path];
+            // Moving between Computers and the sharing views must preserve the way back to My files.
+            if (!AwayFromMyFiles)
+            {
+                _ownPath = [.. Path];
+            }
             Path.Clear();
             Path.Add(new Crumb(SharedRoot, "Shared with me"));
         }

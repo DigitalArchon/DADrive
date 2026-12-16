@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using DADrive.App.ViewModels;
 using DADrive.App.Views;
 using DADrive.Ipc;
@@ -47,6 +49,17 @@ public sealed class MediaScreenTests
         await drive.ShowComputersCommand.ExecuteAsync(null);
         Assert.True(drive.AtComputers);
         Assert.False(drive.CanWriteHere);
+        await drive.ShowMyFilesCommand.ExecuteAsync(null);
+        Assert.Equal("place", drive.CurrentId);
+
+        await drive.ShowComputersCommand.ExecuteAsync(null);
+        await drive.ShowSharedCommand.ExecuteAsync(null);
+        Assert.True(drive.InSharedTop);
+        await drive.ShowMyFilesCommand.ExecuteAsync(null);
+        Assert.Equal("place", drive.CurrentId);
+
+        await drive.ShowSharedByMeCommand.ExecuteAsync(null);
+        await drive.ShowSharedCommand.ExecuteAsync(null);
         await drive.ShowMyFilesCommand.ExecuteAsync(null);
         Assert.Equal("place", drive.CurrentId);
     });
@@ -234,6 +247,38 @@ public sealed class MediaScreenTests
         Assert.Equal(8, drive.Transfers.Count);
         drive.Update(service.State with { Transfers = [] });
         Assert.Null(drive.MoreTransfers);
+        return Task.CompletedTask;
+    });
+
+    [Theory]
+    [InlineData(760)]
+    [InlineData(1040)]
+    public Task Detailed_progress_leaves_room_to_cancel_and_confirm(int width) => Headless.RunAsync(() =>
+    {
+        var transfer = new TransferInfo(1, "archive.zip", TransferDirection.Download, ActivityStatus.InProgress,
+            0.4, null, File: new FileProgress(52L << 30, false, 180000), Pause: PauseState.Running);
+        var service = new FakeService { State = FakeService.Busy() with { Transfers = [transfer] } };
+        var (window, model) = Headless.Open(service);
+        try
+        {
+            window.Width = width;
+            model.SelectedPage = model.Drive;
+            var row = Assert.Single(model.Drive.Transfers);
+            CheckButton("Cancel");
+            row.CancelCommand.Execute(null);
+            CheckButton("Stop");
+            CheckButton("Keep");
+
+            void CheckButton(string caption)
+            {
+                Headless.Settle();
+                var button = window.GetVisualDescendants().OfType<Button>().Single(b =>
+                    b.IsEffectivelyVisible && b.DataContext == row && Equals(b.Content, caption));
+                var right = button.TranslatePoint(new Point(button.Bounds.Width, 0), window)!.Value.X;
+                Assert.True(button.Bounds.Width > 0 && right <= window.Bounds.Width, $"{caption} at {right} in a {width} pixel window");
+            }
+        }
+        finally { window.Close(); }
         return Task.CompletedTask;
     });
 
