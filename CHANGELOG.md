@@ -175,6 +175,15 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   for good from DA Drive's trash page, leaving the folder with no header on the Drive. It is now deleted only
   once the folder has a header in place again; until then it can only be restored.
 
+### Known
+
+- Rarely, a file edited here stays unsynced: the folder does not show as up to date, and the file is tried again
+  every minute and fails each time. Nothing is lost; the file on the Drive and the one here are the same. It
+  happens when the Drive reports an uploaded edit back in the fraction of a second before Proton's sync engine
+  has recorded the upload as done, so that the engine takes its own upload for an edit made elsewhere. It is in
+  Proton's engine (their own app has it too) and is not fixed yet. New files are not affected. The manual says
+  more under **What is not done yet**.
+
 ## [1.2.0-beta.1] - 2026-12-14
 
 The first beta of 1.2: archives, a folder of this computer copied to your Drive and updated when you say, plain or
