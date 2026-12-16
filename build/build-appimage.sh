@@ -157,8 +157,10 @@ if ! $image_only && { [ -z "$RUNTIME_URL" ] || [ -z "$RUNTIME_SHA256" ]; }; then
 fi
 runtime="$root/build/cache/appimage-runtime-$RUNTIME_VERSION-x86_64"
 
-# The runtime packs pinned in build/toolchain.lock, as id/version.
+# The runtime packs pinned in build/toolchain.lock, as id/version; and the compiler pack the app is compiled with ahead
+# of time.
 pinned_packs=$(printf '%s\n' "$RUNTIME_PACKS" | sed -n 's/^\([^=]*\)=.*/\1/p' | LC_ALL=C sort)
+compiler_packs=$(printf '%s\n' "$COMPILER_PACKS" | sed -n 's/^\([^=]*\)=.*/\1/p' | LC_ALL=C sort)
 
 # With the network: what the build needs from outside, and nothing else. The packages DA Drive's lock files pin, and
 # those of Proton's engine, which is compiled with it; the runtime packs; the AppImage runtime (checked against its
@@ -172,7 +174,7 @@ if [ "${DADRIVE_STEP:-}" = fetch ]; then
     [ "${#locks[@]}" -gt 0 ] || { echo "error: no lock files found in src and build/nuget-locks/windows-drive" >&2; exit 1; }
     locks=("${locks[@]/#/$root/}")
     # shellcheck disable=SC2086 # one pack per word
-    "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs
+    "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs $compiler_packs
     if ! $image_only && [ ! -f "$runtime" ]; then
         mkdir -p "$root/build/cache"
         # With a hard limit and a fixed number of attempts (build/retry.sh), and cut off if it stalls (a minute under
@@ -232,10 +234,12 @@ publish() {
         -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
         "-p:PathMap=$root=/dadrive" "-p:SourceDigest=$source_digest" \
         "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets" \
-        -p:RestoreLockedMode=$locked -p:NuGetAudit=false -o "$2" -v q -nologo
+        -p:RestoreLockedMode=$locked -p:NuGetAudit=false -o "$2" -v q -nologo "${@:3}"
 }
 
-publish DADrive.App "$lib/app"
+# The app compiled ahead of time (ReadyToRun): its window then opens in about half the time, without compiling its code
+# first. The output is the same, byte for byte, from build to build.
+publish DADrive.App "$lib/app" -p:PublishReadyToRun=true
 publish DADrive.Daemon "$lib/daemon"
 
 # The runtime packs published must be exactly those pinned, each by the hash NuGet recorded when it downloaded it.
@@ -252,6 +256,24 @@ for pack in $published_packs; do
     recorded=$(cat "$packages/$id/$pack_version/$id.$pack_version.nupkg.sha512" 2>/dev/null || true)
     if ! printf '%s\n' "$RUNTIME_PACKS" | command grep -qxF "$pack=$recorded"; then
         echo "error: the runtime pack $pack does not have the hash pinned in build/toolchain.lock" >&2
+        exit 1
+    fi
+done
+
+# So must the compiler pack the app was compiled with: its restore records it among the packs it downloaded, each name
+# with its version on the line after.
+used_compilers=$(command grep -A1 '"name": "Microsoft\.NETCore\.App\.Crossgen2\.' "$root/src/DADrive.App/obj/project.assets.json" \
+    | sed -n 's/.*"name": "\([^"]*\)".*/\1/p; s/.*"version": "\[\([^],]*\)[],].*/\1/p' | paste -d/ - - | tr 'A-Z' 'a-z' | LC_ALL=C sort -u)
+if [ "$used_compilers" != "$compiler_packs" ]; then
+    echo "error: the compiler pack the app was compiled with is not the one pinned in build/toolchain.lock:" >&2
+    diff <(printf '%s\n' "$compiler_packs") <(printf '%s\n' "$used_compilers") | sed -n 's/^</  pinned, not used:/p; s/^>/  used, not pinned:/p' >&2
+    exit 1
+fi
+for pack in $used_compilers; do
+    id=${pack%/*} pack_version=${pack#*/}
+    recorded=$(cat "$packages/$id/$pack_version/$id.$pack_version.nupkg.sha512" 2>/dev/null || true)
+    if ! printf '%s\n' "$COMPILER_PACKS" | command grep -qxF "$pack=$recorded"; then
+        echo "error: the compiler pack $pack does not have the hash pinned in build/toolchain.lock" >&2
         exit 1
     fi
 done

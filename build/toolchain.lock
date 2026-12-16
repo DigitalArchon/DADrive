@@ -17,6 +17,13 @@ microsoft.netcore.app.runtime.linux-x64/10.0.15=Ak6y3EEqwNT/ZL5WEAoGbjxju8MisXpn
 microsoft.aspnetcore.app.runtime.linux-x64/10.0.15=OY9hawrAFEnh1F0lbKMAcXRATMTPOoMDWwa2S23E0MPptyLgGcBVQeFEh3Xa2B3SMHlBDYpjKJAbokrJXamfow==
 "
 
+# The compiler the app's code is compiled with ahead of time (ReadyToRun), for the runtime packs' version, as NuGet
+# records it when it downloads it, the same way. Compiled so, the window opens in about half the time: it no longer
+# compiles its code first (docs/idle-memory.md). The service is not: it starts once, at login, and is no faster after.
+COMPILER_PACKS="
+microsoft.netcore.app.crossgen2.linux-x64/10.0.15=gkB3UfLLb/+9KAb1/YK56HRKoieFkj9MTZBTLn0GRVrCx5WkoogVSKfIpIoxOWf0LJ1QbgrT6GOv+jueFAPKhg==
+"
+
 # The Dolphin plugin (build/build-dolphin-plugin.sh) is built in a container: Debian 13's image by digest, and its
 # packages as Debian's archive had them on this date (snapshot.debian.org), each at the version given.
 DOLPHIN_IMAGE=docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
