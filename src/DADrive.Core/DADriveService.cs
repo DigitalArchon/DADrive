@@ -2797,6 +2797,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private bool IsIncomplete(int folderId) =>
         _failing.Describe(folderId) is not null
+        || WaitingForWritersIn(folderId) is not null
         || _listingFailures.Any(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
         || (_engines.TryGetValue(folderId, out var engine) && engine.HasUnreadable);
 
@@ -6772,6 +6773,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_failing.Describe(folderId) is { } notSynced)
         {
             parts.Add(notSynced);
+        }
+
+        if (WaitingForWritersIn(folderId) is { } writing)
+        {
+            parts.Add(writing);
         }
 
         var failing = _listingFailures

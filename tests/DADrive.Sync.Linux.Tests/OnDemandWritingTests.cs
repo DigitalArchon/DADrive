@@ -22,12 +22,14 @@ public sealed class OnDemandWritingTests
         store.NoteWriting(5, open: false);
         Assert.Equal(0, asked);
 
-        // An upload refused while it was open: tried again at its close, once.
+        // An upload refused while it was open: tried again at its close, once. Looking whether it is written (the
+        // download cache does, before it frees a file) is not an upload refused.
         store.NoteWriting(6, open: true);
         store.NoteWriting(7, open: true);
-        Assert.True(store.IsBeingWritten(6));
-        Assert.True(store.IsBeingWritten(6));
-        Assert.False(store.IsBeingWritten(8));
+        Assert.True(store.IsBeingWritten(7));
+        Assert.True(store.HoldsUpload(6, "a/six"));
+        Assert.True(store.HoldsUpload(6, "a/six"));
+        Assert.False(store.HoldsUpload(8, "eight"));
         store.NoteWriting(7, open: false);
         Assert.Equal(0, asked);
         store.NoteWriting(6, open: false);
@@ -38,11 +40,58 @@ public sealed class OnDemandWritingTests
 
         // The mount ended with one refused still open: what it said is open is not any more.
         store.NoteWriting(9, open: true);
-        Assert.True(store.IsBeingWritten(9));
+        Assert.True(store.HoldsUpload(9, "nine"));
         store.ForgetWriting();
         Assert.Equal(2, asked);
         Assert.False(store.IsBeingWritten(9));
         store.ForgetWriting();
         Assert.Equal(2, asked);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private long _ticks = 1;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks;
+
+        public void Pass(TimeSpan time) => _ticks += time.Ticks;
+    }
+
+    /// <summary>
+    /// Review of 16 December, B2: a file a program kept open for writing for more than two minutes was uploaded as it
+    /// was then, perhaps half written, and could be called synced; and the download cache could free it. It waits for as
+    /// long as the program has it open, and after two minutes the folder names it, so that it is not unsynced unsaid.
+    /// </summary>
+    [Fact]
+    public void A_file_open_for_writing_waits_for_its_close_however_long_and_is_named_after_a_while()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var store = new OnDemandStore(folder.Path, NullLogger.Instance) { Time = clock };
+        var held = 0;
+        store.UploadHeld += () => held++;
+
+        store.NoteWriting(5, open: true);
+        store.NoteWriting(6, open: true);
+        Assert.True(store.HoldsUpload(5, Path.Combine(store.StorePath, "logs/app.log")));
+        Assert.True(store.HoldsUpload(5, Path.Combine(store.StorePath, "logs/app.log")));
+        Assert.Equal(1, held);
+        clock.Pass(OnDemandStore.UsualWritingNamedAfter - TimeSpan.FromSeconds(1));
+        Assert.Empty(store.WaitingForWriters());
+
+        // Named after two minutes; still held after a day. One whose upload was never tried is not named.
+        clock.Pass(TimeSpan.FromSeconds(1));
+        Assert.Equal(["logs/app.log"], store.WaitingForWriters());
+        clock.Pass(TimeSpan.FromDays(1));
+        Assert.True(store.IsBeingWritten(5));
+        Assert.True(store.HoldsUpload(5, "logs/app.log"));
+        Assert.Equal(["logs/app.log"], store.WaitingForWriters());
+
+        // Closed: let go, and no longer named.
+        store.NoteWriting(5, open: false);
+        Assert.False(store.IsBeingWritten(5));
+        Assert.Empty(store.WaitingForWriters());
     }
 }

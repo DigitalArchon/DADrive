@@ -247,6 +247,55 @@ public sealed class OnDemandFolderTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 16 December, B2: a file a program kept open for writing in a folder with files on demand was uploaded
+    /// after two minutes, as it was then (perhaps half written), and meanwhile the folder called it one this computer
+    /// does not allow to be read. It waits for its close, however long, and the folder names it, as waiting for the
+    /// program, once it has waited a while. Closed, it goes up.
+    /// </summary>
+    [Fact]
+    public async Task A_file_kept_open_for_writing_is_named_while_it_waits_and_goes_up_once_closed()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        service.WritingNamedAfter = TimeSpan.FromSeconds(1);
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "log.txt"), "first line\n");
+        service.StartUpload(Path.Combine(sources, "log.txt"), remote);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1, "the upload");
+
+        var shown = _drive.Folder.Combine("Drive");
+        await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var log = Path.Combine(shown, "log.txt");
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(log),
+            "the folder mounted, with the Drive's file");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // A program keeps it open, as a log is kept: the engine tries to upload it, and it waits.
+        var writer = new FileStream(log, FileMode.Append, FileAccess.Write);
+        try
+        {
+            await writer.WriteAsync("second line\n"u8.ToArray(), Ct);
+            await writer.FlushAsync(Ct);
+            await _drive.WaitUntilAsync(
+                () => service.GetState().Folders.Single().NotSynced?.Contains("A file here is not synced yet: log.txt is open for writing in a program, and goes up once the program closes it.", StringComparison.Ordinal) == true,
+                () => $"the file named as waiting for its program (the folder says: {service.GetState().Folders.Single().NotSynced})");
+            var folder = service.GetState().Folders.Single();
+            Assert.DoesNotContain("does not allow", folder.NotSynced, StringComparison.Ordinal);
+            Assert.Equal(FolderStatus.Incomplete, folder.Status);
+            Assert.Equal("first line\n".Length, (await service.ListDriveAsync(remote, Ct)).Single().Size);
+        }
+        finally
+        {
+            await writer.DisposeAsync();
+        }
+
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Single().Size == "first line\nsecond line\n".Length, "the file up, once closed");
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is null, "nothing more said of it");
+    }
+
+    /// <summary>
     /// Review of 16 December, A6 and B1: the answer for a program held was given before it was written down, so a list
     /// full already (a hundred programs) dropped it without a word, and a settings file that could not be written lost
     /// it once the program had been let through. It is kept first, and the program answered only then: else the

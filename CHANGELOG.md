@@ -125,6 +125,12 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - **Settings said "You have changes that are not saved" for good once a program had been allowed or blocked**, and
   then no longer showed settings changed elsewhere. Settings now lists the programs DA Drive keeps an answer for
   (Files on demand, **Programs remembered**), each with **Forget**, and they count for nothing else.
+- **A file kept open for writing in a folder with files on demand went up after two minutes**, as it was then,
+  perhaps half written, and its folder could then say it was synced; until then the folder called it a file "this
+  computer does not allow to be read or changed". It now waits until the program has closed it, however long, and
+  after two minutes the folder's card names it as waiting for the program. A file held as damaged was called "not
+  allowed" the same way: Proton's engine passed on only the kind of failure when a file could not be read for its
+  upload, and now says why (engine patch 43).
 - **`dadrive pause` and `dadrive resume` said nothing of the folders done when one failed.** A folder that could not
   be paused stopped the command with its error alone, so what became of the folders before it was not said; and a
   pause that took the sync engine more than five seconds to carry out was "not answered in time" though it was made.

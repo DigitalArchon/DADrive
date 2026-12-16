@@ -1,0 +1,44 @@
+# DA Drive: a file that could not be opened for its upload is told of with why, where the file system said why.
+#
+# When the file system client refuses to give the engine a file to upload, Proton's engine told the activity list
+# only the kind of failure (FileSystemErrorCode), not why, though it tells why for every failure of the upload itself
+# (NotifyingExecutionStep.WithSyncActivity). DA Drive refuses there with words of its own: a file held as damaged
+# until the user chooses Restore or Keep, a file a program is still writing in a folder with files on demand. Those
+# came out as the plain kind ("UnauthorizedAccess"), which DA Drive can only call "not allowed": a file waiting for the
+# program that writes it was named in its folder as one this computer does not allow to be read.
+#
+# The reason is now taken as for the upload's own failures (GetErrorInfo: the words only where the client marked them
+# as said with authority) and passed with the kind. Nothing else changes: what is retried, skipped or failed is as
+# before. Proton may do this themselves: when moving to a newer engine, check, and drop this patch if they do
+# (DADrive.Core.Tests OnDemandFolderTests, the "kept open for writing" test, says).
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/NotifyingExecutionStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/NotifyingExecutionStep.cs
+@@ -77,6 +77,9 @@
+             // We report all failures to obtain source revision, even though some of them are transient
+             var syncActivity = operation.GetSyncActivityItem(nodeInfo, destinationInfo, stage: SyncActivityStage.Preparation);
+ 
++            // DA Drive: with why, where the file system said why with authority (as for a failure of the operation itself).
++            var (_, errorMessage) = exception.GetErrorInfo();
++
+             if (ex.ErrorCode is FileSystemErrorCode.Unknown)
+             {
+                 _errorCounter.Add(ErrorScope.ItemOperation, exception);
+@@ -86,7 +89,7 @@
+             {
+                 case FileSystemErrorCode.SharingViolation:
+                     _syncActivity.OnProgress(syncActivity, Progress.Zero);
+-                    _syncActivity.OnWarning(syncActivity, ex.ErrorCode);
++                    _syncActivity.OnWarning(syncActivity, ex.ErrorCode, errorMessage);
+                     break;
+ 
+                 case FileSystemErrorCode.LastWriteTimeTooRecent:
+@@ -95,7 +98,7 @@
+ 
+                 default:
+                     _syncActivity.OnProgress(syncActivity, Progress.Zero);
+-                    _syncActivity.OnFailed(syncActivity, ex.ErrorCode);
++                    _syncActivity.OnFailed(syncActivity, ex.ErrorCode, errorMessage);
+                     break;
+             }
+ 

@@ -466,8 +466,10 @@ on this computer, stays the default.
   renames and deletions are made on the Drive too (deletions to your Drive's trash, and many at
   once are held for your answer, as always). A file replaced whole (as a shell's `>` does) is
   not downloaded first; one a program opens to change in place is. A file a program still has
-  open for writing goes up once it is closed (or after two minutes, for a program that keeps a
-  file open), never half written. A newer version from the Drive, or a removal on the Drive,
+  open for writing goes up once the program has closed it, however long that takes, so that it
+  never goes up half written. After two minutes its folder's card names it as not synced yet,
+  waiting for the program: one that keeps a file open for good (a log, a database) holds its
+  upload until the program ends. A newer version from the Drive, or a removal on the Drive,
   waits until it is closed (see [Keeping your files safe](#keeping-your-files-safe)).
 - **Move to Trash** is not offered there: your file manager (Files, Nemo, Dolphin) says the item
   cannot be moved to the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
@@ -2846,6 +2848,8 @@ in numbers. It names no files, no folders and not your account.
       downloads available while the local move waits.
   42. not deleting a folder while a file that was in it is on its way out of it, to be made
       anew elsewhere (a fault of Proton's own: see below).
+  43. saying why a file could not be read for its upload, where DA Drive held it (a file held
+      as damaged, or still being written): only the kind of failure was passed on.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;

@@ -129,7 +129,9 @@ public sealed partial class DADriveService
                     IsExcluded = rules is null ? null : rules.IsExcluded,
                     CheckMove = (move, token) => CheckMove(folder, made!, rules, move, token),
                     LimitDownloads = () => _settings.CacheGiB > 0,
+                    WritingNamedAfter = WritingNamedAfter,
                 };
+                made.UploadHeld += OnUploadHeldForWriters;
                 _stores[folder.Id] = store;
             }
             else if (content is not null)
@@ -140,6 +142,22 @@ public sealed partial class DADriveService
             return store;
         }
     }
+
+    /// <summary>How long an upload waits for a program writing the file before the folder names it (<see cref="OnDemandStore.WritingNamedAfter"/>; tests: their own).</summary>
+    internal TimeSpan WritingNamedAfter { get; set; } = OnDemandStore.UsualWritingNamedAfter;
+
+    /// <summary>An upload waits for a program writing the file: the folder's card names it once it has waited a while.</summary>
+    private void OnUploadHeldForWriters() =>
+        _ = Task.Delay(WritingNamedAfter + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(
+            _ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+
+    /// <summary>What the folder says of files whose upload waits for the program that writes them; null if none has waited long. Under <see cref="_lock"/>.</summary>
+    private string? WaitingForWritersIn(int folderId) =>
+        _stores.TryGetValue(folderId, out var store) && store.WaitingForWriters() is { Count: > 0 } waiting
+            ? waiting.Count == 1
+                ? $"A file here is not synced yet: {waiting[0]} is open for writing in a program, and goes up once the program closes it."
+                : $"{(waiting.Count >= 100 ? "100 or more" : waiting.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))} files here are not synced yet, {waiting[0]} among them: programs have them open for writing, and each goes up once closed."
+            : null;
 
     private OnDemandInfo? OnDemandInfoOf(SyncFolder folder)
     {

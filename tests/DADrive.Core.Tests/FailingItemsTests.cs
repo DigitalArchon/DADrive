@@ -20,6 +20,21 @@ public sealed class FailingItemsTests
         Assert.Null(failing.WhyFailing(1, "Scans/More", isFolder: true));
     }
 
+    /// <summary>
+    /// Review of 16 December, B2: a file whose upload waits for the program writing it (in a folder with files on
+    /// demand) was named at once as one "this computer does not allow to be read or changed". It is not a failure:
+    /// the folder names it, as waiting for the program, once it has waited a while.
+    /// </summary>
+    [Fact]
+    public void A_file_waiting_for_the_program_writing_it_is_not_called_unreadable()
+    {
+        var failing = new FailingItems(new ManualTime());
+        var refusal = DADrive.Sync.Safety.Refusal.Of(DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandStore.StillWrittenRefusal, NotAllowed, 7L).Message;
+        failing.Record(1, "logs/app.log", failed: true, ended: true, NotAllowed, refusal, toDrive: true);
+        Assert.Null(failing.Describe(1));
+        Assert.Null(failing.WhyFailing(1, "logs/app.log", isFolder: false));
+    }
+
     [Fact]
     public void An_item_that_fails_for_a_lasting_reason_is_told_of_until_it_is_synced()
     {

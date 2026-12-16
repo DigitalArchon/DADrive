@@ -229,36 +229,56 @@ public sealed class OnDemandStore
 
     // ---- Files being written through the mount ----------------------------------------------------------------------
 
-    /// <summary>How long a file open for writing is not uploaded: a program may keep a file open for good (a log).</summary>
-    public static readonly TimeSpan WritingHeldAtMost = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// How long a file is held from its upload, while a program has it open for writing, before the folder names it as
+    /// not synced (waiting for the program to close it). It is held for as long as the program has it open: a file
+    /// uploaded meanwhile could be uploaded half written, and called synced (review of 16 December, B2: it was let go
+    /// after these two minutes, for a program that keeps a file open for good, as a log).
+    /// </summary>
+    public TimeSpan WritingNamedAfter { get; init; } = UsualWritingNamedAfter;
 
-    /// <summary>Files open for writing through the mount, by inode: since when, and whether an upload was refused for it.</summary>
-    private readonly Dictionary<ulong, (DateTime Since, bool Refused)> _writing = [];
+    /// <summary>See <see cref="WritingNamedAfter"/>.</summary>
+    public static readonly TimeSpan UsualWritingNamedAfter = TimeSpan.FromMinutes(2);
+
+    /// <summary>What the engine is told of a file whose upload waits for the program that writes it.</summary>
+    public const string StillWrittenRefusal = "It is still being written: it goes up once the program that writes it has closed it.";
+
+    /// <summary>The clock for <see cref="WritingNamedAfter"/> (tests: their own); its timestamps never go back.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// Told when a file whose upload was refused while a program wrote it is no longer open for writing: the upload is
-    /// to be tried again now (the engine tries a refused one again only when asked). Not told of a file nothing was
-    /// refused for: its close is a change the watcher reports, and it goes up as any changed file does.
+    /// Files open for writing through the mount, by inode: since when (a timestamp of <see cref="Time"/>), and, once an
+    /// upload of it was held, where it is in the folder.
+    /// </summary>
+    private readonly Dictionary<ulong, (long Since, string? Held)> _writing = [];
+
+    /// <summary>
+    /// Told when a file whose upload was held while a program wrote it is no longer open for writing: the upload is to
+    /// be tried again now (the engine tries a refused one again only when asked). Not told of a file nothing was held
+    /// for: its close is a change the watcher reports, and it goes up as any changed file does.
     /// </summary>
     public event Action? WritingEnded;
+
+    /// <summary>Told when an upload is first held for a file being written: in <see cref="WritingNamedAfter"/>, it is named.</summary>
+    public event Action? UploadHeld;
 
     /// <summary>The mount says a program opened a file for writing (or closed the last such), by its inode number.</summary>
     public void NoteWriting(ulong inode, bool open)
     {
-        bool refused;
+        bool held;
         lock (_writing)
         {
             if (open)
             {
-                _writing.TryAdd(inode, (DateTime.UtcNow, false));
+                _writing.TryAdd(inode, (Time.GetTimestamp(), null));
 
                 return;
             }
 
-            refused = _writing.Remove(inode, out var was) && was.Refused;
+            held = _writing.Remove(inode, out var was) && was.Held is not null;
         }
 
-        if (refused)
+        if (held)
         {
             WritingEnded?.Invoke();
         }
@@ -267,36 +287,70 @@ public sealed class OnDemandStore
     /// <summary>The mount ended: what it said is open is not any more.</summary>
     public void ForgetWriting()
     {
-        bool refused;
+        bool held;
         lock (_writing)
         {
-            refused = _writing.Values.Any(w => w.Refused);
+            held = _writing.Values.Any(w => w.Held is not null);
             _writing.Clear();
         }
 
-        if (refused)
+        if (held)
         {
             WritingEnded?.Invoke();
         }
     }
 
-    /// <summary>
-    /// Whether a program has a file open for writing through the mount (and has not for long): it is not uploaded yet.
-    /// Asked for an upload, which is refused when so: that is kept, so that its close has the upload tried again.
-    /// </summary>
+    /// <summary>Whether a program has a file open for writing through the mount.</summary>
     public bool IsBeingWritten(long id)
     {
-        var inode = InodeOf(id);
         lock (_writing)
         {
-            if (!_writing.TryGetValue(inode, out var writing) || DateTime.UtcNow - writing.Since >= WritingHeldAtMost)
+            return _writing.ContainsKey(InodeOf(id));
+        }
+    }
+
+    /// <summary>
+    /// Whether an upload of a file is to wait, a program having it open for writing through the mount: for as long as
+    /// it has (see <see cref="WritingNamedAfter"/>). Kept, with where the file is (<paramref name="path"/>, in the
+    /// folder), so that its close has the upload tried again, and so that the folder can name it meanwhile.
+    /// </summary>
+    public bool HoldsUpload(long id, string path)
+    {
+        bool first;
+        lock (_writing)
+        {
+            var inode = InodeOf(id);
+            if (!_writing.TryGetValue(inode, out var writing))
             {
                 return false;
             }
 
-            _writing[inode] = writing with { Refused = true };
+            // The engine gives the path in full, in the store: where it is in the folder is what is said.
+            first = writing.Held is null;
+            _writing[inode] = writing with { Held = path.StartsWith(StorePath + "/", StringComparison.Ordinal) ? path[(StorePath.Length + 1)..] : path };
+        }
 
-            return true;
+        if (first)
+        {
+            UploadHeld?.Invoke();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The files whose upload has waited for a program that writes them for <see cref="WritingNamedAfter"/> or more,
+    /// where they are in the folder, the longest first; at most <paramref name="most"/>.
+    /// </summary>
+    public IReadOnlyList<string> WaitingForWriters(int most = 100)
+    {
+        lock (_writing)
+        {
+            return [.. _writing.Values
+                .Where(w => w.Held is not null && Time.GetElapsedTime(w.Since) >= WritingNamedAfter)
+                .OrderBy(w => w.Since)
+                .Select(w => w.Held!)
+                .Take(most)];
         }
     }
 

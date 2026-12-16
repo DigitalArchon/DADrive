@@ -228,11 +228,11 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
                 stat = OnDemand.OnDemandView.Of(file, stat);
                 ThrowIfNotHere(stat, info.Id);
 
-                // Nor one a program still writes into through the mount: it goes up once closed (or after a while, as a
-                // program may keep a file open for good). Its close is a change the watcher reports.
-                if (_onDemand.IsBeingWritten(stat.Id))
+                // Nor one a program still writes into through the mount: it goes up once closed, never half written.
+                // Its close has it tried again; meanwhile, after a while, the folder names it.
+                if (_onDemand.HoldsUpload(stat.Id, info.Path is { Length: > 0 } path ? path : info.Name))
                 {
-                    throw DADrive.Sync.Safety.Refusal.Of("It is still being written: it goes up once the program that writes it has closed it.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                    throw DADrive.Sync.Safety.Refusal.Of(OnDemand.OnDemandStore.StillWrittenRefusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
                 }
             }
 
