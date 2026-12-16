@@ -8,6 +8,32 @@ namespace DADrive.Core.Tests;
 public sealed class PrivateMediaTests : HostileServerTestsBase
 {
     [Fact]
+    public async Task Reopening_after_an_interrupted_private_save_cleans_only_its_unpublished_parts()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        const string password = "on this computer";
+        await service.PrivatePhotosAsync(new("create", password), Ct);
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(Drive.Keyring, Drive.Paths.VaultDirectory,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        var catalog = Assert.Single(Directory.GetFiles(Drive.Paths.VaultDirectory, "private-photo-*-catalog.bin"));
+        var prefix = Path.GetFileName(catalog)[..^"catalog.bin".Length];
+        var id = Guid.NewGuid();
+        var part = $"{prefix}{id:N}-0";
+        var other = $"{prefix}{Guid.NewGuid():N}-0";
+        vault.Write(prefix + "pending", id.ToByteArray());
+        vault.Write(part, [1]);
+        vault.Write(other, [2]);
+
+        await Assert.ThrowsAsync<ServiceException>(() => service.PrivatePhotosAsync(new("open", "another password"), Ct));
+        Assert.NotNull(vault.Read(part));
+        service.AlbumRetryAfter = TimeSpan.Zero;
+        Assert.Empty((await service.PrivatePhotosAsync(new("open", password), Ct)).Photos);
+        Assert.Null(vault.Read(part));
+        Assert.Null(vault.Read(prefix + "pending"));
+        Assert.NotNull(vault.Read(other));
+    }
+
+    [Fact]
     public async Task Clearing_the_cache_retires_pending_writes_even_if_enabled_again()
     {
         var vault = await DADrive.Secrets.SecretVault.OpenAsync(Drive.Keyring, Drive.Paths.VaultDirectory,
@@ -130,6 +156,14 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
         // That refused save left none of its parts behind: only the one photo's, and the catalog.
         var parts = Directory.GetFiles(Drive.Paths.VaultDirectory, "private-photo-*");
         Assert.Equal(3, parts.Length);
+        // A crash after publication but before removing the pending marker must preserve the whole photo.
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(Drive.Keyring, Drive.Paths.VaultDirectory,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        var catalog = Assert.Single(parts, name => name.EndsWith("-catalog.bin", StringComparison.Ordinal));
+        var pending = Path.GetFileName(catalog)[..^"catalog.bin".Length] + "pending";
+        vault.Write(pending, Guid.ParseExact(local.Id, "N").ToByteArray());
+        Assert.Equal(local.Id, Assert.Single((await service.PrivatePhotosAsync(new("open", password), Ct)).Photos).Id);
+        Assert.Null(vault.Read(pending));
         var offline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Drive.Proton.HoldAnswer = _ => offline.Task;
         try

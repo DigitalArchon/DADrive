@@ -7,6 +7,7 @@ using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
 using DADrive.Secrets;
+using Microsoft.Extensions.Logging;
 
 namespace DADrive.Core;
 
@@ -86,6 +87,7 @@ public sealed partial class DADriveService
         if (!await _album.WaitAsync(0, token).ConfigureAwait(false)) throw new ServiceException("An album operation is already running.");
         var prefix = "private-photo-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.AccountId)))[..32] + "-";
         var catalog = prefix + "catalog";
+        var pending = prefix + "pending";
         byte[]? key = null;
         void Check()
         {
@@ -109,6 +111,7 @@ public sealed partial class DADriveService
             List<KeptPhoto> photos = create ? [] :
                 JsonSerializer.Deserialize<List<KeptPhoto>>(Decrypt(catalog, stored!.AsSpan(16))) ?? throw new InvalidDataException();
             Check();
+            if (request.Action is "open" or "save" or "remove") FinishInterruptedWrite();
             switch (request.Action)
             {
                 case "create": Publish(); break;
@@ -130,9 +133,11 @@ public sealed partial class DADriveService
                     break;
                 case "remove":
                     var photo = Find();
+                    vault.Write(pending, Guid.ParseExact(photo.Info.Id, "N").ToByteArray());
                     photos.Remove(photo);
                     Publish();
                     vault.DeleteAll(prefix + photo.Info.Id + "-");
+                    ForgetPending();
                     break;
                 default: throw new ServiceException("Unknown private photo action.");
             }
@@ -140,6 +145,33 @@ public sealed partial class DADriveService
             return new PrivatePhotoReply([.. photos.Select(p => p.Info)]);
 
             KeptPhoto Find() => photos.FirstOrDefault(p => p.Info.Id == request.Id) ?? throw new ServiceException("This photo is no longer saved here.");
+
+            // A crash can leave complete vault items on either side of the catalog rename. Only the
+            // authenticated catalog decides whether this operation's parts still belong to a photo.
+            void FinishInterruptedWrite()
+            {
+                try
+                {
+                    if (vault.ReadLimited(pending, 16) is not { Length: 16 } bytes) return;
+                    var id = new Guid(bytes).ToString("N");
+                    if (!photos.Any(p => p.Info.Id == id)) vault.DeleteAll(prefix + id + "-");
+                    vault.Delete(pending);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or VaultItemUnreadableException)
+                {
+                    _logger.LogWarning("Could not finish an interrupted private album operation ({ExceptionType})", ex.GetType().Name);
+                }
+            }
+
+            void ForgetPending()
+            {
+                // A failed cleanup after publication must not turn a completed save into a failed one.
+                try { vault.Delete(pending); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("Could not clear the private album operation marker ({ExceptionType})", ex.GetType().Name);
+                }
+            }
 
             byte[] Encrypt(string name, ReadOnlySpan<byte> plain)
             {
@@ -196,7 +228,8 @@ public sealed partial class DADriveService
                 }
 
                 var reader = await ReadAsync(ct => drive.OriginalAsync(remote, ct)).ConfigureAwait(false);
-                var id = Guid.NewGuid().ToString("N");
+                var operation = Guid.NewGuid();
+                var id = operation.ToString("N");
                 var start = prefix + id + "-";
                 var publishing = false;
                 try
@@ -204,6 +237,7 @@ public sealed partial class DADriveService
                     var name = await ReadAsync(ct => drive.PhotoNameAsync(remote, ct)).ConfigureAwait(false);
                     var size = reader.OpenFile(null, remote).Size;
                     if (size > 512L * 1024 * 1024) throw new ServiceException("Private copies are limited to 512 MiB per photo.");
+                    vault.Write(pending, operation.ToByteArray());
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     var exif = "";
                     var count = 0;
@@ -234,13 +268,18 @@ public sealed partial class DADriveService
                     // Only once the catalog is being written: a save stopped before that (cancelled, signed out, the
                     // catalog full) left its parts in the vault with nothing pointing at them (review of 15 December).
                     Publish(() => publishing = true);
+                    ForgetPending();
                 }
                 finally
                 {
                     reader.Close();
                     // A directory flush can fail after a successful catalog rename. Never delete
                     // blocks that a published index might already reference.
-                    if (!publishing) vault.DeleteAll(start);
+                    if (!publishing)
+                    {
+                        vault.DeleteAll(start);
+                        ForgetPending();
+                    }
                 }
             }
 
