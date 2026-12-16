@@ -352,6 +352,12 @@ public sealed class ItemStatesTests : IDisposable
         await watcher.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"watchItems\"}\n"), Ct);
         Assert.Equal("{\"id\":1,\"result\":null}", await watching.ReadLineAsync(Ct));
 
+        // A connection is told of what is broadcast once the server has taken it in, a moment after the client has
+        // connected; an answer to the app's own request says that it has (broadcast before, on a busy machine, the
+        // first state never reached the app, and the test waited for it until the run was cut off).
+        await app.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"ping\"}\n"), Ct);
+        Assert.Equal("{\"id\":1,\"result\":null}", await asApp.ReadLineAsync(Ct));
+
         server.Broadcast(Protocol.StateEvent, new JsonObject { ["status"] = "UpToDate" });
         server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(new ItemsChangedInfo(["/home/u/Sync"], [])));
         Assert.Equal("""{"event":"items","data":{"folders":["/home/u/Sync"],"below":[]}}""", await watching.ReadLineAsync(Ct));
