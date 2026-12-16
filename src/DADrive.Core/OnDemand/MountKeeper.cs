@@ -73,6 +73,8 @@ internal sealed class MountKeeper : IAsyncDisposable
 
     public string MountPath => _mountPath;
 
+    internal bool ReleaseIdleBlocks(TimeSpan idle) => Volatile.Read(ref _mount)?.ReleaseIdleBlocks(idle) == true;
+
     /// <summary>How its mount is doing (see <see cref="OnDemandMount.Report"/>); without a mount, only how it stands.</summary>
     public MountReport Report(int folderId) => Volatile.Read(ref _mount) is { } mount
         ? mount.Report(folderId, Status.ToString())

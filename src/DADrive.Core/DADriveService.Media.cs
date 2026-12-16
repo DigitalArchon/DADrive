@@ -152,6 +152,7 @@ public sealed partial class DADriveService
 
     private async Task<VideoBlock> VideoAsync(Func<ProtonDriveBrowser, CancellationToken, Task<VideoBlock>> read, CancellationToken token)
     {
+        NoteVideoRead();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token, _stopping.Token);
         limit.CancelAfter(BrowserCallLimit);
         try

@@ -20,17 +20,28 @@ public sealed partial class DADriveService
     /// <summary>How much must have been allocated since the last time before memory is given back again: there was work.</summary>
     private const long TrimAfterAllocating = 32L << 20;
 
+    // A stream bypasses the transfer queue. Keep blocking collections out of playback.
+    private long _lastVideoRead;
+
+    private void NoteVideoRead() => Volatile.Write(ref _lastVideoRead, Stopwatch.GetTimestamp());
+
     private async Task GiveBackMemoryWhenQuietAsync()
     {
         var quietFor = _folderOptions.TrimAfterQuiet ?? TrimAfterQuiet;
         var allocatedAtTrim = GC.GetTotalAllocatedBytes();
         long? quietSince = null;
+        var droppedBlocks = false;
         try
         {
             while (true)
             {
                 await Task.Delay(quietFor / 2, _stopping.Token).ConfigureAwait(false);
-                if (!IsQuiet())
+                droppedBlocks |= ReleaseIdleVideoBlocks(quietFor);
+                CheckChangedCaches(_stopping.Token);
+                // Also reap abandoned pages when there is no next listing (a closed window).
+                lock (_lock) ForgetUnwantedListings(starting: false);
+                var lastRead = Volatile.Read(ref _lastVideoRead);
+                if ((lastRead != 0 && Stopwatch.GetElapsedTime(lastRead) < quietFor) || !IsQuiet())
                 {
                     quietSince = null;
                     continue;
@@ -38,7 +49,7 @@ public sealed partial class DADriveService
 
                 var now = Stopwatch.GetTimestamp();
                 quietSince ??= now;
-                if (Stopwatch.GetElapsedTime(quietSince.Value, now) < quietFor || GC.GetTotalAllocatedBytes() - allocatedAtTrim < TrimAfterAllocating)
+                if (Stopwatch.GetElapsedTime(quietSince.Value, now) < quietFor || (!droppedBlocks && GC.GetTotalAllocatedBytes() - allocatedAtTrim < TrimAfterAllocating))
                 {
                     continue;
                 }
@@ -47,6 +58,7 @@ public sealed partial class DADriveService
                 // C library's arenas. Neither waits on anything else.
                 var report = await Task.Run(() => MemoryUse.Report(compact: true, trim: true), _stopping.Token).ConfigureAwait(false);
                 allocatedAtTrim = GC.GetTotalAllocatedBytes();
+                droppedBlocks = false;
                 if (report.BeforeCompacting is { } before)
                 {
                     _logger.LogInformation(
@@ -72,7 +84,7 @@ public sealed partial class DADriveService
     {
         lock (_lock)
         {
-            if (_restore is { Stage: "looking" or "running" } || Volatile.Read(ref _savingReport) != 0)
+            if (_checkingCaches.Count != 0 || _restore is { Stage: "looking" or "running" } || Volatile.Read(ref _savingReport) != 0)
             {
                 return false;
             }

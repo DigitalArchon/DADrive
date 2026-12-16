@@ -19,14 +19,17 @@ internal static class VideoPlayer
     {
         var first = await service.CallAsync<VideoBlock>(Methods.VideoOpen, new RemoteIdRequest(id), Limit, token)
             ?? throw new ServiceException("No video was returned.");
+        var session = first.Session;
         try
         {
-            await RunAsync(first, (offset, ct) => service.CallAsync<VideoBlock>(
-                Methods.VideoRead, new VideoRead(first.Session, offset), Limit, ct), token);
+            var playing = RunAsync(first, (offset, ct) => service.CallAsync<VideoBlock>(
+                Methods.VideoRead, new VideoRead(session, offset), Limit, ct), token);
+            first = null; // Only the playback cache should retain the opening block.
+            await playing;
         }
         finally
         {
-            try { await service.CallAsync(Methods.VideoClose, first.Session, TimeSpan.FromSeconds(1)); }
+            try { await service.CallAsync(Methods.VideoClose, session, TimeSpan.FromSeconds(1)); }
             catch (Exception) { /* A closed session is forgotten with its account. */ }
         }
     }
@@ -66,10 +69,19 @@ internal static class VideoPlayer
             var header = new byte[12];
             var cache = new LinkedList<VideoBlock>();
             cache.AddFirst(first);
+            first = first with { Bytes = [] };
             while (!player.HasExited)
             {
                 ended.CancelAfter(TimeSpan.FromHours(2));
-                var got = await output.ReadAsync(request, ended.Token);
+                // Keep the one pipe read alive across a pause. The decoder may resume at any offset.
+                var pending = output.ReadAsync(request, ended.Token).AsTask();
+                int got;
+                try { got = await pending.WaitAsync(TimeSpan.FromMinutes(1), ended.Token); }
+                catch (TimeoutException) when (!pending.IsFaulted)
+                {
+                    cache.Clear();
+                    got = await pending;
+                }
                 if (got == 0)
                 {
                     await player.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token);
@@ -92,6 +104,7 @@ internal static class VideoPlayer
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), block.Bytes.Length);
                 await input.WriteAsync(header, ended.Token);
                 await input.WriteAsync(block.Bytes, ended.Token);
+                block = null;
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && player.HasExited) { }

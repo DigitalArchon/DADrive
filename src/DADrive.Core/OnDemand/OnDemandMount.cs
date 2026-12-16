@@ -466,6 +466,13 @@ public sealed class OnDemandMount : IAsyncDisposable
         }
     }
 
+    internal bool ReleaseIdleBlocks(TimeSpan idle)
+    {
+        var released = false;
+        foreach (var video in _videos) released |= video.Value.ReleaseIdleBlocks(idle);
+        return released;
+    }
+
     private void CloseVideo(long handle)
     {
         if (_videos.TryRemove(handle, out var video)) video.Dispose();

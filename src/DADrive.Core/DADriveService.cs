@@ -550,7 +550,6 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = Task.Run(() => FolderDownloadRecord.ForgetGone(_paths.FolderDownloadsDirectory), CancellationToken.None);
         var (settings, settingsAside, _) = await ReadOwnFileAsync<AppSettings>(_paths.SettingsFile, _ => true, cancellationToken).ConfigureAwait(false);
         _settings = (settings ?? new AppSettings()).Validated();
-        _ = Task.Run(() => MonitorDownloadCachesAsync(_stopping.Token));
         _detailedLog?.Set(_settings.DetailedLog);
         var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(
             _paths.FoldersFile, list => list.Folders is not null && list.Folders.All(f => f is { OnDemand: false }), cancellationToken).ConfigureAwait(false);
@@ -1959,7 +1958,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             _settingsNotice = null;
             var journalWasOn = _settings.JournalEnabled;
             var clearCache = _settings.SealedCache && !settings.SealedCache;
+            var cacheBudgetChanged = _settings.CacheGiB != settings.CacheGiB;
             _settings = settings;
+            if (cacheBudgetChanged && settings.CacheGiB > 0)
+            {
+                lock (_lock)
+                {
+                    foreach (var store in _stores.Values) store.CacheChanged();
+                }
+            }
             if (clearCache)
             {
                 try { if (_vault is { } cacheVault) SealedCache.Clear(cacheVault); }

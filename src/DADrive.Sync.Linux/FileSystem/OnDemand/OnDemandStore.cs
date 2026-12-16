@@ -83,6 +83,12 @@ public sealed class OnDemandStore
 
     internal Func<bool>? LimitDownloads { get; set; }
 
+    // One inventory on first use (there may be receipts from a previous run).
+    // Exchange before scanning so a concurrent download requests another pass.
+    private int _cacheChanged = 1;
+    internal void CacheChanged() => Volatile.Write(ref _cacheChanged, 1);
+    internal bool TakeCacheChange() => Interlocked.Exchange(ref _cacheChanged, 0) != 0;
+
     /// <summary>Includes exclusions inherited from a parent after a rename.</summary>
     internal Func<string, bool, bool>? IsExcluded { get; init; }
 

@@ -2152,6 +2152,22 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public string CurrentId => Path.Count > 0 ? Path[^1].Id : string.Empty;
 
+    // ShownAsync reads this location afresh. Keep the path, layout and filters,
+    // but release a hidden listing unless a pending operation still needs it.
+    internal void LeavePage()
+    {
+        if (IsPrompting || IsDeleting || IsReadingToEmpty || (!IsLoading && !FindingPhotos && Items.Count == 0)) return;
+        var loading = _loading;
+        _loading = null;
+        loading?.Cancel();
+        IsLoading = false;
+        Items.Clear();
+        _listedWhole = false;
+        _trashedPlaces.Clear();
+        if (IsPhotosPage) ResetPhotoView(CurrentId);
+        else SetSelection([]);
+    }
+
     public override async Task ShownAsync()
     {
         if (IsPhotosPage)
@@ -2239,9 +2255,12 @@ public sealed partial class DriveViewModel : PageViewModel
             CancelMode();
         }
 
-        _latestTransfers = state.Transfers;
-        if (_latestTransfers.Count <= TransfersShown) _showAllTransfers = false;
-        RefreshTransfers();
+        if (!_latestTransfers.SequenceEqual(state.Transfers))
+        {
+            _latestTransfers = state.Transfers.ToArray();
+            if (_latestTransfers.Count <= TransfersShown) _showAllTransfers = false;
+            RefreshTransfers();
+        }
 
         // An item taken into its encrypted folder is under another name on the Drive now (and the old one gone): shown.
         if (_takingIn.Count > 0)
@@ -3189,11 +3208,11 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         IsLoading = true;
+        Items.Clear();
         ResetPhotoView(CurrentId);
         IsEmpty = false;
         LoadingText = reading;
         OnPropertyChanged(nameof(CurrentId));
-        Items.Clear();
 
         // What was selected was selected in the list that is gone: several items too (which "the one selected" being
         // none already says nothing of). They stayed selected, unseen, with every button for them live.

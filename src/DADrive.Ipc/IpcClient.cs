@@ -210,7 +210,7 @@ public sealed class IpcClient : IAsyncDisposable
         {
             while (await reader.ReadLineAsync(_closing.Token).ConfigureAwait(false) is { } line)
             {
-                var message = JsonNode.Parse(line)?.AsObject();
+                var message = JsonNode.Parse(line.Span)?.AsObject();
                 if (message is null)
                 {
                     continue;
@@ -234,7 +234,9 @@ public sealed class IpcClient : IAsyncDisposable
                     }
                     else
                     {
-                        reply.TrySetResult(message["result"]?.DeepClone());
+                        // This reply has a single owner. Detach even large video responses without cloning.
+                        message.Remove("result", out var result);
+                        reply.TrySetResult(result);
                     }
                 }
             }

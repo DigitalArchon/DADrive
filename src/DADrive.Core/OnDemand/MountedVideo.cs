@@ -42,6 +42,28 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
     private long _next = -1;
     private long _sequential;
     private bool _reading;
+    private long _lastRead = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    // A player can hold a paused handle for hours. Drop only the replaceable payloads.
+    // The pinned revision, sequential checksum, and failures of speculative reads survive.
+    internal bool ReleaseIdleBlocks(TimeSpan idle)
+    {
+        lock (_gate)
+        {
+            if (_reading || _cancelling is not null || _recent.Bytes.Length == 0 || _ahead is { Read.IsCompleted: false } ||
+                System.Diagnostics.Stopwatch.GetElapsedTime(_lastRead) < idle) return false;
+            if (_ahead is { Read.IsCompletedSuccessfully: true } ahead)
+            {
+                _ahead = null;
+                ahead.Stop.Dispose();
+            }
+            _previous = null;
+            _recent = _recent with { Bytes = [] };
+            _next = -1;
+            _sequential = 0;
+            return true;
+        }
+    }
     private Task? _cancelling;
 
     public MountOpen Open { get; } = open;
@@ -113,6 +135,7 @@ internal sealed class MountedVideo(MountOpen open, VideoReader reader, VideoBloc
         {
             lock (_gate)
             {
+                _lastRead = System.Diagnostics.Stopwatch.GetTimestamp();
                 _reading = false;
                 if (_cancelling is { } cancelling) Release(cancelling);
             }

@@ -70,9 +70,24 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         var before = Blobs;
         using var handle = File.OpenHandle(movie.Path);
         Assert.Equal(before + 1, Blobs);
+        var pid = Assert.Single(service.MountsReport()).ProcessId;
+        Assert.NotNull(pid);
+        bool HasVideoWorker()
+        {
+            foreach (var task in Directory.EnumerateDirectories($"/proc/{pid}/task"))
+            {
+                try { if (File.ReadAllText(Path.Combine(task, "comm")).Trim() == "video") return true; }
+                catch (IOException) { /* Thread exited between listing and reading. */ }
+            }
+            return false;
+        }
+
+        Assert.False(HasVideoWorker());
         var bytes = new byte[128];
         Assert.Equal(bytes.Length, await RandomAccess.ReadAsync(handle, bytes, 0, Ct));
         Assert.Equal(movie.Bytes[..bytes.Length], bytes);
+        Assert.True(HasVideoWorker());
+        await Drive.WaitUntilAsync(() => !HasVideoWorker(), "paused stream gave back its thread");
         Assert.Equal(77, await RandomAccess.ReadAsync(handle, bytes, 3 * Block, Ct));
         Assert.Equal(movie.Bytes[^77..], bytes[..77]);
         Assert.Equal(0, await RandomAccess.ReadAsync(handle, bytes, movie.Bytes.Length, Ct));

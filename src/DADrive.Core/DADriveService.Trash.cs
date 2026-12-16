@@ -165,7 +165,12 @@ public sealed partial class DADriveService
             var behind = TrashClockBehind() ?? throw Refused(asked.Count, ClockRefusal());
             tooSoon.AddRange(asked.Select(id => TooSoon(id, shown[id].TrashedUtc, wait, behind)).OfType<TrashFailureInfo>());
             because.AddRange(tooSoon.Select(soon => (soon.DeletableFromUtc is null ? KeptBecause.TimeNotKnown : KeptBecause.TooSoon, soon.DeletableFromUtc)));
-            asked.RemoveAll(id => tooSoon.Exists(soon => soon.Id == id));
+            if (tooSoon.Count != 0)
+            {
+                var ineligible = tooSoon.Select(soon => soon.Id).ToHashSet(StringComparer.Ordinal);
+                asked.RemoveAll(ineligible.Contains);
+                foreach (var id in ineligible) headerNamed.Remove(id);
+            }
             if (asked.Count == 0)
             {
                 return new TrashActionResult(0, tooSoon);
@@ -174,8 +179,7 @@ public sealed partial class DADriveService
 
         // An encrypted folder's header that is in the trash (removed in Proton's web app, or by the server) is not
         // deleted for good while the folder has no other: see OnlyHeadersAsync.
-        var headers = headerNamed.Where(named => asked.Contains(named.Key)).ToDictionary(StringComparer.Ordinal);
-        var onlyHeaders = headers.Count > 0 ? await OnlyHeadersAsync(headers, notRead, cancellationToken).ConfigureAwait(false) : [];
+        var onlyHeaders = headerNamed.Count > 0 ? await OnlyHeadersAsync(headerNamed, notRead, cancellationToken).ConfigureAwait(false) : [];
 
         // The sync folders of this computer, and every folder above each on the Drive: none of them is deleted for good
         // while the folder is on the list. Restored, it syncs again; deleted, it never can.

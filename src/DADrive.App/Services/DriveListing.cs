@@ -26,7 +26,6 @@ public static class DriveListing
     private static async Task<string?> ReadAsync(IServiceClient service, Func<Task<int>> start, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken)
     {
         var listing = await start();
-        var finished = false;
         try
         {
             var from = 0;
@@ -44,8 +43,6 @@ public static class DriveListing
 
                 if (page.Done)
                 {
-                    finished = true;
-
                     return page.Problem;
                 }
 
@@ -57,11 +54,8 @@ public static class DriveListing
         }
         finally
         {
-            if (!finished)
-            {
-                // The folder was left: the service stops reading it. Nothing waits for that.
-                _ = StopAsync(service, listing);
-            }
+            // The page owns its rows now. Drop the daemon's copy even after a complete listing.
+            _ = StopAsync(service, listing);
         }
     }
 

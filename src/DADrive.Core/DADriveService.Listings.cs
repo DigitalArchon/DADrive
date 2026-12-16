@@ -52,7 +52,7 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             ForgetUnwantedListings();
-            listing = new Listing(_nextListingId++, CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token));
+            listing = new Listing(_nextListingId++);
             _listings[listing.Id] = listing;
         }
 
@@ -70,7 +70,7 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             ForgetUnwantedListings();
-            listing = new Listing(_nextListingId++, CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token));
+            listing = new Listing(_nextListingId++);
             _listings[listing.Id] = listing;
 
             // What can be deleted for good is what the newest look at the trash showed.
@@ -138,7 +138,7 @@ public sealed partial class DADriveService
             listing.Fetched = Math.Max(listing.Fetched, start + count);
             var done = listing.Finished && start + count == listing.Items.Count;
 
-            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null);
+            return new ListingPage(listing.Items.GetRange(start, count), done, done ? listing.Problem : null);
         }
     }
 
@@ -170,19 +170,20 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Called under the lock.</summary>
-    private void ForgetUnwantedListings()
+    private void ForgetUnwantedListings(bool starting = true)
     {
+        if (_listings.Count == 0) return;
         var now = Stopwatch.GetTimestamp();
         var unwanted = _listings.Values
             .Where(l => Stopwatch.GetElapsedTime(Volatile.Read(ref l.LastAsked), now) > ListingUnwantedAfter)
-            .Concat(_listings.Values.OrderBy(l => l.Id).SkipLast(MaxListings - 1))
+            .Concat(_listings.Values.OrderBy(l => l.Id).SkipLast(starting ? MaxListings - 1 : MaxListings))
             .Distinct()
             .ToList();
 
         foreach (var listing in unwanted)
         {
             _listings.Remove(listing.Id);
-            listing.Cancel.Cancel();
+            _ = listing.Cancel.CancelAsync();
         }
     }
 
@@ -222,7 +223,8 @@ public sealed partial class DADriveService
     private async Task ReadListingAsync(IDriveBrowser browser, Func<CancellationToken, IAsyncEnumerable<DriveItem>> read, bool atTop, bool inTrash, Listing listing)
     {
         string? problem = null;
-        var token = listing.Cancel.Token;
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(listing.Cancel.Token, _stopping.Token);
+        var token = reading.Token;
         var what = inTrash ? "the trash's" : "this folder's";
 
         DriveItemInfo ToInfo(DriveItem item) => InfoOf(item, inTrash);
@@ -405,13 +407,13 @@ public sealed partial class DADriveService
     }
 
     /// <summary>One Drive folder being read for the app. Its items and state are guarded by locking it.</summary>
-    private sealed class Listing(int id, CancellationTokenSource cancel)
+    private sealed class Listing(int id)
     {
         public int Id { get; } = id;
 
         public Lock Gate { get; } = new();
 
-        public CancellationTokenSource Cancel { get; } = cancel;
+        public CancellationTokenSource Cancel { get; } = new();
 
         public List<DriveItemInfo> Items { get; } = [];
 

@@ -1352,6 +1352,7 @@ public sealed partial class DADriveService
 
             // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
             marked.Write(fd, 0);
+            if (state.Keep && !marked.Keep) store.CacheChanged();
         }
 
         var count = 1;

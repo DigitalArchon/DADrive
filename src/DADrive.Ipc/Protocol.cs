@@ -99,14 +99,15 @@ public static class Protocol
 internal sealed class LineReader(Stream stream)
 {
     private readonly byte[] _buffer = new byte[64 * 1024];
-    private readonly MemoryStream _line = new();
     private int _start;
     private int _end;
 
     /// <returns>The next line without its newline, or null at the end of the stream.</returns>
-    public async Task<byte[]?> ReadLineAsync(CancellationToken cancellationToken)
+    /// <remarks>Consume the result before the next read. An ordinary message is a slice
+    /// of the fixed buffer. A multi-megabyte reply never enlarges that buffer.</remarks>
+    public async ValueTask<ReadOnlyMemory<byte>?> ReadLineAsync(CancellationToken cancellationToken)
     {
-        _line.SetLength(0);
+        MemoryStream? partial = null;
 
         while (true)
         {
@@ -123,20 +124,23 @@ internal sealed class LineReader(Stream stream)
             var newline = Array.IndexOf(_buffer, (byte)'\n', _start, _end - _start);
             var take = (newline < 0 ? _end : newline) - _start;
 
-            if (_line.Length + take > Protocol.MaxLineBytes)
+            if ((partial?.Length ?? 0) + take > Protocol.MaxLineBytes)
             {
                 throw new InvalidDataException("A message is longer than the protocol allows");
             }
 
-            _line.Write(_buffer, _start, take);
+            var piece = _buffer.AsMemory(_start, take);
             _start += take;
-
             if (newline >= 0)
             {
                 _start++;
-
-                return _line.ToArray();
+                if (partial is null) return piece;
+                partial.Write(piece.Span);
+                return partial.GetBuffer().AsMemory(0, (int)partial.Length);
             }
+
+            partial ??= new MemoryStream(_buffer.Length);
+            partial.Write(piece.Span);
         }
     }
 }

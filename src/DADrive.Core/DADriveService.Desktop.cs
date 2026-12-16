@@ -411,10 +411,10 @@ public sealed partial class DADriveService
             : null;
 
     /// <summary>The rules of each folder, read once for each way they are written.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, FolderRules?> _rulesRead = new(StringComparer.Ordinal);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, FolderRules> _rulesRead = new();
 
     private FolderRules? RulesOf(Configuration.SyncFolder folder) =>
-        folder.Exclusions is { } text ? _rulesRead.GetOrAdd(text, static rules => FolderRules.Parse(rules)) : null;
+        folder.Exclusions is { } text ? _rulesRead.GetValue(text, static rules => FolderRules.Parse(rules)!) : null;
 
     /// <summary>The mark of an item sync leaves out on purpose, with why; null for one it does not.</summary>
     private static ItemStateInfo? LeftOutState(FolderEntries.Entry entry) => entry.LeftOut is FolderEntries.LeftOut.None ? null

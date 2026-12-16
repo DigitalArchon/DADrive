@@ -286,6 +286,7 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
             witness?.RecordedContent(id, stat.Size, stat.LastWriteTimeUtc) is { } record && record.Sha256 == hashes.Sha256)
         {
             DownloadCache.NoteDownload(file, record.RecordedTicks);
+            store.CacheChanged();
         }
         logger.LogInformation("A file of a folder with files on demand was fetched ({Size} bytes)", size);
     }

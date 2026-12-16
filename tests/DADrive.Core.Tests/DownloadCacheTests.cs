@@ -111,6 +111,40 @@ public sealed class DownloadCacheTests
     }
 
     [Fact]
+    public void Automatic_trimming_skips_an_excluded_tree_but_manual_inventory_still_visits_it()
+    {
+        using var root = new TestFolder();
+        var hidden = Directory.CreateDirectory(root.Combine("private"));
+        File.WriteAllText(Path.Combine(hidden.FullName, "local"), "untouched");
+        var store = new OnDemandStore(root.Path, NullLogger.Instance)
+        {
+            IsExcluded = FolderRules.Parse("/private/")!.IsExcluded,
+        };
+        var id = TestFolder.IdOf(root.Path);
+        // Visiting this directory reports the regular file and marks the symlink as skipped.
+        File.CreateSymbolicLink(Path.Combine(hidden.FullName, "link"), "local");
+        var automatic = DownloadCache.Scan(store, id, 1, () => true, Ct, inventory: false);
+        var manual = DownloadCache.Scan(store, id, null, () => true, Ct, inventory: true);
+        Assert.False(automatic!.Partial);
+        Assert.True(manual!.Partial);
+        Assert.Equal(9, manual.Local);
+        Assert.Equal("untouched", File.ReadAllText(Path.Combine(hidden.FullName, "local")));
+    }
+
+    [Fact]
+    public void Automatic_cache_checks_do_not_keep_revisiting_an_unchanged_store()
+    {
+        using var root = new TestFolder();
+        var store = new OnDemandStore(root.Path, NullLogger.Instance);
+        Assert.True(store.TakeCacheChange());
+        Assert.False(store.TakeCacheChange());
+        store.CacheChanged();
+        store.CacheChanged();
+        Assert.True(store.TakeCacheChange());
+        Assert.False(store.TakeCacheChange());
+    }
+
+    [Fact]
     public async Task Budget_is_opt_in_and_survives_restart()
     {
         using var drive = new ProtonDriveHarness();

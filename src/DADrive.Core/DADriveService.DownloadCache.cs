@@ -10,32 +10,45 @@ namespace DADrive.Core;
 
 public sealed partial class DADriveService
 {
-    private async Task MonitorDownloadCachesAsync(CancellationToken token)
+    // Use the existing maintenance tick. No dedicated timer, and no repeated tree
+    // walks when no downloads, pins or budgets have changed.
+    private long _lastCacheCheck = System.Diagnostics.Stopwatch.GetTimestamp();
+    private Task _cacheCheck = Task.CompletedTask;
+
+    private void CheckChangedCaches(CancellationToken token)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
-        try
+        if (_settings.CacheGiB == 0 || !_cacheCheck.IsCompleted ||
+            System.Diagnostics.Stopwatch.GetElapsedTime(_lastCacheCheck) < TimeSpan.FromMinutes(5)) return;
+        _lastCacheCheck = System.Diagnostics.Stopwatch.GetTimestamp();
+        List<(int Id, OnDemandStore Store)>? changed = null;
+        lock (_lock)
         {
-            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            foreach (var (id, store) in _stores)
             {
-                if (_settings.CacheGiB == 0) continue;
-                int[] folders;
-                lock (_lock) folders = [.. _stores.Keys];
-                foreach (var id in folders)
-                {
-                    token.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var freed = TrimDownloadCache(id, () => (long)_settings.CacheGiB << 30, token);
-                        if (freed > 0) _logger.LogInformation("Freed {Bytes} bytes from downloads in folder {Id}", freed, id);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        _logger.LogWarning("Could not check the download cache of folder {Id} ({Type})", id, ex.GetType().Name);
-                    }
-                }
+                if (store.IsConnected && store.TakeCacheChange()) (changed ??= []).Add((id, store));
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        if (changed is null) return;
+        _cacheCheck = Task.Run(() =>
+        {
+            foreach (var (id, store) in changed)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var usage = ScanCache(id, () => (long)_settings.CacheGiB << 30, trim: true, inventory: false, token);
+                    // Busy, interrupted or still over budget (for example a file is open).
+                    if (usage is null || usage.ManagedBytes > usage.TargetBytes) store.CacheChanged();
+                    if (usage is { FreedBytes: > 0 })
+                        _logger.LogInformation("Freed {Bytes} bytes from downloads in folder {Id}", usage.FreedBytes, id);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    store.CacheChanged();
+                    _logger.LogWarning("Could not check the download cache of folder {Id} ({Type})", id, ex.GetType().Name);
+                }
+            }
+        }, token);
     }
 
     private readonly HashSet<int> _checkingCaches = [];

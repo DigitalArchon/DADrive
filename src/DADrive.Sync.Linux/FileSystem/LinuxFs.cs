@@ -446,7 +446,8 @@ internal static unsafe class LinuxFs
     /// Visit entries without retaining an entire directory. The caller must not change the directory.
     /// Names that are not valid UTF-8 are reported to <paramref name="onUnrepresentableName"/>.
     /// </summary>
-    public static void VisitNames(SafeFd directory, Action<string> visit, Action? onUnrepresentableName, CancellationToken cancellationToken)
+    public static void VisitNames(SafeFd directory, Action<string> visit, Action? onUnrepresentableName, CancellationToken cancellationToken,
+        Func<bool>? stop = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // fdopendir takes over the descriptor it is given, so it gets its own.
@@ -468,7 +469,7 @@ internal static unsafe class LinuxFs
         {
             const int nameOffset = 19;
 
-            while (true)
+            while (stop?.Invoke() != true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Marshal.SetLastPInvokeError(0);

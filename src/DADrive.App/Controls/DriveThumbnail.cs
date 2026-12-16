@@ -33,7 +33,7 @@ public sealed class DriveThumbnail : Image
     private async void Load()
     {
         Clear();
-        if (DataContext is not DriveItemViewModel { MayHaveThumbnail: true } item ||
+        if (!this.IsAttachedToVisualTree() || DataContext is not DriveItemViewModel { MayHaveThumbnail: true } item ||
             (this.FindAncestorOfType<DriveView>()?.DataContext ?? this.FindAncestorOfType<PhotoViewer>()?.Drive) is not DriveViewModel drive) return;
         using var request = new CancellationTokenSource();
         _request = request;

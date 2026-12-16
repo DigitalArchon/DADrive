@@ -81,6 +81,28 @@ public sealed class VideoRangeTests
     }
 
     [Fact]
+    public async Task A_paused_handle_can_drop_every_block_and_resume_on_the_same_manifest()
+    {
+        var requests = new List<int>();
+        var media = new ProtonDriveClient.VerifiedMedia([0, 12, 24, 36], (index, _) =>
+        {
+            requests.Add(index);
+            return Task.FromResult(Header);
+        });
+        var reader = new VideoReader(media, SHA1.HashData([.. Header, .. Header, .. Header]));
+        using var stream = new MountedVideo(Open, reader, await reader.ReadAsync(0, Ct), () => true, () => { });
+        await stream.ReadAsync(0, 4, Ct);
+        await stream.ReadAsync(4, 4, Ct);
+        Assert.Equal([0, 1], requests);
+        Assert.False(stream.ReleaseIdleBlocks(TimeSpan.FromMinutes(1)));
+        Assert.True(stream.ReleaseIdleBlocks(TimeSpan.Zero));
+        Assert.False(stream.ReleaseIdleBlocks(TimeSpan.Zero));
+        Assert.Equal(Header, (await stream.ReadAsync(12, 12, Ct)).ToArray());
+        Assert.Equal(Header, (await stream.ReadAsync(24, 12, Ct)).ToArray());
+        Assert.Equal([0, 1, 1, 2], requests);
+    }
+
+    [Fact]
     public async Task Closing_cancels_the_speculative_read_and_releases_the_slot_once()
     {
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

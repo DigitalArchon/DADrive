@@ -55,22 +55,24 @@ public sealed partial class DriveViewModel
     private static List<TimelineRow> TimelineRows(IReadOnlyList<DriveItemViewModel> items)
     {
         var rows = new List<TimelineRow>();
-        string? last = null;
+        (string? Group, DateTime? Date) last = default;
         for (var start = 0; start < items.Count;)
         {
-            var heading = Day(items[start]);
+            var key = Day(items[start]);
+            var heading = start > 0 && last == key ? null
+                : key.Group ?? key.Date?.ToString("D", CultureInfo.CurrentCulture) ?? "Undated";
             var end = start + 1;
-            while (end < items.Count && end - start < 4 && Day(items[end]) == heading) end++;
+            while (end < items.Count && end - start < 4 && Day(items[end]) == key) end++;
             var row = new DriveItemViewModel[end - start];
             for (var i = 0; i < row.Length; i++) row[i] = items[start + i];
-            rows.Add(new TimelineRow(last == heading ? null : heading, row));
+            rows.Add(new TimelineRow(heading, row));
             start = end;
-            last = heading;
+            last = key;
         }
         return rows;
 
-        static string Day(DriveItemViewModel item) => item.ReviewGroup ??
-            item.Info.ModifiedUtc?.ToLocalTime().ToString("D", CultureInfo.CurrentCulture) ?? "Undated";
+        static (string? Group, DateTime? Date) Day(DriveItemViewModel item) =>
+            item.ReviewGroup is { } group ? (group, null) : (null, item.Info.ModifiedUtc?.ToLocalTime().Date);
     }
 
     [RelayCommand]
@@ -78,7 +80,7 @@ public sealed partial class DriveViewModel
     {
         if (Selected?.ReviewGroup is not { } group) { Report("Select one member of a group first."); return; }
         var members = VisibleItems.Where(i => i.ReviewGroup == group).ToList();
-        if (ShowingGallery && members.Any(i => !PhotoTiles!.Contains(i)))
+        if (PhotoTiles is { } tiles && members.Any(i => !tiles.Contains(i)))
         {
             Report("This group crosses pages. Switch to Timeline or List to select the whole group.");
             return;
@@ -209,14 +211,14 @@ public sealed partial class DriveViewModel
 
     internal static IReadOnlyList<DriveItemViewModel> FindPhotos(DriveItemViewModel[] source, int view, string query, CancellationToken token)
     {
-        static string Day(DriveItemViewModel item) =>
-            item.Info.ModifiedUtc?.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
-
         bool Matches(DriveItemViewModel item)
         {
             token.ThrowIfCancellationRequested();
-            return query.Length == 0 || item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || Day(item).Contains(query, StringComparison.Ordinal);
+            if (query.Length == 0 || item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
+            if (item.Info.ModifiedUtc is not { } date || query.Length > 10) return false;
+            Span<char> day = stackalloc char[10];
+            return date.ToLocalTime().TryFormat(day, out var length, "yyyy-MM-dd", CultureInfo.InvariantCulture)
+                && day[..length].Contains(query, StringComparison.Ordinal);
         }
 
         if (view is not (4 or 5))
@@ -231,7 +233,8 @@ public sealed partial class DriveViewModel
         }
 
         // Match a query against the whole group. Searching for the original name also finds renamed copies.
-        var groups = new Dictionary<(string Key, long? Size), List<DriveItemViewModel>>();
+        // Most photos have no partner. Only allocate a group list on the second match.
+        var groups = new Dictionary<(string Key, long? SizeOrDay), (DriveItemViewModel First, List<DriveItemViewModel>? Members)>();
         foreach (var item in source)
         {
             token.ThrowIfCancellationRequested();
@@ -240,17 +243,17 @@ public sealed partial class DriveViewModel
             {
                 if (item.Info.ModifiedUtc is null || (!item.IsRaw && System.IO.Path.GetExtension(item.Name).ToLowerInvariant() is not (".jpg" or ".jpeg"))) continue;
                 var stem = System.IO.Path.GetFileNameWithoutExtension(item.Name);
-                if (stem.Length > 0) Add((Day(item) + stem.ToUpperInvariant(), null), item);
+                if (stem.Length > 0) Add((stem.ToUpperInvariant(), item.Info.ModifiedUtc.Value.ToLocalTime().Date.Ticks), item);
             }
             else if (item.Info is { PhotoMatch: { Length: > 0 } key, Size: > 0 }) Add((key, item.Info.Size), item);
         }
 
         var found = new List<DriveItemViewModel>();
         var number = 0;
-        foreach (var group in groups.Values)
+        foreach (var (_, group) in groups.Values)
         {
             token.ThrowIfCancellationRequested();
-            if (group.Count < 2 || !group.Any(Matches)) continue;
+            if (group is null || !group.Any(Matches)) continue;
             if (view == 4 && (!group.Any(i => i.IsRaw) || !group.Any(i => !i.IsRaw))) continue;
             var label = $"Group {++number:N0}";
             foreach (var item in group)
@@ -263,8 +266,9 @@ public sealed partial class DriveViewModel
 
         void Add((string, long?) key, DriveItemViewModel item)
         {
-            if (!groups.TryGetValue(key, out var group)) groups[key] = group = [];
-            group.Add(item);
+            if (!groups.TryGetValue(key, out var group)) groups[key] = (item, null);
+            else if (group.Members is null) groups[key] = (group.First, [group.First, item]);
+            else group.Members.Add(item);
         }
     }
 }

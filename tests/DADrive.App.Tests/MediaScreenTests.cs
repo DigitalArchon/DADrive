@@ -52,6 +52,36 @@ public sealed class MediaScreenTests
     });
 
     [Fact]
+    public Task Leaving_photos_releases_the_timeline_and_reopens_at_the_same_view() => Headless.RunAsync(() =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive[PhotosIds.Timeline] = [.. Enumerable.Range(1, 21).Select(n =>
+            new DriveItemInfo($"photo:{n}", PhotosIds.Timeline, $"{n}.jpg", false, 1500, null))];
+        var model = new MainWindowViewModel(service, () => { });
+        var photos = model.Photos;
+        service.Drive["root"] = [new("doc", "root", "notes.txt", false, 1, null)];
+        model.SelectedPage = model.Drive;
+        Assert.NotEmpty(model.Drive.Items);
+        model.SelectedPage = photos;
+        Assert.Empty(model.Drive.Items);
+        photos.TimelineCommand.Execute(null);
+        Assert.Equal(6, photos.Rows.Count);
+        Assert.Equal("Undated", photos.Rows[0].Heading);
+        Assert.Null(photos.Rows[1].Heading);
+        Assert.Contains(service.Calls, call => call.Method == Methods.StopListing);
+        photos.SetSelection([photos.Items[0]]);
+        model.SelectedPage = model.Overview;
+        Assert.Empty(photos.Items);
+        Assert.Empty(photos.Rows);
+        Assert.Empty(photos.VisibleItems);
+        Assert.Empty(photos.Selection);
+        model.SelectedPage = photos;
+        Assert.True(photos.ShowingTimeline);
+        Assert.Equal(6, photos.Rows.Count);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task Gallery_pages_and_filters_never_leave_hidden_targets_selected() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

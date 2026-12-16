@@ -437,6 +437,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             Archive.HideSecrets();
         }
 
+        if (value != Drive) Drive.LeavePage();
+        if (value != Photos) Photos.LeavePage();
         _ = value.ShownAsync();
     }
 

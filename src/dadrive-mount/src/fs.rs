@@ -798,7 +798,7 @@ impl Store {
         loop {
             match answers.recv_timeout(LOOK_EVERY) {
                 Ok(Answer::Done) => return Ok(None),
-                Ok(Answer::Video(size)) if can_stream && size <= i64::MAX as u64 => return Video::new(self.link.clone(), id, size).map(Some),
+                Ok(Answer::Video(size)) if can_stream && size <= i64::MAX as u64 => return Ok(Some(Video::new(self.link.clone(), id, size))),
                 Ok(Answer::Data(_) | Answer::Video(_)) => {
                     self.link.give_up(id);
                     return Err(Errno::EIO);

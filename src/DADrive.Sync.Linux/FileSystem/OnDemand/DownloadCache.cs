@@ -93,46 +93,47 @@ internal static class DownloadCache
         void Collect(SafeFd parent, string relative, int depth)
         {
             if (depth >= 128) { partial = true; return; }
-            foreach (var name in LinuxFs.ReadNames(parent, cancellationToken: token))
+            LinuxFs.VisitNames(parent, name =>
             {
-                token.ThrowIfCancellationRequested();
                 if (stopped || (++visited % 256 == 0 && !stillCurrent())) { stopped = true; return; }
                 try
                 {
                     if (!LinuxFs.TryDescribeAt(parent.Value, name, out var entry, identity.Device) ||
-                        entry.Device != identity.Device || entry.MountRoot || entry.Kind == NodeKind.Other) { partial = true; continue; }
-                    if (!inventory && entry.Kind == NodeKind.File && entry.Size == 0) continue;
+                        entry.Device != identity.Device || entry.MountRoot || entry.Kind == NodeKind.Other) { partial = true; return; }
+                    if (!inventory && entry.Kind == NodeKind.File && entry.Size == 0) return;
                     using var child = LinuxFs.Open(parent.Value, name, entry.Kind == NodeKind.Directory ? Directory : Libc.O_RDONLY | FileFlags, "open");
                     var stat = LinuxFs.Describe(child);
-                    if (stat.Device != identity.Device || stat.MountRoot || stat.Id != entry.Id) { partial = true; continue; }
+                    if (stat.Device != identity.Device || stat.MountRoot || stat.Id != entry.Id) { partial = true; return; }
                     if (stat.Kind == NodeKind.Directory)
                     {
-                        Collect(child, Path.Combine(relative, name), depth + 1);
-                        continue;
+                        var path = Path.Combine(relative, name);
+                        if (inventory || store.IsExcluded?.Invoke(path, true) != true) Collect(child, path, depth + 1);
+                        return;
                     }
-                    if (!OnDemandState.TryRead(child.Value, out var state)) { partial = true; continue; }
+                    if (!OnDemandState.TryRead(child.Value, out var state)) { partial = true; return; }
                     if (inventory)
                     {
                         if (state.DriveSize is { } size)
                         {
                             online = Add(online, size);
-                            continue;
+                            return;
                         }
                         local = Add(local, stat.Size);
                         if (state.Keep) kept = Add(kept, stat.Size);
                     }
-                    if (Eligible(store, child, stat, state, out var record) &&
-                        store.IsExcluded?.Invoke(Path.Combine(relative, name), false) != true)
+                    if (Eligible(store, child, stat, state, out var record))
                     {
+                        var path = Path.Combine(relative, name);
+                        if (store.IsExcluded?.Invoke(path, false) == true) return;
                         total = Add(total, stat.Size);
-                        if (target is not > 0) continue;
-                        var item = new Candidate(Path.Combine(relative, name), stat, LastUse(child), record.RecordedTicks);
+                        if (target is not > 0) return;
+                        var item = new Candidate(path, stat, LastUse(child), record.RecordedTicks);
                         if (candidates.Count < maxCandidates) candidates.Enqueue(item, -item.Accessed);
                         else candidates.EnqueueDequeue(item, -item.Accessed);
                     }
                 }
                 catch (Exception ex) when (ex is LinuxIoException or FileSystemClientException) { partial = true; }
-            }
+            }, () => partial = true, token, () => stopped);
         }
     }
 

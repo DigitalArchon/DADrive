@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One worker per streaming open (the service limits the number of these across mounts).
+//! A streaming open starts one worker on demand. A paused player need not keep a thread.
 //! Keep network waits off the FUSE threads and only hold one range in flight per handle.
 
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fuser::{Errno, ReplyData};
@@ -13,19 +13,45 @@ use crate::link::{Answer, Link};
 
 pub const MAX_READ: u32 = 1024 * 1024;
 
+type Read = (u64, u32, ReplyData, Instant);
+type Pending = Arc<Mutex<Option<SyncSender<Read>>>>;
+
 pub struct Video {
     pub size: u64,
     link: Arc<Link>,
     id: u64,
-    pending: SyncSender<(u64, u32, ReplyData, Instant)>,
+    pending: Pending,
 }
 
 impl Video {
-    pub fn new(link: Arc<Link>, id: u64, size: u64) -> Result<Self, Errno> {
-        let (pending, reads) = mpsc::sync_channel(16);
-        let video = Self { size, link: link.clone(), id, pending };
+    pub fn new(link: Arc<Link>, id: u64, size: u64) -> Self {
+        Self { size, link, id, pending: Arc::new(Mutex::new(None)) }
+    }
+
+    fn worker(&self) -> Result<SyncSender<Read>, Errno> {
+        let (pending, reads) = mpsc::sync_channel::<Read>(16);
+        let owner = Arc::downgrade(&self.pending);
+        let link = self.link.clone();
+        let id = self.id;
         std::thread::Builder::new().name("video".into()).spawn(move || {
-            for (offset, count, reply, deadline) in reads {
+            loop {
+                let (offset, count, reply, deadline) = match reads.recv_timeout(Duration::from_secs(5)) {
+                    Ok(read) => read,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Hand off under the same lock as try_send. An arriving read either
+                        // belongs to this worker or will start a new one, never neither.
+                        let Some(owner) = owner.upgrade() else { return };
+                        let mut sender = owner.lock().unwrap_or_else(|e| e.into_inner());
+                        match reads.try_recv() {
+                            Ok(read) => read,
+                            Err(_) => {
+                                *sender = None;
+                                return;
+                            }
+                        }
+                    }
+                };
                 if Instant::now() >= deadline {
                     reply.error(Errno::ETIMEDOUT);
                     continue;
@@ -48,14 +74,24 @@ impl Video {
                 }
             }
         }).map_err(|_| Errno::EAGAIN)?;
-        Ok(video)
+        Ok(pending)
     }
 
     pub fn read(&self, offset: u64, size: u32, reply: ReplyData) {
         let count = self.size.saturating_sub(offset).min(u64::from(size.min(MAX_READ))) as u32;
         if count == 0 {
             reply.data(&[]);
-        } else if let Err(error) = self.pending.try_send((offset, count, reply, Instant::now() + Duration::from_secs(60))) {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = match pending.as_ref() {
+            Some(sender) => sender,
+            None => match self.worker() {
+                Ok(sender) => pending.insert(sender),
+                Err(error) => return reply.error(error),
+            },
+        };
+        if let Err(error) = sender.try_send((offset, count, reply, Instant::now() + Duration::from_secs(60))) {
             match error {
                 mpsc::TrySendError::Full((_, _, reply, _)) => reply.error(Errno::EAGAIN),
                 mpsc::TrySendError::Disconnected((_, _, reply, _)) => reply.error(Errno::EIO),

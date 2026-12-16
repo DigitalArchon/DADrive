@@ -15,7 +15,18 @@ namespace DADrive.Core;
 public sealed partial class DADriveService
 {
     // Includes opens still checking their manifests. One reader retains at most three 4 MiB blocks.
-    private readonly SemaphoreSlim _videoSlots = new(8, 8);
+    private const int VideoSlots = 8;
+    private readonly SemaphoreSlim _videoSlots = new(VideoSlots, VideoSlots);
+
+    private bool ReleaseIdleVideoBlocks(TimeSpan idle)
+    {
+        if (_videoSlots.CurrentCount == VideoSlots) return false;
+        MountKeeper[] mounts;
+        lock (_lock) mounts = [.. _mounts.Values];
+        var released = false;
+        foreach (var mount in mounts) released |= mount.ReleaseIdleBlocks(idle);
+        return released;
+    }
 
     /// <summary>How long a video on a mount waits for a part of it: <see cref="MountedVideo.Limit"/> unless a test gives another.</summary>
     private TimeSpan StreamLimit => _folderOptions.StreamLimit ?? MountedVideo.Limit;
@@ -81,6 +92,7 @@ public sealed partial class DADriveService
 
             bool Current()
             {
+                NoteVideoRead();
                 if (!Connected() || LinuxFs.ChangeTime(file.Value) != changed || store.IsFetching(stat.Id)
                     || store.IsBeingWritten(stat.Id) || session.HeldItems.Any(h => h.Id == identity.Id)) return false;
 

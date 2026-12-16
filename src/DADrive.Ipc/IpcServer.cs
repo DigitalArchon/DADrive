@@ -181,7 +181,7 @@ public sealed partial class IpcServer : IAsyncDisposable
             {
                 while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
                 {
-                    Dispatch(line, open.Token);
+                    Dispatch(line.Span, open.Token);
                 }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException)
@@ -226,7 +226,7 @@ public sealed partial class IpcServer : IAsyncDisposable
         /// hold up the rest), or word that the app has given a request up. A request is known by its ID before it starts
         /// to be handled, so that giving it up cannot arrive first and be lost.
         /// </summary>
-        private void Dispatch(byte[] line, CancellationToken open)
+        private void Dispatch(ReadOnlySpan<byte> line, CancellationToken open)
         {
             JsonObject? request = null;
             try
