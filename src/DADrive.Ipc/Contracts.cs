@@ -1511,10 +1511,13 @@ public enum ItemState
 
 /// <param name="Why">Why, in words for the user, where the state needs it (not synced, a problem, held).</param>
 /// <param name="Availability">
-/// In a folder with files on demand, where a file's content is: <c>away</c> (on the Drive only), <c>here</c> (downloaded),
-/// <c>kept</c> (kept on this computer); a folder kept says <c>kept</c>. Null elsewhere.
+/// In a folder with files on demand, where a file's content is now: <c>away</c> (on the Drive only), <c>here</c>
+/// (downloaded), <c>kept</c> (downloaded and kept on this computer). A file marked to be kept is <c>away</c> until it has
+/// arrived. A folder marked to be kept says <c>kept</c>: what is in it is kept from then on, and each file says where it
+/// is. Null elsewhere.
 /// </param>
-public sealed record ItemStateInfo(ItemState State, string? Why = null, string? Availability = null);
+/// <param name="Keep">In a folder with files on demand, whether the item is marked "Keep on this computer".</param>
+public sealed record ItemStateInfo(ItemState State, string? Why = null, string? Availability = null, bool Keep = false);
 
 /// <summary>The items of one folder.</summary>
 /// <param name="Folder">The folder, as asked.</param>

@@ -607,9 +607,18 @@ public sealed partial class DADriveService
     /// From the state the listing read with the item: nothing is opened here. An item whose state could not be read
     /// says nothing of it, which is not what one with no state says (a file that is simply here).
     /// </summary>
+    /// <remarks>
+    /// Where a file's content is, as it is now: a file marked to be kept is "kept" once it is here, and on the Drive only
+    /// until then. It said "kept" from the moment it was marked, so a file whose download had not come yet, or had failed,
+    /// was marked as kept, and refused when opened without a connection (review of 16 December, A2).
+    /// </remarks>
     private static ItemStateInfo WithAvailability(ItemStateInfo item, FolderEntries.Entry entry, bool availability) =>
         availability && entry.OnDemand is { } state
-            ? item with { Availability = state.Keep ? "kept" : entry.IsDirectory ? null : state.IsPlaceholder ? "away" : "here" }
+            ? item with
+            {
+                Availability = entry.IsDirectory ? (state.Keep ? "kept" : null) : state.IsPlaceholder ? "away" : state.Keep ? "kept" : "here",
+                Keep = state.Keep,
+            }
             : item;
 
     // ---- Adding ------------------------------------------------------------------------------------------------------

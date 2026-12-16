@@ -1281,7 +1281,11 @@ Drive menu in Nemo**, marks each item of your sync folders, and of the folder th
 
 In a folder with files on demand, an item also carries where its content is: a **cloud** (on
 your Drive only) or an **arrow down** (kept on this computer); a file merely downloaded has
-neither. The DA Drive menu there has **Keep on this computer** and **Free up space**.
+neither. A file you chose to keep shows the cloud until it has arrived: until then it opens
+only with a connection. On a folder, the arrow down says that **Keep on this computer** is
+chosen for it, and each file in it shows where it is. **Why is it marked so?** (and
+`dadrive state`) also says where the content is, and whether a file to be kept is still to
+arrive. The DA Drive menu there has **Keep on this computer** and **Free up space**.
 
 An item with no mark is one DA Drive has said nothing about yet, or DA Drive is not running.
 Right after DA Drive starts, it looks through each sync folder for what changed while it was

@@ -246,6 +246,59 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal(["left.txt", "opened.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).ToArray());
     }
 
+    /// <summary>
+    /// Review of 16 December, A2: a file marked "Keep on this computer" was said to be kept (the arrow down in the file
+    /// managers) from the moment it was marked, also while its download had not come, or had failed, and then it did not
+    /// open without a connection. It is on the Drive only until it has arrived, and marked to be kept meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task A_file_marked_to_be_kept_is_on_the_Drive_only_until_it_has_arrived()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "photo.jpg"), "a picture");
+        service.StartUpload(Path.Combine(sources, "photo.jpg"), remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Status == ActivityStatus.Done), "the upload");
+
+        var shown = _drive.Folder.Combine("Drive");
+        await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "photo.jpg")),
+            "the folder mounted, with the Drive's file");
+        await _drive.WaitUntilAsync(async () => (await service.ItemStatesAsync(shown, Ct)).Items.ContainsKey("photo.jpg"), "the file known to the engine");
+
+        // The download is held at the Drive's file storage: marked to be kept, it has not arrived.
+        var fetching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (request.RequestUri!.Host != FakeDrive.StorageHost || request.Method != HttpMethod.Get)
+            {
+                return null;
+            }
+
+            fetching.TrySetResult();
+            return release.Task;
+        };
+        try
+        {
+            await service.SetAvailabilityAsync([Path.Combine(shown, "photo.jpg")], "keep", Ct);
+            await fetching.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+            var waiting = (await service.ItemStatesAsync(shown, Ct)).Items["photo.jpg"];
+            Assert.Equal(("away", true), (waiting.Availability, waiting.Keep));
+        }
+        finally
+        {
+            release.TrySetResult();
+            _drive.Proton.HoldAnswer = null;
+        }
+
+        await _drive.WaitUntilAsync(async () => (await service.ItemStatesAsync(shown, Ct)).Items["photo.jpg"].Availability == "kept", "kept, once it has arrived");
+        Assert.True((await service.ItemStatesAsync(shown, Ct)).Items["photo.jpg"].Keep);
+    }
+
     [Fact]
     public async Task Check_space_works_without_a_cache_target_but_trim_is_refused()
     {

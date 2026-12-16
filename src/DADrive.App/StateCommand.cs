@@ -115,17 +115,36 @@ internal static class StateCommand
         return code;
     }
 
-    /// <summary>What the service said of an item, in a sentence or two: its reason where it gave one.</summary>
-    internal static string Describe(ItemStateInfo item) => item.Why is { Length: > 0 } why
-        ? why
-        : item.State switch
+    /// <summary>
+    /// What the service said of an item, in a sentence or two: its reason where it gave one, and in a folder with files on
+    /// demand, where its content is. That was left out: a file on the Drive only was "the same here and on your Drive"
+    /// (review of 16 December, A2).
+    /// </summary>
+    internal static string Describe(ItemStateInfo item)
+    {
+        var state = item.Why is { Length: > 0 } why
+            ? why
+            : item.State switch
+            {
+                ItemState.Synced when item.Availability is "away" => "Synced: it is on your Drive, and not downloaded to this computer.",
+                ItemState.Synced => "Synced: it is the same here and on your Drive.",
+                ItemState.Syncing => "Syncing: a change to it is on its way.",
+                ItemState.Held => "Waiting for your answer: DA Drive holds it until you say. Open DA Drive to see.",
+                ItemState.NotSynced => "Not synced.",
+                _ => "A problem: it could not be synced. Open DA Drive to see.",
+            };
+
+        var where = (item.Availability, item.Keep) switch
         {
-            ItemState.Synced => "Synced: it is the same here and on your Drive.",
-            ItemState.Syncing => "Syncing: a change to it is on its way.",
-            ItemState.Held => "Waiting for your answer: DA Drive holds it until you say. Open DA Drive to see.",
-            ItemState.NotSynced => "Not synced.",
-            _ => "A problem: it could not be synced. Open DA Drive to see.",
+            ("away", true) => "Keep on this computer is chosen for it, and it is not here yet: it is downloaded as soon as it can be. Until then it opens only with a connection.",
+            ("away", false) => "It is downloaded when a program opens it.",
+            ("kept", _) => "It is kept on this computer, and opens without a connection.",
+            ("here", _) => "It is downloaded; its space can be freed.",
+            _ => null,
         };
+
+        return where is null ? state : $"{state} {where}";
+    }
 
     private sealed class NotRunningException : Exception;
 }

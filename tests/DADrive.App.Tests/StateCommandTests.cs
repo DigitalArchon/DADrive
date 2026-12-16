@@ -61,6 +61,29 @@ public sealed class StateCommandTests : IAsyncDisposable
         Assert.Contains("Syncing: a change to it is on its way.", _output.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Review of 16 December, A2: in a folder with files on demand, where an item's content is was left out, and a file on
+    /// the Drive only was "the same here and on your Drive"; one marked to be kept was never said to be waiting for its
+    /// download.
+    /// </summary>
+    [Fact]
+    public void In_a_folder_with_files_on_demand_where_the_content_is_is_said()
+    {
+        Assert.Equal(
+            "Synced: it is on your Drive, and not downloaded to this computer. It is downloaded when a program opens it.",
+            StateCommand.Describe(new ItemStateInfo(ItemState.Synced, Availability: "away")));
+        Assert.Equal(
+            "Synced: it is on your Drive, and not downloaded to this computer. Keep on this computer is chosen for it, and it is not here yet: it is downloaded as soon as it can be. Until then it opens only with a connection.",
+            StateCommand.Describe(new ItemStateInfo(ItemState.Synced, Availability: "away", Keep: true)));
+        Assert.Equal(
+            "Synced: it is the same here and on your Drive. It is kept on this computer, and opens without a connection.",
+            StateCommand.Describe(new ItemStateInfo(ItemState.Synced, Availability: "kept", Keep: true)));
+        Assert.Equal(
+            "Synced: it is the same here and on your Drive. It is downloaded; its space can be freed.",
+            StateCommand.Describe(new ItemStateInfo(ItemState.Synced, Availability: "here")));
+        Assert.Equal("Synced: it is the same here and on your Drive.", StateCommand.Describe(new ItemStateInfo(ItemState.Synced)));
+    }
+
     [Fact]
     public async Task What_the_service_says_nothing_of_is_said_to_be_unknown_never_synced()
     {

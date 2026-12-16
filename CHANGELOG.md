@@ -110,6 +110,11 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **A file marked "Keep on this computer" looked kept before it had arrived.** In a folder with files on demand, a file
+  was marked as kept (the arrow down in your file manager) from the moment you chose to keep it, also while its download
+  had not come yet or had failed: without a connection it then did not open. It now shows the cloud (on your Drive only)
+  until it has arrived. **Why is it marked so?** and `dadrive state` say where a file's content is, and whether one to
+  be kept is still to arrive; they called a file on your Drive only "the same here and on your Drive".
 - **A paused folder was counted as up to date.** With one sync folder paused and the others up to date, the overview
   said "Everything is up to date" and counted every folder as synced, the tray showed the green tick and
   `dadrive status` said "Up to date." They now say how many folders are up to date and how many paused ("2 folders up
