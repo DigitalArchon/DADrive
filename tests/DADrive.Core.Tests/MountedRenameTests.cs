@@ -113,6 +113,31 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
         Assert.Equal(0, new FileInfo(Path.Combine(shown.Store, "drafts (deleted)", "file.txt")).Length);
     }
 
+    /// <summary>
+    /// Without rules the mount asks only about a name that is not valid text, and an ordinary save in one folder not at
+    /// all: under a name ending in " (deleted)" it failed once the mount asked without rules (review of 16 December).
+    /// A file on the Drive only is still kept from a name that is not valid text there.
+    /// </summary>
+    [Fact]
+    public async Task Without_rules_a_literal_deleted_suffix_is_a_live_name_too()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+        var folder = Directory.CreateDirectory(Path.Combine(shown.Top, "drafts (deleted)")).FullName;
+        var saved = Path.Combine(folder, "note (deleted)");
+        await File.WriteAllTextAsync(Path.Combine(folder, ".save.tmp"), "edited", Ct);
+        File.Move(Path.Combine(folder, ".save.tmp"), saved, overwrite: true);
+        File.Move(saved, Path.Combine(shown.Top, "note.txt"), overwrite: true);
+        File.Move(Path.Combine(shown.Top, "note.txt"), saved, overwrite: true);
+        Assert.Equal("edited", await File.ReadAllTextAsync(saved, Ct));
+
+        File.Move(Path.Combine(shown.Top, "file.txt"), Path.Combine(folder, "file.txt"), overwrite: true);
+        var leaving = await BashAsync("cd \"$1\" && mv file.txt $'fil\\xe9.txt'", folder);
+        Assert.NotEqual(0, leaving.Code);
+        Assert.Contains("Permission denied", leaving.Error, StringComparison.Ordinal);
+        Assert.Equal(0, new FileInfo(Path.Combine(shown.Store, "drafts (deleted)", "file.txt")).Length);
+    }
+
     [Fact]
     public async Task A_folder_leaves_sync_only_with_all_of_it_here()
     {
