@@ -17,6 +17,8 @@ public sealed partial class DADriveService
     /// <summary>The most items put back or deleted in one request: each request answers within its time whatever the trash holds.</summary>
     internal const int TrashActionMost = 100;
 
+    private int? _trashListingId;
+
     /// <summary>The items the newest look at the trash showed, as shown. Guarded by <see cref="_lock"/>.</summary>
     private readonly Dictionary<string, ListedTrash> _listedInTrash = new(StringComparer.Ordinal);
 
@@ -32,6 +34,44 @@ public sealed partial class DADriveService
     /// Proton did not say. Guarded by <see cref="_lock"/>.
     /// </summary>
     private readonly HashSet<string> _unreadInTrash = new(StringComparer.Ordinal);
+
+    /// <summary>Called under the lock when another listing takes over or the account goes away.</summary>
+    private void ResetTrashListing(int? listingId = null)
+    {
+        _trashListingId = listingId;
+        _listedInTrash.Clear();
+        _headerNamedInTrash.Clear();
+        _unreadInTrash.Clear();
+    }
+
+    private void RememberTrashItem(int listingId, DriveItem item)
+    {
+        lock (_lock)
+        {
+            // A previous look may finish reading after a refresh. It can still supply its own pages,
+            // but must never replace the time or header information used to approve a deletion.
+            if (listingId != _trashListingId || !_listings.ContainsKey(listingId)) return;
+
+            // An item that cannot be read is listed as a file, since nothing of it is known: it may as
+            // well be a folder, and is taken for one wherever a folder is the more careful guess.
+            _listedInTrash[item.Id] = new ListedTrash(item.TrashedUtc, item.IsFolder || item.Held);
+            // By the name the Drive has: a file of the user's in an encrypted folder, named so, is
+            // another name there, and marks nothing (fifth review, E12).
+            if (!item.NameInPlain && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+            {
+                _headerNamedInTrash[item.Id] = item.ParentId;
+            }
+            else if (item.Held && !item.IsFolder)
+            {
+                // One that cannot be read may be a header too: its name is not known. It is taken for one
+                // by the folder it was in, which Proton gives in plain; with that not known either (empty),
+                // it cannot be told that it is none. (Review of 15 December: such an item, three days in
+                // the trash, was deleted for good with nothing asked.)
+                _headerNamedInTrash[item.Id] = item.ParentId;
+                _unreadInTrash.Add(item.Id);
+            }
+        }
+    }
 
     /// <summary>
     /// The trash's items with the names of those from an encrypted folder in plain, where this computer has the folder's
@@ -76,7 +116,7 @@ public sealed partial class DADriveService
     /// <summary>Puts items in the Drive's trash back where they were. In a synced folder they then come back to this computer too.</summary>
     public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        var asked = ListedInTrash(ids, out var headerNamed, out var notRead);
+        var asked = ListedInTrash(ids, out _, out var headerNamed, out var notRead);
 
         // A file with the header's name goes back only to the top of an encrypted folder that is set up on this
         // computer, where it is that folder's header. Put back anywhere else, it would mark a plain folder as an
@@ -137,22 +177,17 @@ public sealed partial class DADriveService
     private async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, List<(KeptBecause Why, DateTime? From)> because, CancellationToken cancellationToken)
     {
         List<string> asked;
+        Dictionary<string, ListedTrash> shown;
         Dictionary<string, string> headerNamed;
         HashSet<string> notRead;
         try
         {
-            asked = ListedInTrash(ids, out headerNamed, out notRead);
+            asked = ListedInTrash(ids, out shown, out headerNamed, out notRead);
         }
         catch (ServiceException ex) when (ids is { Count: > 0 })
         {
             // Items the trash was not shown with, or more than one request takes: what a program that never looked asks.
             throw Refused(ids.Count, ex);
-        }
-
-        Dictionary<string, ListedTrash> shown;
-        lock (_lock)
-        {
-            shown = asked.ToDictionary(id => id, id => _listedInTrash[id], StringComparer.Ordinal);
         }
 
         // What has not been in the trash long enough stays, whoever asks. By the time the trash was shown with, which
@@ -430,14 +465,15 @@ public sealed partial class DADriveService
     /// The items asked for, if each is one the newest look at the trash showed: nothing else is put back, and above all
     /// nothing else is deleted, whatever the request names.
     /// </summary>
-    private List<string> ListedInTrash(IReadOnlyList<string>? ids) => ListedInTrash(ids, out _, out _);
-
+    /// <param name="ids">The items chosen in the trash.</param>
+    /// <param name="shown">Times and kinds from the same look as the header checks, even if a refresh starts next.</param>
     /// <param name="headerNamed">
     /// Of those, the files with the header's name, and the folder each was in: taken under the same lock as the check
     /// that they are listed, so that a listing begun in between (which forgets both) cannot let one through unseen.
     /// </param>
     /// <param name="unread">Of those, the ones that cannot be read, and so are only taken for headers (<see cref="_unreadInTrash"/>).</param>
-    private List<string> ListedInTrash(IReadOnlyList<string>? ids, out Dictionary<string, string> headerNamed, out HashSet<string> unread)
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids, out Dictionary<string, ListedTrash> shown,
+        out Dictionary<string, string> headerNamed, out HashSet<string> unread)
     {
         if (ids is not { Count: > 0 })
         {
@@ -457,6 +493,7 @@ public sealed partial class DADriveService
                 throw new ServiceException("The trash has changed since it was shown. Open it again.");
             }
 
+            shown = asked.ToDictionary(id => id, id => _listedInTrash[id], StringComparer.Ordinal);
             headerNamed = asked.Where(_headerNamedInTrash.ContainsKey).ToDictionary(id => id, id => _headerNamedInTrash[id], StringComparer.Ordinal);
             unread = asked.Where(_unreadInTrash.Contains).ToHashSet(StringComparer.Ordinal);
         }

@@ -82,9 +82,7 @@ public sealed partial class DADriveService
             _listings[listing.Id] = listing;
 
             // What can be deleted for good is what the newest look at the trash showed.
-            _listedInTrash.Clear();
-            _headerNamedInTrash.Clear();
-            _unreadInTrash.Clear();
+            ResetTrashListing(listing.Id);
         }
 
         _ = Task.Run(() => ReadListingAsync(browser, token => TrashInPlainAsync(browser.EnumerateTrashAsync(token), token), atTop: false, inTrash: true, listing));
@@ -241,6 +239,7 @@ public sealed partial class DADriveService
         {
             gone = [.. _listings.Values];
             _listings.Clear();
+            ResetTrashListing();
         }
 
         foreach (var listing in gone)
@@ -331,27 +330,7 @@ public sealed partial class DADriveService
 
                 if (inTrash)
                 {
-                    lock (_lock)
-                    {
-                        // An item that cannot be read is listed as a file, since nothing of it is known: it may as
-                        // well be a folder, and is taken for one wherever a folder is the more careful guess.
-                        _listedInTrash[item.Id] = new ListedTrash(item.TrashedUtc, item.IsFolder || item.Held);
-                        // By the name the Drive has: a file of the user's in an encrypted folder, named so, is
-                        // another name there, and marks nothing (fifth review, E12).
-                        if (!item.NameInPlain && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
-                        {
-                            _headerNamedInTrash[item.Id] = item.ParentId;
-                        }
-                        else if (item.Held && !item.IsFolder)
-                        {
-                            // One that cannot be read may be a header too: its name is not known. It is taken for one
-                            // by the folder it was in, which Proton gives in plain; with that not known either (empty),
-                            // it cannot be told that it is none. (Review of 15 December: such an item, three days in
-                            // the trash, was deleted for good with nothing asked.)
-                            _headerNamedInTrash[item.Id] = item.ParentId;
-                            _unreadInTrash.Add(item.Id);
-                        }
-                    }
+                    RememberTrashItem(listing.Id, item);
                 }
 
                 int count;

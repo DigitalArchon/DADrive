@@ -199,6 +199,41 @@ public sealed class DriveTrashTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    [Fact]
+    public async Task An_older_listing_finishing_late_cannot_change_when_the_newer_one_saw_an_item_trashed()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var scratch = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Scratch", Ct);
+        await service.TrashDriveItemAsync(scratch, Ct);
+        var node = _drive.Proton.Drive.Find(scratch)!;
+        node.TrashTime = DateTimeOffset.UtcNow.AddDays(-7).ToUnixTimeSeconds();
+
+        // Hold the first list of IDs before the item's details are read. Only the newer view is on screen.
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/trash", StringComparison.Ordinal) && waiting.TrySetResult() ? release.Task : null;
+        try
+        {
+            var older = TrashListing.ReadAsync(service, Ct);
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            var shown = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+            node.TrashTime += 86400; // Put back and trashed again. Both times are old enough for deletion.
+            release.TrySetResult();
+            Assert.NotEqual(shown.TrashedUtc, Assert.Single(await older).TrashedUtc);
+
+            var kept = await service.DeleteFromTrashAsync([scratch], Ct);
+            Assert.Equal(0, kept.Done);
+            Assert.Contains("changed since the trash was shown", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
+            Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+        }
+    }
+
     /// <summary>
     /// Public beta review of 7 December, second check: an empty folder was shown in the trash; from another computer it
     /// was put back, given a file, and trashed again; deleting it for good on the first look took the new file too.

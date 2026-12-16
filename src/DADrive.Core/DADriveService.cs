@@ -1227,9 +1227,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _storage = null;
                 _invitations = null;
                 _invitationsRead = null;
-                _listedInTrash.Clear();
-                _headerNamedInTrash.Clear();
-                _unreadInTrash.Clear();
+                ResetTrashListing();
                 _accountNotice = null;
                 _folderProblems.Clear();
                 _signInError = kept == 0 ? null : (kept == 1
@@ -4065,9 +4063,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _storage = null;
                     _invitations = null;
                     _invitationsRead = null;
-                    _listedInTrash.Clear();
-                    _headerNamedInTrash.Clear();
-                    _unreadInTrash.Clear();
+                    ResetTrashListing();
                     _signInError = reason;
 
                     // The session is over: nothing more goes to or comes from the Drive under it. (The transfers stay
