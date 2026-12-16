@@ -177,12 +177,13 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Known
 
-- Rarely, a file edited here stays unsynced: the folder does not show as up to date, and the file is tried again
-  every minute and fails each time. Nothing is lost; the file on the Drive and the one here are the same. It
-  happens when the Drive reports an uploaded edit back in the fraction of a second before Proton's sync engine
-  has recorded the upload as done, so that the engine takes its own upload for an edit made elsewhere. It is in
-  Proton's engine (their own app has it too) and is not fixed yet. New files are not affected. The manual says
-  more under **What is not done yet**.
+- Rarely, a file edited here stops syncing: its folder shows **Syncing** for good, with no reason given, and later
+  edits to that file stay on this computer only. The rest of the folder goes on syncing. Restarting DA Drive or
+  renaming the file does not clear it; removing the folder and adding it again does, keeping the newer version
+  here as a name-clash copy beside the file. It happens when the Drive reports an uploaded edit back in the
+  fraction of a second before Proton's sync engine has recorded the upload as done, so that the engine takes its
+  own upload for an edit made elsewhere. It is in Proton's engine (their own app has it too) and is not fixed yet.
+  New files are not affected. The manual says more under **What is not done yet**.
 
 ## [1.2.0-beta.1] - 2026-12-14
 
