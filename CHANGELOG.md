@@ -110,6 +110,15 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **A file saved into a folder removed on the Drive could stop the whole sync folder.** When a folder was removed on
+  the Drive (on another computer, say) and a file in it had just been saved here, Proton's sync engine keeps the save:
+  it moves the file out of the folder, to the top of the sync folder, makes it anew on the Drive, and then removes the
+  folder. When the engine met the save within a few seconds of it being made, too new to upload for the moment, it
+  removed the folder all the same, and lost its own record of the file with it: at its next look it stopped with
+  "Database is faulty", the save never reached the Drive, and nothing more in that sync folder was synced. The fault is
+  in Proton's engine, and their own app has it too; DA Drive's engine now waits to remove the folder until the file is
+  on the Drive (engine patch 42). The manual lists the faults of Proton's code fixed so, to be checked again whenever
+  DA Drive moves to a newer version of it.
 - **A program writing into a file lost what it saved when the Drive changed the file.** When a newer version of a
   file came from the Drive, or the file or its folder was removed on the Drive, while a program had the file open for
   writing (a database, a log, a disk image, an editor that saves into the file it opened), DA Drive put the newer

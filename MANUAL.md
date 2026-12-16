@@ -2811,6 +2811,8 @@ in numbers. It names no files, no folders and not your account.
   40. holding the Drive's report of a file's new version until its upload is recorded.
   41. checking the new paths inside a moved folder on both sides and keeping
       downloads available while the local move waits.
+  42. not deleting a folder while a file that was in it is on its way out of it, to be made
+      anew elsewhere (a fault of Proton's own: see below).
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;
@@ -2833,6 +2835,29 @@ in numbers. It names no files, no folders and not your account.
 
   One patch to Proton's cryptography library binds the signature details (their times) its
   native code already gives.
+- <a id="faults-in-protons-code"></a>**Faults in Proton's own code, fixed here.** Most patches
+  are for what DA Drive does differently. These fix faults that Proton's own app has as well,
+  found while testing DA Drive. Proton may fix them too, in a way of their own that may not
+  agree with ours: whenever DA Drive moves to a newer version of Proton's code, each is
+  checked first, with the test named here, and our patch is dropped where Proton's fix
+  covers the case, or redone where theirs changed the code around it. Until then each stays
+  as it is.
+  - **Engine patch 40, an upload taken for an edit made elsewhere** (December 2026). When
+    the Drive reported a file's new version back in the instant before the engine had
+    recorded its own upload of it, the engine took that report for an edit made on another
+    computer, failed every minute to bring it here, and later edits of the file stayed on
+    this computer only; the folder said "Syncing" for good. The engine now holds such a
+    report until the upload is recorded. Test: `UploadEchoTests`.
+  - **Engine patch 42, a save into a folder removed on the Drive** (December 2026). A file
+    saved here into a folder that was removed on the Drive is kept: the engine moves it out
+    of the folder, to the top of the sync folder, makes it anew on the Drive, and then
+    removes the folder. When the engine met the save within a few seconds of it being made
+    (it uploads nothing changed in the last four seconds), making it on the Drive failed for
+    the moment, but the folder was removed all the same, and with it the engine's own record
+    of the file. At its next pass the engine found no record of the file it had moved,
+    stopped with "Database is faulty", and synced nothing more in that sync folder; the save
+    never reached the Drive. The folder's removal now waits until the file is on the Drive.
+    Test: `SavedWhileRemovedTests`, "a save too new to upload".
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
   the trusted-key provider and the network rule; and the file managers' parts: Nemo's

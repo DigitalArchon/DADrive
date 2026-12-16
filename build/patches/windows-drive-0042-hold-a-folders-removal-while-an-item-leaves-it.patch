@@ -1,0 +1,99 @@
+# DA Drive: a folder is not deleted while something recorded in it is on its way out of it.
+#
+# Proton's engine handles a file changed on one side, in a folder deleted on the other, by taking the file out of the
+# folder on its own side (to the top of the sync folder) and making it anew on the other, then deleting the folder. When
+# the making failed (most often because the file had been modified too recently to be read: a save a few seconds old),
+# the folder was deleted all the same, and deleting it from the Synced Tree took the file's record with it, though the
+# file was already out of the folder. At the next pass the file's own update found no record to go by
+# (TreeException: "Node with Id=... does not exist in the tree", from PreparationPipeline.RemoteNodeModel), the
+# transaction was rolled back, the database was marked faulty, and the sync folder stopped syncing; the save never
+# reached the Drive. Brought about with a save into a folder removed on the Drive, met by the engine within its minimum
+# age for an upload (MinDelayBeforeFileUpload, four seconds in Proton's app config).
+#
+# The deletion of a folder now waits (SkippedInternally, as for a cyclic move) while anything the Synced Tree has inside
+# it is elsewhere in the Propagation Tree; at the next pass, once the item is made on the other side, the folder goes.
+# Proton may fix this themselves: when moving to a newer engine, check whether they did, and drop this patch if their
+# fix covers it (DADrive.Sync.EngineTests SavedWhileRemovedTests, the "too new to upload" test, says).
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
+index cdf04e0..f32122d 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
+@@ -250,6 +250,15 @@ internal class NodePropagationPipeline<TId> : INodePropagationPipeline<TId>
+         ExecutableOperation<TId> operation,
+         UpdateStatus operationStatus)
+     {
++        // DA Drive: a folder is not deleted while something recorded in it is on its way out of it (see HoldsItemMovedOut).
++        if (operationStatus.Contains(UpdateStatus.Deleted)
++            && operation.Model.Type == NodeType.Directory
++            && _propagationTree.NodeByOwnIdOrDefault(operation.Model.Id, _replica) is { } folder
++            && HoldsItemMovedOut(folder))
++        {
++            return false;
++        }
++
+         if (operation.Model.AltId.Equals(default))
+         {
+             return true;
+@@ -311,6 +320,61 @@ internal class NodePropagationPipeline<TId> : INodePropagationPipeline<TId>
+         return true;
+     }
+ 
++    /// <summary>
++    /// DA Drive: whether anything the Synced Tree has inside <paramref name="folder"/> is somewhere else in the Propagation
++    /// Tree: on its way out of the folder, and not there yet on both sides.
++    /// </summary>
++    /// <remarks>
++    /// A file changed on one side, in a folder deleted on the other, is taken out of the folder on its own side and made
++    /// anew on the other; then the folder is deleted. When the making failed (the file was too recently modified to be
++    /// read, say), the folder was deleted all the same, and its deletion from the Synced Tree took the file's record with
++    /// it, though the file itself was already out of the folder. At the next pass the file's own update found no record
++    /// to go by (<c>TreeException: Node with Id=… does not exist in the tree</c>), the transaction was rolled back, and
++    /// synchronization stopped there for good. So the folder's deletion waits: it is skipped this pass and comes again at
++    /// the next, once the file is where it was taken to on both sides.
++    /// </remarks>
++    private bool HoldsItemMovedOut(PropagationTreeNode<TId> folder)
++    {
++        var syncedFolder = _syncedTree.NodeByIdOrDefault(folder.Model.Id);
++        if (syncedFolder == null)
++        {
++            return false;
++        }
++
++        var pending = new Stack<SyncedTreeNode<TId>>(syncedFolder.Children);
++        while (pending.TryPop(out var item))
++        {
++            var propagated = _propagationTree.NodeByIdOrDefault(item.Id);
++            if (propagated != null && !IsInside(propagated, folder))
++            {
++                return true;
++            }
++
++            if (item.Type == NodeType.Directory)
++            {
++                foreach (var child in item.Children)
++                {
++                    pending.Push(child);
++                }
++            }
++        }
++
++        return false;
++
++        static bool IsInside(PropagationTreeNode<TId> node, PropagationTreeNode<TId> folder)
++        {
++            for (var parent = node.Parent; parent != null; parent = parent.Parent)
++            {
++                if (parent.Id.Equals(folder.Id))
++                {
++                    return true;
++                }
++            }
++
++            return false;
++        }
++    }
++
+     private void AdjustSyncedTree(
+         PropagationTreeNode<TId> propagationNode,
+         UpdateStatus operationStatus)

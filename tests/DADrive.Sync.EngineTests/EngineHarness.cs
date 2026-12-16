@@ -272,7 +272,7 @@ internal sealed class EngineHarness : IAsyncDisposable
                 Trash = new DesktopTrash(TrashPath),
 
                 // Proton waits four seconds after a file was last written before uploading it. Shortened so tests finish.
-                MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
+                MinDelayBeforeFileUpload = MinDelayBeforeFileUpload,
             },
             Content)
         {
@@ -296,6 +296,12 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         _sync = sync;
     }
+
+    /// <summary>
+    /// How long after a file was last written the engine started next waits before uploading it: Proton's app waits four
+    /// seconds; one here, so that tests finish. A test that needs a save to be found too new raises it before starting.
+    /// </summary>
+    public TimeSpan MinDelayBeforeFileUpload { get; set; } = TimeSpan.FromSeconds(1);
 
     public async Task StopAgentAsync()
     {

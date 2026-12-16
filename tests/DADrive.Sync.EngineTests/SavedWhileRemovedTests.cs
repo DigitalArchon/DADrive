@@ -67,6 +67,55 @@ public class SavedWhileRemovedTests : EngineScenario
             Directory.Exists(trashed) ? Directory.EnumerateFiles(trashed, "*", SearchOption.AllDirectories) : [],
             f => File.ReadAllText(f) == "SAVED HERE DURING THE CYCLE" && !File.Exists(saved));
     }
+
+    /// <summary>
+    /// A save into a folder removed on the Drive, met by Proton's engine while the save is still too new to be uploaded
+    /// (the engine waits until a file has been left alone for a moment: four seconds in Proton's app).
+    /// The engine takes the file out of the folder, to the top of the sync folder, to make it anew on the Drive; that
+    /// fails as the file is too new, and the engine removed the folder all the same. Its record of the file went with the
+    /// folder's, and at its next pass the engine stopped for good ("Node with Id=… does not exist in the tree", then
+    /// "Database is faulty"): the save never reached the Drive, and nothing more in the sync folder was synced. Engine
+    /// patch 42 holds the folder's removal until the file is on the Drive.
+    /// </summary>
+    [Fact]
+    public async Task A_save_too_new_to_upload_in_a_folder_removed_on_the_Drive_goes_up_and_then_the_folder_goes()
+    {
+        await using var h = await StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("project"));
+            x.WriteLocal("project/data.db", "rows");
+            x.WriteLocal("project/notes.txt", "notes");
+        });
+        await h.ConvergeAsync();
+        await h.StopAgentAsync();
+
+        // Removed on the Drive while this computer was not syncing, and saved here just before it starts again: the engine
+        // meets both at its start, with the save too new to upload. How soon it starts depends on the machine; the time a
+        // save counts as too new is made longer than any start takes, so that it is met so on any (fifteen seconds).
+        var tooNew = TimeSpan.FromSeconds(15);
+        h.MinDelayBeforeFileUpload = tooNew;
+        h.Drive.Trash("project");
+        File.WriteAllText(h.Local("project", "data.db"), "SAVED JUST NOW");
+        var savedAt = DateTime.UtcNow;
+        await h.StartAgentAsync();
+        await h.WaitUntilAsync(() => h.LogLines("has been recently modified") > 0, "the save found too new to upload");
+
+        // Looked at again once the save is old enough to upload, rather than at the engine's own pace for a failed
+        // operation (a minute). (The file is no longer where it was saved: the engine has moved it, under a name of its own.)
+        var left = savedAt + tooNew + TimeSpan.FromSeconds(1) - DateTime.UtcNow;
+        if (left > TimeSpan.Zero)
+        {
+            await Task.Delay(left, TestContext.Current.CancellationToken);
+        }
+
+        h.SyncNow();
+
+        await h.WaitUntilAsync(
+            () => !Directory.Exists(h.Local("project")) && h.DriveSnapshot().Values.Contains("SAVED JUST NOW"),
+            "the save on the Drive, then the folder removed here");
+        Assert.Equal(0, h.LogLines("Synchronization failed"));
+        Assert.Contains("SAVED JUST NOW", (await h.LocalContentAsync()).Values);
+    }
 }
 
 /// <summary><see cref="SavedWhileRemovedTests"/> in a folder with files on demand.</summary>

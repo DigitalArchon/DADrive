@@ -876,10 +876,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// <see cref="DADrive.Sync.Linux.FileSystem.Writers"/>): the engine is asked to try again once no such file has been
     /// closed for a while, instead of after its own wait for a failed operation (a minute at first, up to half an hour).
     /// Not at once: what the program saved is too new for the engine to upload until it is
-    /// <see cref="AppConfig.MinDelayBeforeFileUpload"/> old, and asked sooner, the engine had taken a file saved into a
-    /// folder removed on the Drive out of that folder, failed to upload it as too new, removed the folder, and at its
-    /// next try lost track of the file and stopped syncing the folder ("Database is faulty"; a fault of the engine's own,
-    /// which a retry that soon brought about in the tests of this).
+    /// <see cref="AppConfig.MinDelayBeforeFileUpload"/> old, and a try before then fails for nothing. (Such a try had
+    /// also brought about a fault of the engine's own with a file saved into a folder removed on the Drive, which engine
+    /// patch 42 mends.)
     /// </summary>
     private void OnWritersClosed()
     {
