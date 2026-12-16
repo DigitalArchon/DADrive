@@ -295,9 +295,20 @@ public sealed partial class DADriveService
         }
 
         // A removed folder may already have left the list when its last worker stops.
-        return folder?.Archive is not null || (folder is null && Directory.Exists(_paths.ArchiveEngineOf(folderId)))
-            ? _paths.ArchiveEngineOf(folderId)
-            : Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (folder?.Archive is not null || (folder is null && Directory.Exists(_paths.ArchiveEngineOf(folderId))))
+        {
+            return _paths.ArchiveEngineOf(folderId);
+        }
+
+        // One no earlier version may see has its records where no earlier version tidies, once they are moved there
+        // (ReadLaterFoldersAsync); until then, where they are.
+        var plain = Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var later = _paths.LaterEngineOf(folderId);
+
+        return (folder?.HiddenFromEarlier == true && (Directory.Exists(later) || !Directory.Exists(plain)))
+            || (folder is null && Directory.Exists(later))
+            ? later
+            : plain;
     }
 
     /// <summary>

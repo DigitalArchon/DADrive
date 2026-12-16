@@ -2,6 +2,7 @@
 
 using System.Runtime.InteropServices;
 using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.Client;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
 using DADrive.Sync.Linux.Interop;
 
@@ -110,7 +111,11 @@ internal static class StoreRemoval
     /// For tests: the error the disk is to have answered with when a copied file is given its name by a rename that
     /// writes over nothing (0: none, the disk is asked).
     /// </param>
-    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null, Func<int>? renameAnswered = null, Func<string, bool, bool>? excluded = null)
+    /// <param name="witness">
+    /// What the Drive has of each file: one whose size and time are as synced is deleted only once its content has been
+    /// read and found to be that, else kept (see SyncedContent). Asked only when not all are kept.
+    /// </param>
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null, Func<int>? renameAnswered = null, Func<string, bool, bool>? excluded = null, IContentWitness? witness = null)
     {
         using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
@@ -171,6 +176,12 @@ internal static class StoreRemoval
                 {
                     using var file = LinuxFs.Open(folder.Value, name, ReadOnly, "open");
                     var content = ContentOf(file, excluded?.Invoke(Path.Combine(relative, name), false) == true);
+                    if (content == Content.Synced && !all && !SyncedContent.IsAsRecorded(witness, file, LinuxFs.Describe(file), cancellationToken))
+                    {
+                        // As synced by its size and time only: an edit whose size and time were put back. Kept.
+                        content = Content.Unsynced;
+                    }
+
                     if (content == Content.None || (content == Content.Synced && !all))
                     {
                         continue;

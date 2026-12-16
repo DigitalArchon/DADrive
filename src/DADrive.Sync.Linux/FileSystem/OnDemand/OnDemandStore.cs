@@ -93,6 +93,14 @@ public sealed class OnDemandStore
     internal Func<string, bool, bool>? IsExcluded { get; init; }
 
     /// <summary>
+    /// Whether an item at this path (below the store) is out of sync: by the user's rules (<see cref="IsExcluded"/>), or
+    /// by a name Proton's engine leaves out (a temporary file's), which needs no rule. One there is never let go of as
+    /// synced, however its state reads.
+    /// </summary>
+    internal bool LeavesOut(string path, bool isFolder) =>
+        NeverSynced.IsUsersLeftOutAt(path, isFolder) || IsExcluded?.Invoke(path, isFolder) == true;
+
+    /// <summary>
     /// Asked by the mount, on a worker within a limit, before a rename or link that takes an item out of sync, and before
     /// a folder is moved within sync (a rule may leave part of it out at its new place). Throws
     /// <see cref="UnauthorizedAccessException"/> to refuse, and an <see cref="IOException"/> or
@@ -239,6 +247,12 @@ public sealed class OnDemandStore
 
     /// <summary>See <see cref="WritingNamedAfter"/>.</summary>
     public static readonly TimeSpan UsualWritingNamedAfter = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// What the engine is told of a file whose space was to be freed and that does not hold the version the Drive has,
+    /// though its size and time say it does (a program put them back after an edit): it stays here.
+    /// </summary>
+    public const string NotAsSyncedRefusal = "It holds changes that have not reached your Drive, though its size and time are as synced, so its space is not freed: it stays on this computer";
 
     /// <summary>What the engine is told of a file whose upload waits for the program that writes it.</summary>
     public const string StillWrittenRefusal = "It is still being written: it goes up once the program that writes it has closed it.";

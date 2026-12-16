@@ -298,6 +298,17 @@ internal sealed partial class LinuxFileSystemClient
     {
         var id = info.Id;
         _onDemand!.BeforeLettingGo?.Invoke(id);
+
+        // What it holds is read and compared with the version the Drive has before it is let go of: its size and time
+        // say so only until a program puts them back after an edit, and that edit was emptied as if it were the synced
+        // version (see SyncedContent). Read before the locks, so that a program opening it meanwhile does not wait
+        // behind a large file; any change since is told by its change time, asked again under them.
+        var read = SyncedContent.ChangeTime(file);
+        if (!SyncedContent.IsAsRecorded(_onDemand.ContentWitness ?? _contentWitness, file, first, CancellationToken.None))
+        {
+            throw DADrive.Sync.Safety.Refusal.Of(OnDemandStore.NotAsSyncedRefusal, FileSystemErrorCode.SharingViolation, id);
+        }
+
         if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
         {
             throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
@@ -317,7 +328,7 @@ internal sealed partial class LinuxFileSystemClient
                         return;
                     }
 
-                    if (seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc)
+                    if (seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc || !SyncedContent.Unchanged(file, read))
                     {
                         throw new FileSystemClientException<long>("The file was changed while its space was to be freed", FileSystemErrorCode.SharingViolation, id);
                     }

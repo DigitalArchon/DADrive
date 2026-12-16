@@ -117,6 +117,23 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **An edit whose size and time a program put back could be deleted as if it were synced.** In a folder with files on
+  demand, **Free up space**, and stopping the folder without keeping its downloads, took a file for the version on your
+  Drive by its size and time alone; a program that puts the time back after an edit (`touch -r`, `cp -p`, `rsync -t`,
+  an archive unpacked) made its edit look synced, and the only copy was emptied or deleted. The content is now read and
+  compared with the version on your Drive first, and kept if it differs. (Trimming the download cache already did so.)
+- **Renaming a file on your Drive only to a temporary file's name sent it to the Drive's trash.** In a folder with files
+  on demand without rules, renaming such a file to a name sync leaves out by itself (`report.tmp`, `film.part`) went
+  ahead: its Drive copy went to the Drive's trash, and what stayed could not be opened. It is now refused, as a rename
+  to a name your rules leave out is, with why; a file that is here leaves sync with its content, which is never freed
+  or deleted as synced afterwards.
+- **An older DA Drive started on the same computer synced a folder without its rules**, uploading what they left out:
+  the folder was kept in the list every version reads, and an older AppImage (started at login, say) read it there
+  without the rules. Such folders, and Proton Computers' folders, are now listed where earlier versions do not look;
+  and the login entry is made, at each start, to start the AppImage DA Drive was started from, not an older one used
+  before.
+- **A folder whose name ends in a space was added as its neighbour without the space**: the path chosen was sent with
+  spaces trimmed. It is sent as chosen.
 - **A program opening many files that are on your Drive only was always answered for good, and by its name.** In a
   folder with files on demand, a program that has many such files downloaded within a minute waits for your answer.
   Allowing or blocking it was for good, and kept by the program's name, which the system cuts to 15 characters and

@@ -689,8 +689,8 @@ impl Store {
         // rules say nothing of it. The check refused such a rename, which DA Drive itself tells the user to make to have
         // the item synced, and every save in a folder so named (review of 16 December).
         let Some(from) = from else { return Ok(()) };
-        // Without rules, only a name that is not valid text takes an item out of sync.
-        if to.is_some() && !checks_by_rules() {
+        // Without rules, only a name that is not valid text, or one the engine leaves out, takes an item out of sync.
+        if to.is_some_and(|to| !path_leaves_out(to)) && !checks_by_rules() {
             return Ok(());
         }
         let fd = sys::open_at(parent, name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
@@ -1202,7 +1202,12 @@ impl Filesystem for Mount {
             let cnew = sys::cstr(newname).map_err(errno)?;
             // An ordinary save within one directory cannot cross a sync boundary without
             // rules. Keep it independent of the length or spelling of the parent path.
-            let same_scope = parent == newparent && name.to_str().is_some() && newname.to_str().is_some() && !checks_by_rules();
+            // Nor without rules to a name Proton's engine leaves out (a temporary file's, as "x.tmp"): that takes the item
+            // out of sync as a rule would (live-readiness review of 16 December, finding 2).
+            let same_scope = parent == newparent
+                && name.to_str().is_some()
+                && newname.to_str().is_some_and(|new| !engine_leaves_out(new))
+                && !checks_by_rules();
             if !same_scope && std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
                 let old = store.child_path(parent, from.as_raw_fd(), name)?;
                 let new = store.child_path(newparent, to.as_raw_fd(), newname)?;
@@ -1230,7 +1235,7 @@ impl Filesystem for Mount {
                 // As for a rename: from a name that is not valid text, nothing leaves sync.
                 if let Some(old) = store.sync_path(fd.as_raw_fd())? {
                     let new = store.child_path(newparent, parent.as_raw_fd(), newname)?;
-                    if new.is_none() || checks_by_rules() {
+                    if new.as_deref().is_none_or(path_leaves_out) || checks_by_rules() {
                         store.check_move(&old, new.as_deref(), false, true)?;
                     }
                 }
@@ -1511,13 +1516,51 @@ impl Mount {
 }
 
 /// Whether the service has rules for the folder (DADRIVE_CHECK_MOVES=rules): every rename and link is asked about
-/// then. Otherwise ("names") only one to a name that is not valid text, which sync leaves out whatever the rules.
+/// then. Otherwise ("names") only one to a name that is not valid text, or one Proton's engine leaves out, which sync
+/// leaves out whatever the rules.
 fn checks_by_rules() -> bool {
     std::env::var_os("DADRIVE_CHECK_MOVES").is_some_and(|mode| mode != "names")
 }
 
+/// Whether Proton's engine may leave out an item of this name, as a file's or a folder's: the service's
+/// NeverSynced.IsLeftOutByTheEngine (EngineRuleTests there and a test here hold the same cases). Taken widely, as for either kind:
+/// a rename to such a name is only asked about, and the service, which knows the kind, decides.
+fn engine_leaves_out(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if lower == ".tmp.driveupload" || lower == ".tmp.drivedownload" {
+        return true;
+    }
+    let extension = match lower.rfind('.') {
+        Some(at) if at + 1 < lower.len() => &lower[at..],
+        _ => "",
+    };
+    (name.starts_with('~') && lower.ends_with(".tmp"))
+        || name.starts_with("~$")
+        || name.starts_with(".~")
+        || matches!(extension, ".crdownload" | ".download" | ".partial" | ".part" | ".temp" | ".tmp" | ".~tmp")
+}
+
+/// Whether any name on a path below the folder is one the engine may leave out (see `engine_leaves_out`).
+fn path_leaves_out(path: &str) -> bool {
+    path.split('/').any(engine_leaves_out)
+}
+
 #[cfg(test)]
 mod tests {
+    /// The cases of the service's EngineRuleTests, as a file's names: a rename to one is asked about.
+    #[test]
+    fn names_the_engine_leaves_out_are_asked_about() {
+        for name in ["a.tmp", "A.TMP", "~report.tmp", "~$budget.xlsx", ".~lock.notes.odt#", "film.part", "x.partial", "x.crdownload", "x.download", "x.temp", "x.~tmp", ".tmp.driveupload", ".TMP.DriveDownload", ".tmp"] {
+            assert!(engine_leaves_out(name), "{name}");
+        }
+        for name in ["a.txt", "tmp", "a.tmp.txt", "notes~", "a.", "part", "report.tmpl", "~report.txt"] {
+            assert!(!engine_leaves_out(name), "{name}");
+        }
+        assert!(path_leaves_out("docs/a.tmp"));
+        assert!(path_leaves_out(".tmp.driveupload/a.txt"));
+        assert!(!path_leaves_out("docs/a.txt"));
+    }
+
     use super::*;
 
     #[test]

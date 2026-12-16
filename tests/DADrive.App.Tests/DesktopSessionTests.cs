@@ -147,4 +147,32 @@ public sealed class DesktopSessionTests
         Autostart.Set(entry, "/opt/dadrive/app/dadrive", on: false, dataHome);
         Assert.False(Autostart.IsOn(entry));
     }
+
+    /// <summary>
+    /// Live-readiness review of 16 December, finding 3: the login entry named the AppImage it was turned on from, and
+    /// went on starting that one after a newer one ran: an earlier version then synced this profile as it knew. On each
+    /// start, an entry that is on starts this program; one that is off stays off; one that names it already is left alone.
+    /// </summary>
+    [Fact]
+    public void At_start_a_login_entry_that_is_on_starts_this_program_not_another()
+    {
+        var entry = Path.Combine(TestSetup.Folder, "stale", "autostart", "dadrive.desktop");
+        var dataHome = Path.Combine(TestSetup.Folder, "stale", "data");
+
+        // Off: stays off.
+        Autostart.KeepCurrent(entry, "/home/me/Apps/DADrive-new.AppImage", dataHome);
+        Assert.False(Autostart.IsOn(entry));
+
+        // On for the version before: made to start this one.
+        Autostart.Set(entry, "/home/me/Apps/DADrive-1.2.0-beta.1.AppImage", on: true, dataHome);
+        Autostart.KeepCurrent(entry, "/home/me/Apps/DADrive-new.AppImage", dataHome);
+        Assert.Contains("Exec=\"/home/me/Apps/DADrive-new.AppImage\" --tray\n", File.ReadAllText(entry), StringComparison.Ordinal);
+        Assert.DoesNotContain("beta.1", File.ReadAllText(entry), StringComparison.Ordinal);
+
+        // Already this one: not written again.
+        var written = File.GetLastWriteTimeUtc(entry);
+        File.SetLastWriteTimeUtc(entry, written.AddMinutes(-5));
+        Autostart.KeepCurrent(entry, "/home/me/Apps/DADrive-new.AppImage", dataHome);
+        Assert.Equal(written.AddMinutes(-5), File.GetLastWriteTimeUtc(entry));
+    }
 }

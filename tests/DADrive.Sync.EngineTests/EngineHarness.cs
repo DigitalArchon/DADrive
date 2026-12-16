@@ -594,13 +594,17 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>The app's content records in short: each file's size and time as its content last passed through.</summary>
     public sealed class SyncedContent : DADrive.Sync.Linux.FileSystem.Client.IContentWitness
     {
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long Size, DateTime LastWriteTimeUtc)> _seen = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long Size, DateTime LastWriteTimeUtc, byte[] Sha256, long At)> _seen = new();
 
         public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, DADrive.Sync.Linux.FileSystem.Client.ContentHashes hashes) =>
-            _seen[fileId] = (size, lastWriteTimeUtc);
+            _seen[fileId] = (size, lastWriteTimeUtc, hashes.Sha256, DateTime.UtcNow.Ticks);
 
         public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
-            _seen.TryGetValue(fileId, out var seen) && seen == (size, lastWriteTimeUtc);
+            _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc);
+
+        // What the content was, as the app's records keep it: freeing space and stopping a folder compare with it.
+        public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
+            _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc) ? (seen.At, seen.Sha256) : null;
     }
 
     internal sealed class RecordingWitness : IEncryptionWitness

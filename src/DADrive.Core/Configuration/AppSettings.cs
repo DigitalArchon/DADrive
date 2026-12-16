@@ -118,6 +118,14 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 
     /// <summary>Where the user sees it: the place it is mounted, for a folder with files on demand.</summary>
     public string ShownPath => MountPath ?? LocalPath;
+
+    /// <summary>
+    /// Whether no earlier version of DA Drive may see it: it has rules of what to leave out, or is a folder of a Proton
+    /// Computer, neither of which an earlier version knows of. That version would sync it as it knows, uploading what the
+    /// rules leave out. Kept in a list of its own (<see cref="DADrivePaths.LaterFoldersFile"/>).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HiddenFromEarlier => Exclusions is not null || ComputerShare is not null;
 }
 
 /// <summary>What is kept of an archive beside its folder (see <see cref="SyncFolder.Archive"/>).</summary>

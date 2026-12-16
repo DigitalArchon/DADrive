@@ -37,6 +37,22 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
 
     public string OnDemandEngineOf(int folderId) => Path.Combine(OnDemandDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "engine");
 
+    /// <summary>
+    /// The sync folders no earlier version of DA Drive may see (<see cref="SyncFolder.HiddenFromEarlier"/>), of every
+    /// kind: a list of their own, which no earlier version reads. It read them from the list of sync folders and synced
+    /// them without their rules, uploading what the rules left out (live-readiness review of 16 December, finding 3).
+    /// </summary>
+    public string LaterFoldersFile => Path.Combine(ConfigDirectory, "later-folders.json");
+
+    /// <summary>
+    /// The engine records of those of them that are ordinary sync folders: not under <see cref="EngineStateDirectory"/>,
+    /// which an earlier version tidies of records it does not know. (Those with files on demand and archives keep theirs
+    /// where their kind does.)
+    /// </summary>
+    public string LaterEngineDirectory => Path.Combine(DataDirectory, "later-engine");
+
+    public string LaterEngineOf(int id) => Path.Combine(LaterEngineDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     /// <summary>The sync engine's own records, one folder per sync folder.</summary>
     public string EngineStateDirectory => Path.Combine(DataDirectory, "engine");
 
@@ -110,7 +126,7 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>Creates the directories, readable by the user only.</summary>
     public void EnsureExist()
     {
-        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory, OnDemandDirectory, ArchivesDirectory])
+        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory, OnDemandDirectory, ArchivesDirectory, LaterEngineDirectory])
         {
             Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);

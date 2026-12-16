@@ -820,7 +820,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
         try
         {
             await Task.Delay(300, request.Token);
-            var preview = await Service.CallAsync<ArchivePreview>(Methods.PreviewArchive, new ArchivePreviewRequest(LocalPath.Trim(), Name, Encryption), TimeSpan.FromSeconds(60), request.Token);
+            var preview = await Service.CallAsync<ArchivePreview>(Methods.PreviewArchive, new ArchivePreviewRequest(LocalPath, Name, Encryption), TimeSpan.FromSeconds(60), request.Token);
             if (!request.IsCancellationRequested)
             {
                 Preview = preview;
@@ -924,7 +924,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
         var code = IsOwnCode ? MakesCode ? GeneratedCode : Passphrase : null;
         var passphrase = IsOwnCode && !MakesCode;
-        var request = new ArchiveRequest(LocalPath.Trim(), Name, Encryption, code, passphrase, KeepsKey);
+        var request = new ArchiveRequest(LocalPath, Name, Encryption, code, passphrase, KeepsKey);
         using var pending = new CancellationTokenSource();
         _starting = pending;
         try

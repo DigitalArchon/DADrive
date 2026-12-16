@@ -589,6 +589,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             _archiveListUnavailable = File.Exists(_paths.ArchivesFile);
         }
 
+        if (!_foldersUnreadable)
+        {
+            await ReadLaterFoldersAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            // As the archives' list: not written over with an empty one while the others cannot be read.
+            _laterListUnavailable = File.Exists(_paths.LaterFoldersFile);
+        }
+
         _initialFoldersRead.TrySetResult(true);
 
         if (settingsAside is not null)
@@ -747,6 +757,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         while (Directory.Exists(Path.Combine(_paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             || Directory.Exists(Path.Combine(_paths.OnDemandDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             || Directory.Exists(_paths.ArchiveEngineOf(id))
+            || Directory.Exists(_paths.LaterEngineOf(id))
             || HasContentRecord(id))
         {
             id++;
@@ -1195,7 +1206,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ForgetCodeKept();
             LetGoOfEncryptedFolders(forget: true);
 
-            if (_foldersUnreadable && !_archiveListUnavailable)
+            if (_foldersUnreadable && !_archiveListUnavailable && !_laterListUnavailable)
             {
                 // Nothing of the account is kept, the list that could not be read included.
                 try
@@ -6547,17 +6558,14 @@ public sealed partial class DADriveService : IAsyncDisposable
                 retained.UnionWith(_folders.Folders.Select(f => f.Id));
             }
 
-            if (Directory.Exists(_paths.EngineStateDirectory))
+            foreach (var records in ((string[])[_paths.EngineStateDirectory, _paths.LaterEngineDirectory]).Where(Directory.Exists).SelectMany(Directory.GetDirectories))
             {
-                foreach (var records in Directory.GetDirectories(_paths.EngineStateDirectory))
+                if (int.TryParse(Path.GetFileName(records), out var id) && retained.Contains(id))
                 {
-                    if (int.TryParse(Path.GetFileName(records), out var id) && retained.Contains(id))
-                    {
-                        continue;
-                    }
-
-                    Directory.Delete(records, recursive: true);
+                    continue;
                 }
+
+                Directory.Delete(records, recursive: true);
             }
 
             // What each file held when it was last synced goes with its folder, and stays with a folder that stays: a
@@ -6634,13 +6642,25 @@ public sealed partial class DADriveService : IAsyncDisposable
         // Each list says whose its folders are. This one is written first: should DA Drive be ended between the two
         // writes, the folders with files on demand are as they are meant to be, with their account, and the main list
         // is a write behind in things that concern only it.
-        var onDemand = folders.Folders.Where(f => f.OnDemand).ToList();
+        // Those no earlier version may see first, in a list of their own (see LaterFoldersFile), and in none of the others.
+        var later = folders.Folders.Where(f => f.HiddenFromEarlier).ToList();
+        if (_laterListUnavailable)
+        {
+            // Not written over: it could not be read with the sync list this time, and what it holds is not known here.
+            _logger.LogWarning("The list of folders an earlier version may not see is not saved: it could not be read with the list of sync folders");
+        }
+        else if (later.Count > 0 || File.Exists(_paths.LaterFoldersFile))
+        {
+            JsonFile.Write(_paths.LaterFoldersFile, later.Count == 0 ? SyncFolderList.Empty : folders with { Folders = later });
+        }
+
+        var onDemand = folders.Folders.Where(f => f.OnDemand && !f.HiddenFromEarlier).ToList();
         if (onDemand.Count > 0 || File.Exists(_paths.OnDemandFoldersFile))
         {
             JsonFile.Write(_paths.OnDemandFoldersFile, new OnDemandFolderList(onDemand, onDemand.Count > 0 ? folders.AccountId : null, onDemand.Count > 0 ? folders.AccountName : null));
         }
 
-        var archives = folders.Folders.Where(f => f.Archive is not null).ToList();
+        var archives = folders.Folders.Where(f => f.Archive is not null && !f.HiddenFromEarlier).ToList();
         if (_archiveListUnavailable)
         {
             // Not written over: it could not be read with the sync list this time, and what it holds is not known here.
@@ -6651,7 +6671,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             JsonFile.Write(_paths.ArchivesFile, archives.Count == 0 ? SyncFolderList.Empty : folders with { Folders = archives });
         }
 
-        JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand && f.Archive is null)] });
+        JsonFile.Write(_paths.FoldersFile, folders with { Folders = [.. folders.Folders.Where(f => !f.OnDemand && f.Archive is null && !f.HiddenFromEarlier)] });
         lock (_lock)
         {
             _folders = folders;

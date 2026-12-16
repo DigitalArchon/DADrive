@@ -258,6 +258,68 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
     }
 
     /// <summary>
+    /// Live-readiness review of 16 December, finding 2: without rules, a rename to a name Proton's engine leaves out (a
+    /// temporary file's, as "file.tmp") went ahead for a file on the Drive only. The engine took the file for removed, its
+    /// Drive copy went to the Drive's trash, and what stayed was an empty placeholder that could no longer be downloaded.
+    /// It is refused as a rename into an excluded place is. One here goes, and its content is never let go of as synced
+    /// afterwards: not by the download cache, nor when the folder stops without its downloads.
+    /// </summary>
+    [Fact]
+    public async Task A_temporary_files_name_takes_a_file_out_of_sync_only_with_it_here_and_it_stays_here()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        await service.UpdateSettingsAsync(service.GetState().Settings with { CacheGiB = 1 }, Ct);
+        var shown = await MountAsync(service, rules: null);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var renamed = Path.Combine(shown.Top, "file.tmp");
+
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(path, renamed, overwrite: true));
+        Assert.Equal(
+            "\"file.tmp\" is a temporary file's name, which sync leaves out, and it is on your Drive only: out of sync, it could no longer be downloaded. "
+            + "Download it first (open it, or choose Keep on this computer), or choose a name that is not a temporary file's.",
+            Newest(service).Why);
+        Assert.Equal(0, new FileInfo(Path.Combine(shown.Store, "file.txt")).Length);
+
+        // Here: it goes, with its content, which the cache does not free and stopping the folder keeps.
+        await DownloadAsync(path, "data");
+        File.Move(path, renamed, overwrite: true);
+        var folder = service.GetState().Folders.Single();
+        service.TrimDownloadCache(folder.Id, () => 1, Ct);
+        Assert.Equal(4, new FileInfo(Path.Combine(shown.Store, "file.tmp")).Length);
+        await service.RemoveFolderAsync(folder.Id, Ct, keepFetched: false);
+        Assert.Equal("data", await File.ReadAllTextAsync(renamed, Ct));
+    }
+
+    /// <summary>
+    /// Live-readiness review of 16 December, finding 1: an edit made while the folder was paused, whose size and time a
+    /// program then put back, was taken for the synced version when the folder stopped without its downloads, and
+    /// deleted: the only copy. Each download is read before it is deleted; one that is not the Drive's version is kept.
+    /// </summary>
+    [Fact]
+    public async Task An_edit_whose_size_and_time_were_put_back_is_kept_when_the_folder_stops_without_its_downloads()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var stored = Path.Combine(shown.Store, "file.txt");
+        await DownloadAsync(path, "data");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        var folder = service.GetState().Folders.Single();
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+
+        // Written, and its time put back, by a program of its own (as touch -r does), through the mount.
+        var time = File.GetLastWriteTimeUtc(stored);
+        var ticks = (time - DateTime.UnixEpoch).Ticks;
+        var at = $"@{ticks / TimeSpan.TicksPerSecond}.{ticks % TimeSpan.TicksPerSecond * 100:D9}";
+        var edit = await BashAsync($"printf edit > \"$1/file.txt\" && touch -m -d {at} \"$1/file.txt\"", shown.Top);
+        Assert.True(edit.Code == 0, edit.Error);
+        Assert.Equal(("edit", time), (await File.ReadAllTextAsync(stored, Ct), File.GetLastWriteTimeUtc(stored)));
+
+        await service.RemoveFolderAsync(folder.Id, Ct, keepFetched: false);
+        Assert.Equal("edit", await File.ReadAllTextAsync(path, Ct));
+    }
+
+    /// <summary>
     /// Review of 16 December: with rules, a rename from a name that is not valid text failed, though sync never held it
     /// and the rules say nothing of it, and DA Drive itself tells the user to make that rename to have it synced; so did
     /// every save in a folder so named, and a folder holding such a name could not be moved at all. They go as they do

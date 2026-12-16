@@ -1156,8 +1156,8 @@ public sealed partial class FoldersViewModel : PageViewModel
                 if (Picker.ChosenId.Length == 0) return;
                 _choiceLabel = ChosenLabel;
                 _choice = Kind == FolderKind.ExistingEncrypted
-                    ? new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader)
-                    : new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: string.IsNullOrWhiteSpace(Exclusions) ? null : Exclusions);
+                    ? new FolderRequest(LocalPath, Picker.ChosenId, Picker.ChosenName, RecoveryHeader)
+                    : new FolderRequest(LocalPath, Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: string.IsNullOrWhiteSpace(Exclusions) ? null : Exclusions);
             }
             Step = 3;
             KeptCode = false;
@@ -1220,7 +1220,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         {
             Func<Task> add = Kind switch
             {
-                FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
+                FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath, NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, choice, TimeSpan.FromSeconds(120), adding.Token),
                 _ => () => Service.CallAsync(Methods.AddFolder, choice, Methods.AddFolderLimit, adding.Token),
             };

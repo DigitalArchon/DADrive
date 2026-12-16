@@ -412,10 +412,11 @@ public sealed class OnDemandMount : IAsyncDisposable
         }
         else if (message["moveCheck"]?.GetValueKind() == JsonValueKind.Number)
         {
-            // An item leaves sync by a rename or link to a name the rules leave out, or to one that is not valid text (to:
-            // none), which sync never holds. Only what is here may: a placeholder outside sync could no longer be fetched,
-            // and its content would be in the Drive's trash only. So is a folder moved within sync, where a rule about a
-            // path may leave part of it out. Everything else goes ahead at once.
+            // An item leaves sync by a rename or link to a name the rules leave out, to a name Proton's engine leaves out
+            // (a temporary file's, as "x.tmp": live-readiness review of 16 December, finding 2), or to one that is not
+            // valid text (to: none), which sync never holds. Only what is here may: a placeholder outside sync could no
+            // longer be fetched, and its content would be in the Drive's trash only. So is a folder moved within sync,
+            // where a rule about a path may leave part of it out. Everything else goes ahead at once.
             var id = message["moveCheck"]!.GetValue<long>();
             var result = Errno.Invalid;
             string? to = null;
@@ -425,8 +426,8 @@ public sealed class OnDemandMount : IAsyncDisposable
             {
                 var link = message["link"]?.GetValueKind() == JsonValueKind.True;
                 var excluded = _store.IsExcluded;
-                var included = excluded is null || !excluded(from, directory);
-                var leaving = included && (to is null || excluded?.Invoke(to, directory) == true);
+                var included = !DADrive.Sync.Linux.FileSystem.NeverSynced.IsLeftOutByTheEngineAt(from, directory) && (excluded is null || !excluded(from, directory));
+                var leaving = included && (to is null || DADrive.Sync.Linux.FileSystem.NeverSynced.IsLeftOutByTheEngineAt(to, directory) || excluded?.Invoke(to, directory) == true);
                 if (!included || (!leaving && !directory))
                 {
                     result = 0;

@@ -142,6 +142,23 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     private int _documentTypesAsked;
 
+    /// <summary>
+    /// At start: the login entry, if on, is made to start this program (see <see cref="Autostart.KeepCurrent"/>). Off
+    /// the window's thread.
+    /// </summary>
+    public Task KeepAutostartCurrentAsync()
+    {
+        if (LeavesDesktopAlone)
+        {
+            return Task.CompletedTask;
+        }
+
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        var (entry, dataHome) = (AutostartEntry, DesktopDataHome);
+
+        return Task.Run(() => Autostart.KeepCurrent(entry, program, dataHome));
+    }
+
     /// <summary>The last change of <see cref="OpensDocuments"/> under way: a test waits for it.</summary>
     internal Task DocumentTypesSettled { get; private set; } = Task.CompletedTask;
 

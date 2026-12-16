@@ -135,7 +135,8 @@ Drive in the tray at login, and with it syncing. A panel that comes up after it 
 for, up to a minute. Where there is none, it starts the sync service and stays in the
 background without an icon (see **Without a tray**, above). With the AppImage, the entry points at the
 `.AppImage` file: keep it where it is (where an AppImage manager such as Gear Lever keeps
-it), and turn the setting off and on again if you move it. A session reads
+it). Each time DA Drive starts, an entry that is on is made to start the AppImage it was
+started from, so that the next login does not start an older one you used before. A session reads
 `~/.config/autostart` on GNOME, KDE Plasma, Cinnamon, Xfce, MATE, LXQt and Budgie, and on
 Hyprland or Sway started through uwsm; started without it, start `dadrive --tray` from
 their own configuration.
@@ -222,8 +223,9 @@ Moving a synced item **itself** to an excluded name can remove its old copy
 from the other side. Keep separate backups.
 
 In a folder with files on demand, renaming or moving an item to an excluded name,
-or to a name that is not valid text (UTF-8), which sync leaves out too, takes it
-out of sync as in any sync folder: it stays on this computer, and its Drive copy
+to a temporary file's name (one ending in `.tmp`, `.part`, `.crdownload` and the like,
+or starting with `~$` or `.~`), which sync always leaves out, or to a name that is not
+valid text (UTF-8), which sync leaves out too, takes it out of sync as in any sync folder: it stays on this computer, and its Drive copy
 goes to your Drive's trash (at the next look for changes, within about a minute).
 That works only for what is on this computer. A file that is on your Drive only
 could no longer be downloaded once out of sync, so such a rename is refused, and
@@ -242,6 +244,10 @@ remove the sync pair and discard downloads.
 
 Review the rules on the folder card. To change them, first finish syncing,
 keep any files you need locally, remove the sync pair and add it again.
+A folder with rules is listed where earlier versions of DA Drive do not look
+(`later-folders.json`, with its records apart): one started on the same computer
+afterwards (an older AppImage) does not see the folder at all, rather than sync it
+without its rules.
 The rules do not apply to manual transfers, archives or DA Drive encrypted folders.
 
 Add a folder on your computer and choose where it goes on your Drive. Changes on either side
@@ -445,7 +451,9 @@ on this computer, stays the default.
   in the folder later. **Free up space** removes the local copy. The file stays
   listed and can be opened again when you are online. Both options are on the
   folder's card (for the whole folder), in your file manager's DA Drive menu and
-  on the command line. Open files and local changes stay here.
+  on the command line. Open files and local changes stay here: before a file's space
+  is freed, it is read and compared with the version on your Drive, so an edit whose
+  size and time a program put back (as `touch -r` or `cp -p` do) is kept too.
 - **Download cache per folder (GiB)** in Settings sets an optional target for each folder
   with files on demand. Zero turns it off. To keep a file available offline regardless of
   the target, choose **Keep on this computer**. A file larger than the target may need
@@ -510,7 +518,8 @@ on this computer, stays the default.
   where the folder was shown, as ordinary files; the rest is on your Drive as before. Nothing on
   your Drive changes either way. Not kept, what was downloaded is deleted from this computer,
   except files you changed or made there that had not reached your Drive yet: those are the only
-  copies, and always stay where the folder was shown. If removing the folder is cut short (the
+  copies, and always stay where the folder was shown. Each file is read before it is deleted,
+  and one that is not the version on your Drive is kept, also when its size and time say it is. If removing the folder is cut short (the
   disk fails, the computer goes off), the folder stays on the list, is not synced any more, and
   its card says so: DA Drive finishes removing it when it next starts, or when you choose
   **Stop syncing** again. Nothing is written over where the folder was shown: if something of

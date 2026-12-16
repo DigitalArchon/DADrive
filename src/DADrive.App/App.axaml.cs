@@ -49,6 +49,7 @@ public sealed class App : Application
         var quitting = false;
         var model = new MainWindowViewModel(service, () => { quitting = true; desktop.Shutdown(); }, SessionDesktop.NotifyAsync, DesktopNotices.Current);
         if (Instance is not null) model.Settings.AfterTrayMaintenance(Instance.DesktopMaintenance);
+        _ = model.Settings.KeepAutostartCurrentAsync();
         _ = model.Settings.KeepDocumentTypesCurrentAsync();
         _ = model.Settings.KeepNemoCurrentAsync();
         _ = model.Settings.KeepFilesCurrentAsync();

@@ -255,6 +255,27 @@ public static class Autostart
     public static bool IsOn(string entryPath) => File.Exists(entryPath);
 
     /// <summary>
+    /// At start: if the entry is on and starts another program than this one (an AppImage of another version, or one
+    /// moved), it is written again for this one. Left as it was, the next login started that program: an earlier version
+    /// then ran on this profile, which knows nothing of what this one keeps (a folder's rules of what to leave out among
+    /// it), and synced as it knew (live-readiness review of 16 December, finding 3). Nothing is said if it fails: the
+    /// switch in Settings does the same on the user's word.
+    /// </summary>
+    public static void KeepCurrent(string entryPath, string? program, string dataHome)
+    {
+        try
+        {
+            if (program is not null && IsOn(entryPath) && !File.ReadAllText(entryPath).Contains($"Exec={Quote(program)} --tray", StringComparison.Ordinal))
+            {
+                Set(entryPath, program, on: true, dataHome);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
     /// Writes the entry, with the app's icon in <paramref name="dataHome"/> that it names, or removes the entry. Throws
     /// <see cref="IOException"/> if the folder cannot be written.
     /// </summary>

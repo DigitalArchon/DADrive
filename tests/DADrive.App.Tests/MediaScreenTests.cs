@@ -115,6 +115,26 @@ public sealed class MediaScreenTests
         Assert.Equal("Work", folders.ChosenLabel);
     });
 
+    /// <summary>
+    /// Live-readiness review of 16 December (first review, finding 4): the path chosen was sent trimmed, so a folder
+    /// whose name ends in a space was added as its neighbour without the space, if there was one, which was then synced
+    /// in its place. It is sent as it was chosen.
+    /// </summary>
+    [Fact]
+    public Task A_folder_whose_name_ends_in_a_space_is_added_as_chosen_not_as_its_neighbour() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var folders = new FoldersViewModel(service, _ => { });
+        folders.StartAddingCommand.Execute(null);
+        folders.LocalPath = "/home/jamie/Work ";
+        await folders.NextCommand.ExecuteAsync(null);
+        folders.Picker.Selected = folders.Picker.Folders.First(f => f.Id == "docs");
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.Equal("/home/jamie/Work ", Assert.IsType<FolderRequest>(service.Calls.Last(c => c.Method == Methods.PreviewFolder).Parameters).LocalPath);
+        await folders.AddCommand.ExecuteAsync(null);
+        Assert.Equal("/home/jamie/Work ", Assert.IsType<FolderRequest>(service.Calls.Last(c => c.Method == Methods.AddFolder).Parameters).LocalPath);
+    });
+
     [Fact]
     public Task A_folder_created_after_the_preview_cannot_redirect_the_sync() => Headless.RunAsync(async () =>
     {

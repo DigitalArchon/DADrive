@@ -33,12 +33,27 @@ public sealed class OnDemandRemovalTests : IDisposable
 
     public void Dispose() => _drive.Dispose();
 
+    /// <summary>
+    /// What the files put as synced held then, as the folder's content records keep it (a download records what it
+    /// wrote): a file is deleted as synced only if it still holds that (live-readiness review of 16 December, finding 1).
+    /// </summary>
+    private readonly List<(long Id, long Size, DateTime Time, DADrive.Sync.Linux.FileSystem.Client.ContentHashes Hashes)> _synced = [];
+
     /// <summary>A store as a service left it, for the account that signed in, with what <paramref name="fill"/> puts in it.</summary>
     private async Task SetUpAsync(Action<string> fill, bool paused = true, string? shown = null, string? removing = null)
     {
         await (await _drive.StartServiceAsync()).DisposeAsync();
         var store = Directory.CreateDirectory(Store).FullName;
         fill(store);
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(_drive.Keyring, _drive.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        await using (var records = DADrive.Core.Integrity.ContentRecords.Open(vault, 1, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance))
+        {
+            foreach (var (id, size, time, hashes) in _synced)
+            {
+                records.Saw(id, size, time, hashes);
+            }
+        }
+
         Assert.True(LinuxRootInspector.TryIdentify(store, out var root));
         var account = JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!.AccountId;
         Assert.NotNull(account);
@@ -46,17 +61,19 @@ public sealed class OnDemandRemovalTests : IDisposable
             [new SyncFolder(1, store, root.FolderId, "remote", "Sync", Paused: paused, MountPath: shown ?? Shown, Removing: removing)], account, FakeProton.Email));
     }
 
-    /// <summary>A file whose content is here and as it was last synced.</summary>
-    private static void PutSynced(string path, string content)
+    /// <summary>A file whose content is here and as it was last synced, and recorded so.</summary>
+    private void PutSynced(string path, string content)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content);
         File.SetLastWriteTimeUtc(path, Synced);
         SetState(path, new OnDemandState().InSyncAt(Encoding.UTF8.GetByteCount(content), Synced));
+        var bytes = File.ReadAllBytes(path);
+        _synced.Add((DADrive.Sync.Linux.Tests.TestFolder.IdOf(path), bytes.Length, Synced, new(System.Security.Cryptography.SHA256.HashData(bytes), System.Security.Cryptography.SHA1.HashData(bytes))));
     }
 
     /// <summary>A file changed here since it was last synced.</summary>
-    private static void PutEdited(string path, string content)
+    private void PutEdited(string path, string content)
     {
         PutSynced(path, "as it was synced");
         File.WriteAllText(path, content);

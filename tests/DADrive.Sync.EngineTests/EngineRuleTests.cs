@@ -41,4 +41,21 @@ public sealed class EngineRuleTests
 
         Assert.Equal(engine, NeverSynced.IsLeftOutByTheEngine(name, isFolder));
     }
+
+    /// <summary>
+    /// Live-readiness review of 16 December, finding 2: a rename to a name the engine leaves out takes an item out of
+    /// sync, as a rule of the user's would, and the mount asks about it. By any name on its path: its own (as a file's or
+    /// a folder's), or that of a folder it is in. The mount helper asks by the same names, taken widely
+    /// (src/dadrive-mount/src/fs.rs, names_the_engine_leaves_out_are_asked_about).
+    /// </summary>
+    [Theory]
+    [InlineData("docs/a.tmp", false, true)]
+    [InlineData("docs/film.part", false, true)]
+    [InlineData(".tmp.driveupload/a.txt", false, true)]
+    [InlineData("x/.~lock.a.odt#", false, true)]
+    [InlineData("docs/a.txt", false, false)]
+    [InlineData("a.tmp/b.txt", false, false)]
+    [InlineData("a.tmp", true, false)]
+    public void A_path_is_left_out_by_any_name_on_it(string path, bool isFolder, bool leftOut) =>
+        Assert.Equal(leftOut, NeverSynced.IsLeftOutByTheEngineAt(path, isFolder));
 }

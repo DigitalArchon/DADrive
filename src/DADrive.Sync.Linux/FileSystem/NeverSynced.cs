@@ -131,6 +131,32 @@ internal static class NeverSynced
     /// The names Proton's engine leaves out on its own, as its <c>ItemExclusionFilter</c> does: temporary files of
     /// browsers, office programs and other sync apps. (A test checks the two agree.)
     /// </summary>
+    /// <summary>
+    /// Whether Proton's engine leaves an item out by a name on its path, from the sync folder's top: its own name
+    /// (<see cref="IsLeftOutByTheEngine"/>), or that of a folder it is in. A rename to such a name takes the item out of
+    /// sync as a rule of the user's would (live-readiness review of 16 December, finding 2).
+    /// </summary>
+    public static bool IsLeftOutByTheEngineAt(string path, bool isFolder)
+    {
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (IsLeftOutByTheEngine(parts[i], isFolder || i < parts.Length - 1))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// As <see cref="IsLeftOutByTheEngineAt"/>, but not for the engine's own temporary files (a download under way,
+    /// <see cref="StaleTemporaries"/>): what a user, or a program of theirs, left out by its name.
+    /// </summary>
+    public static bool IsUsersLeftOutAt(string path, bool isFolder) =>
+        IsLeftOutByTheEngineAt(path, isFolder) && !StaleTemporaries.IsNamedAsOne(Path.GetFileName(path));
+
     public static bool IsLeftOutByTheEngine(string name, bool isFolder)
     {
         if (isFolder)

@@ -894,6 +894,17 @@ public sealed partial class DADriveService
         RulesOf(folder) is { } rules ? rules.IsExcluded : null;
 
     /// <summary>
+    /// What of a folder with files on demand is out of sync when it is taken apart: by its rules, or by a name the
+    /// engine leaves out (a file renamed "x.tmp" keeps the state it had as "x", which says it is as synced).
+    /// </summary>
+    private Func<string, bool, bool> LeftOutOf(SyncFolder folder)
+    {
+        var rules = ExclusionsOf(folder);
+
+        return (path, isFolder) => NeverSynced.IsUsersLeftOutAt(path, isFolder) || rules?.Invoke(path, isFolder) == true;
+    }
+
+    /// <summary>
     /// A rename, move or link in a folder with files on demand, asked about by its mount before it is made (see
     /// <see cref="OnDemandStore.CheckMove"/>). What takes an item out of sync goes only if all of its content is here;
     /// a second name (hard link) for a synced file is never one outside sync. A refusal is said to the user, with why:
@@ -915,6 +926,8 @@ public sealed partial class DADriveService
                 {
                     throw new UnauthorizedAccessException(move.To is null
                         ? "It was to have a second name (a hard link) that is not valid text (UTF-8), which sync leaves out. Copy the file instead."
+                        : NeverSynced.IsLeftOutByTheEngineAt(move.To, move.Directory)
+                        ? $"It was to have a second name (a hard link), \"{move.To}\", that is a temporary file's name, which sync leaves out. Copy the file instead."
                         : $"It was to have a second name (a hard link), \"{move.To}\", that your rules leave out of sync. Copy the file instead.");
                 }
 
@@ -954,6 +967,8 @@ public sealed partial class DADriveService
 
     private static string LeavingWhere(MoveCheck move) => move.To is null
         ? "Its new name is not valid text (UTF-8), which sync leaves out"
+        : NeverSynced.IsLeftOutByTheEngineAt(move.To, move.Directory)
+        ? $"\"{move.To}\" is a temporary file's name, which sync leaves out"
         : $"Your rules leave \"{move.To}\" out of sync";
 
     private static string NotHereWhy(MoveCheck move, NotHereException found)
@@ -967,7 +982,9 @@ public sealed partial class DADriveService
         var where = move.Leaving ? LeavingWhere(move) : $"At its new place, your rules leave \"{found.At}\" out of sync";
         var what = found.Item == move.From ? "it is on your Drive only"
             : $"\"{Path.GetRelativePath(move.From, found.Item)}\" in it is on your Drive only";
-        var fix = move.Leaving && move.To is null ? "choose a name that is valid text" : "change your rules";
+        var fix = move.Leaving && move.To is null ? "choose a name that is valid text"
+            : move.Leaving && NeverSynced.IsLeftOutByTheEngineAt(move.To!, move.Directory) ? "choose a name that is not a temporary file's"
+            : "change your rules";
         return $"{where}, and {what}: out of sync, it could no longer be downloaded. Download it first (open it, or choose Keep on this computer), or {fix}.";
     }
 
@@ -989,7 +1006,7 @@ public sealed partial class DADriveService
             token.ThrowIfCancellationRequested();
             if (!LinuxFs.TryDescribeAt(directory.Value, name, out var item, idOnlyOnDevice: device) || item.Kind == NodeKind.Other) return;
             if (item.Device != device || item.MountRoot) throw new StoreNotOwnException();
-            if (depth > 0 && rules?.IsExcluded(relative, item.Kind == NodeKind.Directory) == true) return;
+            if (depth > 0 && (rules?.IsExcluded(relative, item.Kind == NodeKind.Directory) == true || NeverSynced.IsUsersLeftOutAt(relative, item.Kind == NodeKind.Directory))) return;
             if (item.Kind == NodeKind.File)
             {
                 using var file = LinuxFs.Open(directory.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
@@ -1053,7 +1070,7 @@ public sealed partial class DADriveService
             BeforeRemovalSurvey?.Invoke(token);
             token.ThrowIfCancellationRequested();
 
-            return StoreRemoval.Survey(folder.LocalPath, token, ExclusionsOf(folder));
+            return StoreRemoval.Survey(folder.LocalPath, token, LeftOutOf(folder));
         }, token);
         try
         {
@@ -1212,8 +1229,11 @@ public sealed partial class DADriveService
             throw new ServiceException($"The folder holds {found.Unnamed:N0} {(found.Unnamed == 1 ? "item whose name is" : "items whose names are")} not text, which DA Drive can neither keep nor delete by name. Nothing has been moved or deleted. Rename {(found.Unnamed == 1 ? "it" : "them")} where the folder is shown (Mount again), then remove the folder again.");
         }
 
-        // What was downloaded is kept when asked; what never reached the Drive is kept either way.
-        var keeps = keepFetched || found.Unsynced > 0;
+        // What was downloaded is kept when asked; what never reached the Drive is kept either way. Not asked, each
+        // download is read before it is deleted, and one that is not what the Drive has is kept (its size and time were
+        // put back after an edit, which the survey cannot tell: see SyncedContent): the place it would go is made ready
+        // whenever anything was downloaded.
+        var keeps = keepFetched || found.Unsynced > 0 || found.Here > 0;
         if (keeps)
         {
             try
@@ -1224,9 +1244,21 @@ public sealed partial class DADriveService
             {
                 throw new ServiceException(keepFetched
                     ? "The downloaded files could not be kept where the folder was shown. The store has been kept. Check that the destination is an empty, writable folder and try again."
-                    : $"{found.Unsynced:N0} {(found.Unsynced == 1 ? "file in the folder was" : "files in the folder were")} changed or made here and never reached your Drive. {(found.Unsynced == 1 ? "It is" : "They are")} kept where the folder was shown, which must be an empty, writable folder for that. Nothing has been moved or deleted: make room there and try again.");
+                    : found.Unsynced > 0
+                    ? $"{found.Unsynced:N0} {(found.Unsynced == 1 ? "file in the folder was" : "files in the folder were")} changed or made here and never reached your Drive. {(found.Unsynced == 1 ? "It is" : "They are")} kept where the folder was shown, which must be an empty, writable folder for that. Nothing has been moved or deleted: make room there and try again."
+                    : "Before what was downloaded is deleted, each file is read, and any that is not what your Drive has is kept where the folder was shown, which must be an empty, writable folder for that. Nothing has been moved or deleted: make room there and try again.");
             }
         }
+
+        // What the Drive has of each file: the folder's records as its engine has them open, else read now (a folder
+        // paused since DA Drive started never opened them). None: nothing as synced is deleted, all of it is kept.
+        DADrive.Sync.Linux.FileSystem.Client.IContentWitness? witness;
+        lock (_lock)
+        {
+            witness = (_stores.TryGetValue(folder.Id, out var opened) ? opened.ContentWitness : null) ?? _content.GetValueOrDefault(folder.Id);
+        }
+
+        witness ??= Integrity.ContentRecords.Open(_vault, folder.Id, _logger, _folderOptions.ContentRecordsSaveDelay);
 
         var mode = keepFetched ? SyncFolder.RemovingKeeping : SyncFolder.RemovingDiscarding;
         // A forgotten folder whose engine outlasted sign-out is already off the list.
@@ -1252,7 +1284,7 @@ public sealed partial class DADriveService
 
         var kept = await TakeApartAsync(folder.Id, keepFetched, () =>
         {
-            var count = keeps ? StoreRemoval.Keep(store, shown, all: keepFetched, AfterKeepingOnRemoval, _stopping.Token, excluded: ExclusionsOf(folder)) : 0;
+            var count = keeps ? StoreRemoval.Keep(store, shown, all: keepFetched, AfterKeepingOnRemoval, _stopping.Token, excluded: LeftOutOf(folder), witness: witness) : 0;
             StoreRemoval.Delete(top, AfterDeletingOnRemoval, _stopping.Token);
 
             return count;
@@ -1584,8 +1616,8 @@ public sealed partial class DADriveService
         }
 
         var isFolder = stat.Kind == NodeKind.Directory;
-        if (relative.Length > 0 && store.IsExcluded?.Invoke(relative, isFolder) == true)
-            return asked ? throw new ServiceException("This item is excluded from sync. Its availability cannot be changed.") : 0;
+        if (relative.Length > 0 && store.LeavesOut(relative, isFolder))
+            return asked ? throw new ServiceException("This item is excluded from sync (by your rules, or as a temporary file's name). Its availability cannot be changed.") : 0;
         cancellationToken.ThrowIfCancellationRequested();
 
         // Read and written under the item's state lock: the sync engine and a fetch change other parts of the same

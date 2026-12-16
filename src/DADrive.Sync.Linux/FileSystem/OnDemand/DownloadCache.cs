@@ -107,7 +107,7 @@ internal static class DownloadCache
                     if (stat.Kind == NodeKind.Directory)
                     {
                         var path = Path.Combine(relative, name);
-                        if (inventory || store.IsExcluded?.Invoke(path, true) != true) Collect(child, path, depth + 1);
+                        if (inventory || !store.LeavesOut(path, true)) Collect(child, path, depth + 1);
                         return;
                     }
                     if (!OnDemandState.TryRead(child.Value, out var state)) { partial = true; return; }
@@ -124,7 +124,7 @@ internal static class DownloadCache
                     if (Eligible(store, child, stat, state, out var record))
                     {
                         var path = Path.Combine(relative, name);
-                        if (store.IsExcluded?.Invoke(path, false) == true) return;
+                        if (store.LeavesOut(path, false)) return;
                         total = Add(total, stat.Size);
                         if (target is not > 0) return;
                         var item = new Candidate(path, stat, LastUse(child), record.RecordedTicks);
@@ -139,7 +139,7 @@ internal static class DownloadCache
 
     private static bool TryFree(OnDemandStore store, SafeFd root, Candidate item, Func<bool> stillCurrent, CancellationToken token)
     {
-        if (store.IsExcluded?.Invoke(item.Relative, false) == true) return false;
+        if (store.LeavesOut(item.Relative, false)) return false;
         var parts = item.Relative.Split('/');
         using var file = OpenAt(root, 0);
         if (file is null) return false;
@@ -155,7 +155,7 @@ internal static class DownloadCache
         if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256)) return false;
         store.BeforeLettingGo?.Invoke(stat.Id);
         // A parent may have moved during hashing without changing the file's own ctime.
-        if (store.IsExcluded is not null)
+        // Always: a name the engine leaves out needs no rule of the user's.
         {
             using var current = OpenAt(root, 0);
             if (current is null || LinuxFs.Describe(current) != stat) return false;

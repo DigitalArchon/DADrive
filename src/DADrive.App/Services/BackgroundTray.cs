@@ -16,6 +16,7 @@ internal static class BackgroundTray
 
         var data = DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable);
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        Autostart.KeepCurrent(Autostart.EntryPath(Environment.GetEnvironmentVariable), program, data);
         new DocumentFileTypes(data).KeepCurrent(program);
         new NemoExtension(data).KeepCurrent(program);
         new NemoExtension(data, files: true).KeepCurrent(program);

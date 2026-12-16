@@ -29,6 +29,7 @@ internal static class Failures
         DADrive.Sync.Linux.FileSystem.NeverSynced.MoveNeedsDownload,
         DADrive.Sync.Linux.FileSystem.Writers.Refusal,
         DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandStore.StillWrittenRefusal,
+        DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandStore.NotAsSyncedRefusal,
         DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal,
         DADrive.Sync.Linux.FileSystem.WatchingState.NewFileRefusal,
         Records.RecordsGate.HeldChangeRemovalText,

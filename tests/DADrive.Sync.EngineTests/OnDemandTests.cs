@@ -181,6 +181,41 @@ public sealed class OnDemandTests
     }
 
     /// <summary>
+    /// Live-readiness review of 16 December, finding 1: an edit whose size and time a program put back (as
+    /// <c>touch -r</c> or <c>cp -p</c> do) was emptied by Free up space as if it were the synced version, though it
+    /// was the only copy. The content is read and compared with the version recorded as synced first: it stays.
+    /// </summary>
+    [Fact]
+    public async Task An_edit_whose_size_and_time_were_put_back_is_not_freed()
+    {
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "as synced", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt"), "the placeholder");
+        await h.OnDemand!.FetchAsync("a.txt", IdOf(h, "a.txt"), null, TestContext.Current.CancellationToken);
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle");
+
+        // Made while the folder was not synced (paused, or DA Drive not running): nothing saw the write, and the engine,
+        // started again, finds the file at the size and time it synced it at. (One it sees being written it reads and
+        // uploads, and does not offer to be freed until it has.)
+        await h.StopAgentAsync();
+        var time = File.GetLastWriteTimeUtc(h.Local("a.txt"));
+        File.WriteAllText(h.Local("a.txt"), "as edited");
+        File.SetLastWriteTimeUtc(h.Local("a.txt"), time);
+        Assert.Equal(("as synced".Length, time), (new FileInfo(h.Local("a.txt")).Length, File.GetLastWriteTimeUtc(h.Local("a.txt"))));
+        await h.StartAgentAsync();
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle again");
+
+        // Asked to be freed: the engine tries, in a pass of its own; once that pass has ended, the try has.
+        var tries = 0;
+        h.OnDemand.BeforeLettingGo = _ => Interlocked.Increment(ref tries);
+        SetState(h, "a.txt", State(h, "a.txt") with { Free = true });
+        await h.WaitUntilAsync(() => Volatile.Read(ref tries) >= 1, "a try to free its space");
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the try over");
+
+        Assert.False(IsPlaceholder(h, "a.txt"), $"freed; the Drive has \"{h.Drive.Snapshot().GetValueOrDefault("a.txt")}\"");
+        Assert.Equal("as edited", File.ReadAllText(h.Local("a.txt")));
+    }
+
+    /// <summary>
     /// "Keep on this computer" chosen while a file's content arrives is still chosen when it has: the fetch ends on the
     /// state as it is then. (It ended on the marks it began with.)
     /// </summary>
