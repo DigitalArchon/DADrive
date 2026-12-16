@@ -454,10 +454,10 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             for (var slash = relative.IndexOf('/'); slash >= 0; slash = relative.IndexOf('/', slash + 1))
             {
                 if (exclude(relative[..slash], true))
-                    throw DADrive.Sync.Safety.Refusal.Of("This folder is excluded from sync.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                    throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.Excluded, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
             if (exclude(relative, stat.Kind == NodeKind.Directory))
-                throw DADrive.Sync.Safety.Refusal.Of("This item is excluded from sync.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.Excluded, FileSystemErrorCode.UnauthorizedAccess, info.Id);
         }
 
         if (_onDemand is not null && DeleteOnDemand(parent, parentStat, name, stat, info, cancellationToken))

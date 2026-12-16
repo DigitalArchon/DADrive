@@ -39,7 +39,8 @@ public sealed class SyncControlsTests : HostileServerTestsBase
         await Assert.ThrowsAnyAsync<FileSystemClientException>(() => here.DeleteAsync(parent, Ct));
         var unfiltered = await DriveSide.PlanAsync(here, root, id, null, "drive", null, Ct);
         var standalone = unfiltered.ToTrash.Single(item => item.Name == "omit.log");
-        await Assert.ThrowsAnyAsync<FileSystemClientException>(() => here.DeleteAsync(standalone, Ct));
+        var refusal = await Assert.ThrowsAnyAsync<FileSystemClientException>(() => here.DeleteAsync(standalone, Ct));
+        Assert.Contains("rules exclude", Failures.Describe(refusal, toDrive: false));
         Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(root, "omit.log"), Ct));
         Assert.Equal("only copy", await File.ReadAllTextAsync(local, Ct));
     }
@@ -82,6 +83,10 @@ public sealed class SyncControlsTests : HostileServerTestsBase
         var target = await client.GetInfoAsync(NodeInfo<string>.Directory().WithId(parent), Ct);
         var failure = await Assert.ThrowsAnyAsync<FileSystemClientException>(() => client.DeleteAsync(target, Ct));
         Assert.Contains("excluded", failure.Message);
+        Assert.Contains("excluded", Failures.Describe(failure, toDrive: true));
+        var failing = new FailingItems();
+        failing.Record(1, "Parent", true, true, failure.ErrorCode, failure.Message, toDrive: true);
+        Assert.Contains("excluded", failing.Describe(1));
         Assert.Equal(excluded, Assert.Single(await service.ListDriveAsync(nested, Ct)).Id);
     }
 
@@ -118,6 +123,10 @@ public sealed class SyncControlsTests : HostileServerTestsBase
     [InlineData("a/**", "a", true, false)]
     [InlineData("\\#keep", "#keep", false, true)]
     [InlineData("\\!important", "!important", false, true)]
+    [InlineData(@"report\\ ", @"report\", false, true)]
+    [InlineData(@"report\ ", "report ", false, true)]
+    [InlineData("**/cache", "my\nfiles/cache", true, true)]
+    [InlineData("doc?.txt", "doc1.txt\n", false, false)]
     public void Rules_match_as_a_gitignore_does(string rule, string path, bool isFolder, bool leftOut)
     {
         var rules = FolderRules.Parse(rule)!;
@@ -150,6 +159,7 @@ public sealed class SyncControlsTests : HostileServerTestsBase
     [InlineData("a//b")]
     [InlineData("/")]
     [InlineData("!")]
+    [InlineData("[z-a]")]
     public void A_rule_that_is_no_pattern_is_refused_with_the_line_named(string rule)
     {
         var refused = Assert.Throws<ServiceException>(() => FolderRules.Normalize(rule));

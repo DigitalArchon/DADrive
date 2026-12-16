@@ -113,8 +113,12 @@ internal sealed class FolderRules
     private static string Trimmed(string line)
     {
         var end = line.Length;
-        while (end > 0 && line[end - 1] == ' ' && (end < 2 || line[end - 2] != '\\'))
+        while (end > 0 && line[end - 1] == ' ')
         {
+            // Pairs of backslashes quote each other. Only an unpaired one keeps the space.
+            var before = end - 1;
+            while (before > 0 && line[before - 1] == '\\') before--;
+            if ((end - 1 - before) % 2 != 0) break;
             end--;
         }
 
@@ -160,7 +164,18 @@ internal sealed class FolderRules
             throw new ServiceException($"This is not a pattern for what is left out (write it as in a .gitignore file, as a path from the top of the sync folder): {Shown(line)}");
         }
 
-        return new Rule(line, !takes, foldersOnly, fromTop, pattern);
+        try
+        {
+            return new Rule(line, !takes, foldersOnly, fromTop, pattern);
+        }
+        catch (RegexParseException)
+        {
+            throw new ServiceException($"Check the character set in this rule for what is left out. A range must run from low to high. {Shown(line)}");
+        }
+        catch (NotSupportedException)
+        {
+            throw new ServiceException($"This rule for what is left out is too complex. Simplify it and try again. {Shown(line)}");
+        }
     }
 
     private static string Shown(string line) => line.Length <= 80 ? line : line[..80] + "…";
@@ -192,7 +207,8 @@ internal sealed class FolderRules
             }
             else
             {
-                _pattern = new Regex("^" + Translated(pattern) + "$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+                // A newline is an ordinary character in a Linux name, even at its end.
+                _pattern = new Regex(@"\A" + Translated(pattern) + @"\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking | RegexOptions.Singleline);
             }
         }
 

@@ -9,6 +9,8 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// </summary>
 internal static class NeverSynced
 {
+    public const string Excluded = "This item stays on this computer because your rules exclude it from sync.";
+
     /// <summary>The words for the refusal; DA Drive shows them as they are.</summary>
     public const string Refusal =
         "This folder holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, an excluded item, or a temporary file); it stays here until they are moved out";

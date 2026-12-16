@@ -10,6 +10,17 @@ public sealed class FailingItemsTests
     private const FileSystemErrorCode NotAllowed = FileSystemErrorCode.UnauthorizedAccess;
 
     [Fact]
+    public void A_folder_refused_by_Proton_is_marked_even_when_nothing_inside_it_was_tried()
+    {
+        var failing = new FailingItems(new ManualTime());
+        failing.Record(1, "Scans/More", true, true, FileSystemErrorCode.TooManyChildren, null, toDrive: true);
+        Assert.Contains("Proton takes no more items", failing.WhyFailing(1, "Scans/More", isFolder: true));
+        Assert.Contains("Scans/More", failing.WhyFailing(1, "Scans", isFolder: true));
+        failing.Record(1, "Scans/More", false, true, FileSystemErrorCode.Unknown, null);
+        Assert.Null(failing.WhyFailing(1, "Scans/More", isFolder: true));
+    }
+
+    [Fact]
     public void An_item_that_fails_for_a_lasting_reason_is_told_of_until_it_is_synced()
     {
         var failing = new FailingItems(new ManualTime());

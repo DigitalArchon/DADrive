@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Sync.Safety;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core.Sync;
@@ -222,10 +223,13 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         lock (_lock)
         {
             var now = _clock.GetUtcNow();
-            if (!isFolder)
+            // A folder can itself be refused before the engine tries any of its children.
+            if (_items.TryGetValue((folderId, path), out var item) && now - item.Last <= item.Lapse)
             {
-                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= item.Lapse ? $"Not synced: {item.Why}. It is tried again {HowOften}." : null;
+                return $"Not synced: {item.Why}. It is tried again {HowOften}.";
             }
+
+            if (!isFolder) return null;
 
             var below = path + "/";
             var inside = _items.Where(i => i.Key.FolderId == folderId && i.Key.Path.StartsWith(below, StringComparison.Ordinal) && now - i.Value.Last <= i.Value.Lapse).ToList();
@@ -307,7 +311,15 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         : message.Contains(ProtonDocuments.TakesNoContentText, StringComparison.Ordinal)
             ? "the Drive has it as a Proton Doc or Sheet, which is changed in the browser, so what is in its file here is not uploaded. If the file holds something you want, copy it somewhere else first. To have the document's placeholder back, move the file to the Trash here, then put the document back from the trash on the Drive page"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal, StringComparison.Ordinal)
-            ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, or a temporary file). Once they are moved out, it goes to the Trash"
+            ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, an excluded item, or a temporary file). Once they are moved out, it goes to the Trash"
+        : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded, StringComparison.Ordinal)
+            ? "it stays on this computer because your rules exclude it from sync"
+        : message.Contains(GuardedRemoteFileSystemClientFactory.ExcludedContents, StringComparison.Ordinal)
+            ? "it stays on the Drive because it contains excluded or unreadable items"
+        : message.Contains(GuardedRemoteFileSystemClientFactory.ExclusionCheckTooLarge, StringComparison.Ordinal)
+            ? "it stays on the Drive because there are too many items to check for excluded files"
+        : message.Contains(GuardedRemoteFileSystemClientFactory.ExclusionCheckTimedOut, StringComparison.Ordinal)
+            ? "it stays on the Drive because checking for excluded files took too long"
         : message.Contains(DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal, StringComparison.Ordinal)
             ? "it was removed on the Drive while changes here were not being noticed, and stays until they are, so that nothing new in it goes along unseen"
         : message.Contains(Records.RecordsGate.HeldChangeRemovalText, StringComparison.Ordinal)

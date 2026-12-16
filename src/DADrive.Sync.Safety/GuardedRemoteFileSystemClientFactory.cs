@@ -11,6 +11,11 @@ namespace DADrive.Sync.Safety;
 /// </summary>
 public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClientFactory
 {
+    // The service recognises these exact messages in the engine's activity reports.
+    public const string ExcludedContents = "This folder contains excluded or unreadable items. It stays on Drive.";
+    public const string ExclusionCheckTooLarge = "Too many items to check for excluded files. The folder stays on Drive.";
+    public const string ExclusionCheckTimedOut = "Checking this folder for excluded files took too long. It stays on Drive.";
+
     /// <summary>The folder's own rules, by an item's path from the sync folder's top and whether it is a folder.</summary>
     public Func<string, bool, bool>? Exclude { get; init; }
 
@@ -109,14 +114,14 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
                 try
                 {
                     if (await CountContentsAsync(info.Id, maximum, limit.Token, checkExclusions: true, info.Path.Trim('/')).ConfigureAwait(false) >= maximum)
-                        throw Refusal.Of("Too many items to check for excluded files. The folder stays on Drive.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                        throw Refusal.Of(ExclusionCheckTooLarge, FileSystemErrorCode.UnauthorizedAccess, info.Id);
                 }
                 catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
                     // Not all of it could be looked through in time: not known to hold nothing left out, so it stays, as
                     // for a folder too large to look through. It left as a cancellation the engine had not asked for
                     // (review of 15 December).
-                    throw Refusal.Of("Whether this folder holds items its rules leave out could not be checked in time. The folder stays on Drive, and is tried again later.", FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                    throw Refusal.Of(ExclusionCheckTimedOut, FileSystemErrorCode.UnauthorizedAccess, info.Id);
                 }
             }
 
@@ -152,7 +157,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
                     var childPath = folder.Path.Length == 0 ? child.Name : folder.Path + "/" + child.Name;
                     if (checkExclusions && (child.IsHeld || string.IsNullOrEmpty(child.Id) ||
                         Exclude!(childPath, child.Attributes.HasFlag(FileAttributes.Directory))))
-                        throw Refusal.Of("This folder contains excluded or unreadable items. It stays on Drive.", FileSystemErrorCode.UnauthorizedAccess, folderId);
+                        throw Refusal.Of(ExcludedContents, FileSystemErrorCode.UnauthorizedAccess, folderId);
                     if (++count >= cap)
                     {
                         break;
