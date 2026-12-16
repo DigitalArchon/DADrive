@@ -26,7 +26,9 @@ public sealed class DesktopThemeTests
         try
         {
             Assert.Equal("ready", ready);
-            Assert.Equal(expected, DesktopTheme.Read(bus.Address)?.Key?.ToString());
+            // What the portal says is read right; the window's own short limit is for a desktop that does not answer
+            // (below). On a busy machine connecting alone took longer than that limit (p330-2-ubuntu, 16 December).
+            Assert.Equal(expected, DesktopTheme.Read(bus.Address, TimeSpan.FromSeconds(20))?.Key?.ToString());
         }
         finally
         {

@@ -259,12 +259,38 @@ public sealed class DocumentFileTypesTests : IDisposable
         Assert.False(DocumentFileTypes.Run(tool, _dataHome, TimeSpan.FromMilliseconds(300)));
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"took {started.Elapsed}");
 
-        // It was ended, not left running.
+        // It was ended, not left running. On a busy machine it can be ended before its first line has written its
+        // number (the read of that file failed, 16 December): then nothing runs that has the tool's own path in its
+        // command line either, as it ends the shell that runs the tool at its first line.
+        if (!File.Exists(pidFile))
+        {
+            while (Directory.EnumerateDirectories("/proc").Any(Runs))
+            {
+                Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the tool is still running");
+                await Task.Delay(20, TestContext.Current.CancellationToken);
+            }
+
+            return;
+        }
+
         var pid = int.Parse((await File.ReadAllTextAsync(pidFile, TestContext.Current.CancellationToken)).Trim(), System.Globalization.CultureInfo.InvariantCulture);
         while (Running(pid))
         {
             Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the tool is still running");
             await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        bool Runs(string process)
+        {
+            try
+            {
+                return File.ReadAllText(Path.Combine(process, "cmdline")).Contains(tool, StringComparison.Ordinal)
+                    && Running(int.Parse(Path.GetFileName(process), System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+            {
+                return false;
+            }
         }
 
         // Gone, or ended and not yet reaped.

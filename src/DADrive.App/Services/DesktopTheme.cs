@@ -20,11 +20,12 @@ internal static class DesktopTheme
 
     /// <summary>Dark or light as the desktop asks for it; null where it asks for neither, or does not answer in time.</summary>
     /// <param name="address">The session bus; the desktop's own if not given (tests give a private one).</param>
-    public static ThemeVariant? Read(string? address = null)
+    /// <param name="limit">How long the answer is waited for; <see cref="Limit"/> if not given.</param>
+    public static ThemeVariant? Read(string? address = null, TimeSpan? limit = null)
     {
         try
         {
-            return Task.Run(() => ReadAsync(address ?? Address.Session)).WaitAsync(Limit).GetAwaiter().GetResult();
+            return Task.Run(() => ReadAsync(address ?? Address.Session)).WaitAsync(limit ?? Limit).GetAwaiter().GetResult();
         }
         catch (Exception)
         {
