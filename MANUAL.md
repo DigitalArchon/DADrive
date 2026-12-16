@@ -2688,6 +2688,12 @@ Only the requests the work needs, to Proton, over HTTPS:
 - Only your user account can open these folders. The window, the sync service and both
   recovery tools tell Linux to keep their memory out of core files and system crash
   collectors. If Linux refuses, they stop before reading your private data.
+- **No tracing by other programs.** The .NET runtime DA Drive is written in offers a diagnostics
+  service, through a socket in `/tmp`: any program running as you could connect to the sync
+  service there and trace what its runtime does (its requests, its errors). DA Drive's
+  programs run without it; nothing in DA Drive uses it. To trace DA Drive yourself (with
+  `dotnet-trace`, say), start it with `DOTNET_EnableDiagnostics=1` set: a value you set is
+  kept, and the programs DA Drive opens files and pages with never get DA Drive's own.
 - **Keys in memory are not wiped.** Your DA Drive code and the keys of encrypted folders are
   held in the sync service's memory while it runs. At sign-out they are dropped, not
   overwritten: the runtime DA Drive is written in moves memory about and can leave copies that

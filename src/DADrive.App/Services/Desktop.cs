@@ -24,11 +24,27 @@ public static class Desktop
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo("xdg-open", [target]) { UseShellExecute = false });
+            var start = new ProcessStartInfo("xdg-open", [target]) { UseShellExecute = false };
+            ForOthers(start);
+            using var process = Process.Start(start);
         }
         catch (System.ComponentModel.Win32Exception)
         {
             // No xdg-open: the user can still copy the address.
+        }
+    }
+
+    /// <summary>
+    /// Takes out of a program's environment what DA Drive's AppImage set for DA Drive's own processes only: the .NET
+    /// runtime without its diagnostics (AppRun says when it set that). A program DA Drive opens a file or page with, a
+    /// .NET one included, runs as it would anywhere else.
+    /// </summary>
+    internal static void ForOthers(ProcessStartInfo start)
+    {
+        if (start.Environment.TryGetValue("DADRIVE_DIAGNOSTICS_OFF", out var set) && set == "1")
+        {
+            start.Environment.Remove("DOTNET_EnableDiagnostics");
+            start.Environment.Remove("DADRIVE_DIAGNOSTICS_OFF");
         }
     }
 

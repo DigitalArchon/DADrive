@@ -106,6 +106,23 @@ public sealed class AppRunTests : IDisposable
     }
 
     /// <summary>
+    /// The programs run without the .NET runtime's diagnostics (16 December 2026): three threads in each that nothing
+    /// uses, and a socket through which any program of the user's could start a trace of the service's runtime events.
+    /// Said, for the app to take it back out of what it opens; a value the user set is kept, and not said.
+    /// </summary>
+    [Fact]
+    public async Task The_programs_run_without_the_runtimes_diagnostics_unless_the_user_set_them()
+    {
+        Assert.Equal(0, await RunAsync(["--daemon"], new() { ["DOTNET_EnableDiagnostics"] = string.Empty, ["DADRIVE_DIAGNOSTICS_OFF"] = string.Empty }));
+        var daemon = await StartedAsync("dadrive-daemon");
+        Assert.Equal(("0", "1"), (daemon["diagnostics"], daemon["diagnostics_off"]));
+
+        Assert.Equal(0, await RunAsync([], new() { ["DOTNET_EnableDiagnostics"] = "1", ["DADRIVE_DIAGNOSTICS_OFF"] = string.Empty }));
+        var window = await StartedAsync("dadrive");
+        Assert.Equal(("1", string.Empty), (window["diagnostics"], window["diagnostics_off"]));
+    }
+
+    /// <summary>
     /// The window is started on its own and the entry point ends at once, which ends the AppImage's mount: the window
     /// keeps running.
     /// </summary>
@@ -300,6 +317,8 @@ public sealed class AppRunTests : IDisposable
                 echo "dadrive_appimage=${DADRIVE_APPIMAGE:-}"
                 echo "unpacked=${DADRIVE_UNPACKED:-}"
                 echo "arenas=${MALLOC_ARENA_MAX:-}"
+                echo "diagnostics=${DOTNET_EnableDiagnostics:-}"
+                echo "diagnostics_off=${DADRIVE_DIAGNOSTICS_OFF:-}"
                 echo "fds=$(for f in /proc/$$/fd/*; do readlink "$f"; done | tr '\n' ' ')"
             } >"$out.tmp" && mv "$out.tmp" "$out"
             if [ -n "${FAKE_HOLD:-}" ]; then

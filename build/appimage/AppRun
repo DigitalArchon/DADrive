@@ -42,6 +42,15 @@ esac
 # lab VM, 2026-12-07). One set already is kept.
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
+# Without the .NET runtime's diagnostics: its debugger and tracing threads, three in each process that nothing of DA
+# Drive's uses, and its diagnostics socket in /tmp, through which any program running as the user could start a trace
+# of the runtime's events in the service. (A dump of its memory that way is refused already: the programs make
+# themselves non-dumpable.) A value the user set is kept. DADRIVE_DIAGNOSTICS_OFF says that it was set here: the app
+# takes it back out for the programs it opens files and pages with.
+if [ -z "${DOTNET_EnableDiagnostics:-}" ]; then
+    export DOTNET_EnableDiagnostics=0 DADRIVE_DIAGNOSTICS_OFF=1
+fi
+
 say() {
     printf 'DA Drive: %s\n' "$*" >&2
     state=${XDG_STATE_HOME:-}
