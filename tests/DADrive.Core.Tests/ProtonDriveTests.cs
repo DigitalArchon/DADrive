@@ -304,7 +304,8 @@ public sealed class ProtonDriveTests : IDisposable
         // The keyring it was set up with is back: tried again, everything kept is in use again, the code too.
         _drive.Keyring.PutBack(held);
         await service.RetryKeyringAsync();
-        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "the stored sign-in resumed");
+        // Signed in comes a moment before the start has ended, and until then starting afresh is refused as "still starting".
+        await _drive.WaitUntilAsync(() => service.GetState().Account is { SignedIn: true, Starting: false }, "the stored sign-in resumed");
         Assert.False(service.GetState().Account.StoredSecretsLocked);
         Assert.Null(service.GetState().Problem);
         Assert.Equal(code, service.ShowCode());
