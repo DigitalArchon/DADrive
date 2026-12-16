@@ -1,0 +1,132 @@
+# DA Drive: hold the Drive's report of a file's new version while that version is being uploaded, until the upload's result is in the tree. The SDK uploader commits inside the content copy, before the engine postpones update detection, so the report could be taken for an edit made elsewhere and the file then never synced again.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
+@@ -100,6 +100,14 @@
+ 
+         cancellationToken.ThrowIfCancellationRequested();
+ 
++        // DA Drive: reports of a new version of the file are held from before its new version is uploaded until the
++        // result is in the tree (disposed at the end of this method, after it is committed): the upload commits on the
++        // Drive before the postponement below is taken, so the Drive's report of it could otherwise be taken for an
++        // edit made elsewhere. Only the side with revisions has reports to hold (see HoldNewVersionsOf).
++        using var heldNewVersions = operation.Type == OperationType.Edit && nodeInfo!.Root is not null
++            ? _updateDetectionSequencer.HoldNewVersionsOf(nodeInfo.GetCompoundId(), nodeInfo.RevisionId)
++            : null;
++
+         using var updateDetection = new UpdateDetectionSwitch(_updateDetectionSequencer);
+ 
+         var (finalNodeInfo, exception) = await Execute(operation, nodeInfo!, destinationInfo, updateDetection, cancellationToken).ConfigureAwait(false);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+@@ -34,6 +34,9 @@
+     private int _processedEventCount;
+     private int _processedDeletionEventCount;
+ 
++    // DA Drive: the batch last held for an upload (its timestamp), so that holding it is logged once.
++    private long _heldForUpload = -1;
++
+     public LogBasedUpdateDetection(
+         ILoggerFactory loggerFactory,
+         Replica replica,
+@@ -223,6 +226,30 @@
+             return false;
+         }
+ 
++        // DA Drive: a report of a new version of a file whose new version is being uploaded waits, with the reports
++        // after it, until the upload's result is in the tree (UpdateDetectionSequencer.HoldNewVersionsOf); it is taken
++        // in when the hold ends, as a postponed batch is.
++        var volumeId = _logEntries.VolumeId;
++        var held = _logEntries.Entries.FirstOrDefault(entry =>
++            entry.ChangeType is not EventLogChangeType.Error and not EventLogChangeType.Skipped
++            && _updateDetectionSequencer.IsNewVersionOfUploading(
++                Proton.Drive.Sdk.Sync.Adapter.Shared.CompoundIdentityExtensions.GetCompoundId(entry, volumeId),
++                entry.RevisionId));
++        if (held is not null)
++        {
++            if (_heldForUpload != _logEntries.Timestamp)
++            {
++                _heldForUpload = _logEntries.Timestamp;
++                _logger.LogInformation(
++                    "{Replica} update detection holds a new version of {Id} (revision {RevisionId}) until its upload is recorded",
++                    _replica,
++                    held.Id,
++                    held.RevisionId);
++            }
++
++            return false;
++        }
++
+         foreach (var entry in _logEntries.Entries)
+         {
+             cancellationToken.ThrowIfCancellationRequested();
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
+@@ -9,6 +9,9 @@
+     private readonly SemaphoreSlim _semaphore = new(1, 1);
+     private readonly IIdentitySource<long> _timeSequence = new ConcurrentIdentitySource();
+ 
++    // DA Drive: the files a new version of which is being uploaded, each with the revision it had when the upload began.
++    private readonly System.Collections.Concurrent.ConcurrentDictionary<object, string?> _uploading = new();
++
+     /// <summary>
+     /// Raised when one of the requests to postpone update detection is removed.
+     /// </summary>
+@@ -56,11 +59,54 @@
+         return timestamp > (postponedUpdateDetection?.Timestamp ?? long.MaxValue);
+     }
+ 
++    /// <summary>
++    /// DA Drive: holds back the reports of a new version of <paramref name="item"/> while a new version of it is being
++    /// uploaded, until the upload's result is in the tree (when the returned object is disposed). The SDK's uploader
++    /// commits the new version inside the content copy, before <see cref="PostponeUpdateDetectionAsync"/> is reached,
++    /// so the Drive could report the upload back before its result was in the tree; it was then taken for an edit made
++    /// elsewhere, failed for good to be brought here (ContentVersionDiverged every minute), and the file's later edits
++    /// were never uploaded. Only reports of a revision other than the one the file had when the upload began are held:
++    /// a rename or a move of the file is not.
++    /// </summary>
++    /// <param name="item">The file's identity, as the event log entries give it (its volume and item).</param>
++    /// <param name="revisionId">The file's revision when the upload began; null where the side has none.</param>
++    public IDisposable HoldNewVersionsOf(object item, string? revisionId)
++    {
++        _uploading[item] = revisionId;
++
++        return new HeldNewVersions(this, item, revisionId);
++    }
++
++    /// <summary>
++    /// DA Drive: whether a report of <paramref name="item"/> at <paramref name="revisionId"/> is of a new version of a
++    /// file being uploaded (see <see cref="HoldNewVersionsOf"/>), to be held until the upload's result is in the tree.
++    /// </summary>
++    public bool IsNewVersionOfUploading(object item, string? revisionId)
++    {
++        return revisionId is not null && _uploading.TryGetValue(item, out var atStart) && revisionId != atStart;
++    }
++
+     private void OnResumed()
+     {
+         Resumed?.Invoke(this, EventArgs.Empty);
+     }
+ 
++    private sealed class HeldNewVersions(UpdateDetectionSequencer sequencer, object item, string? revisionId) : IDisposable
++    {
++        private int _disposed;
++
++        public void Dispose()
++        {
++            if (Interlocked.Exchange(ref _disposed, 1) != 0)
++            {
++                return;
++            }
++
++            sequencer._uploading.TryRemove(new KeyValuePair<object, string?>(item, revisionId));
++            sequencer.OnResumed();
++        }
++    }
++
+     private sealed class PostponedUpdateDetection : IDisposable
+     {
+         private readonly UpdateDetectionSequencer _sequencer;

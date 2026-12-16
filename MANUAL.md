@@ -2577,24 +2577,6 @@ told from your own edits: the older versions go up as new ones, and files made s
 Proton's trash, held above the limit. Only a snapshot brought back *over* the folder (a
 subvolume rolled back or swapped) offers the choice described under Sync folders.
 
-**A file edited here can, rarely, stay unsynced** (a known issue in Proton's sync engine,
-which DA Drive uses; Proton's own app has it too). When an edited file is uploaded, the Drive
-reports the new version back. The engine is meant to wait for its upload to be recorded
-before it reads such reports, but it starts waiting only after the Drive has already saved the
-new version. A report that arrives in that moment, a fraction of a second, is taken for an
-edit made elsewhere. The engine then tries to bring that "edit" here, fails because the file
-here is newer, and tries again every minute, failing each time. The folder then shows
-**Syncing** for good, with no reason given. The rest of the folder goes on syncing, but that
-file does not: later edits to it stay on this computer only, and are not on the Drive. Neither
-restarting DA Drive nor renaming the file clears it. With Proton's Drive checked for changes
-every 90 seconds, this should happen only for a small share of uploads of edited files. New
-files are not affected.
-
-*If a folder shows Syncing for good:* remove the folder from DA Drive and add it again, with
-the same folder here and on the Drive. That clears it at once. The file then has the Drive's
-version, and the newer one made here is kept beside it as a name-clash copy, which goes up
-too: copy it back over the file, then delete the copy.
-
 ## What no client can fix
 
 - **What Proton's servers see.** Proton stores your files encrypted, but it knows how many

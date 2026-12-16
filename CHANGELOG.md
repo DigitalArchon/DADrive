@@ -174,16 +174,14 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - An encrypted folder's header that was in the Drive's trash (removed in Proton's web app) could be deleted
   for good from DA Drive's trash page, leaving the folder with no header on the Drive. It is now deleted only
   once the folder has a header in place again; until then it can only be restored.
-
-### Known
-
-- Rarely, a file edited here stops syncing: its folder shows **Syncing** for good, with no reason given, and later
-  edits to that file stay on this computer only. The rest of the folder goes on syncing. Restarting DA Drive or
-  renaming the file does not clear it; removing the folder and adding it again does, keeping the newer version
-  here as a name-clash copy beside the file. It happens when the Drive reports an uploaded edit back in the
-  fraction of a second before Proton's sync engine has recorded the upload as done, so that the engine takes its
-  own upload for an edit made elsewhere. It is in Proton's engine (their own app has it too) and is not fixed yet.
-  New files are not affected. The manual says more under **What is not done yet**.
+- Rarely, a file edited here stopped syncing: its folder showed **Syncing** for good, with no reason given, and
+  later edits to that file stayed on this computer only. It happened when the Drive reported the uploaded edit
+  back in the fraction of a second before Proton's sync engine had recorded the upload as done: the engine took
+  its own upload for an edit made elsewhere, and failed every minute to bring it here. The engine now holds such
+  a report until the upload is recorded. The fault is in Proton's engine, and their own app has it too. If a folder
+  of yours already shows Syncing for good because of it, updating is not expected to clear it: remove the folder and add it
+  again (the same folder here and on the Drive). The file then has the Drive's version, and the newer one made
+  here is kept beside it as a name-clash copy, which goes up too: copy it back over the file, then delete the copy.
 
 ## [1.2.0-beta.1] - 2026-12-14
 
