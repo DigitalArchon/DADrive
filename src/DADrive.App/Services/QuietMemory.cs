@@ -24,7 +24,7 @@ internal sealed partial class QuietMemory : IDisposable
     /// <summary>How much must have been allocated since the last time: below this there is little to give back.</summary>
     internal const long AfterAllocating = 4L << 20;
 
-    private readonly Timer _timer;
+    private readonly ITimer _timer;
     private readonly TimeSpan _quietFor;
     private readonly long _afterAllocating;
     private long _allocatedAtTrim;
@@ -33,12 +33,13 @@ internal sealed partial class QuietMemory : IDisposable
 
     /// <param name="quietFor">For tests: <see cref="QuietFor"/> otherwise.</param>
     /// <param name="afterAllocating">For tests: <see cref="AfterAllocating"/> otherwise.</param>
-    public QuietMemory(TimeSpan? quietFor = null, long? afterAllocating = null)
+    /// <param name="time">For tests, a clock they move on themselves: the system's otherwise.</param>
+    public QuietMemory(TimeSpan? quietFor = null, long? afterAllocating = null, TimeProvider? time = null)
     {
         _quietFor = quietFor ?? QuietFor;
         _afterAllocating = afterAllocating ?? AfterAllocating;
         _allocatedAtTrim = GC.GetTotalAllocatedBytes();
-        _timer = new Timer(_ => Look(), null, Timeout.Infinite, Timeout.Infinite);
+        _timer = (time ?? TimeProvider.System).CreateTimer(_ => Look(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>How many times the quiet came, and how many of those gave memory back (for tests).</summary>
