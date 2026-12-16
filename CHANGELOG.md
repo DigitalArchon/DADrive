@@ -110,6 +110,11 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **gThumb could not open a picture that was on the Drive only.** In a folder with files on demand, any program with
+  "thumb" in its name was taken for a thumbnailer and refused files not downloaded yet, with nothing said; gThumb, an
+  image viewer, is named so. A thumbnailer is now known by "thumbnail" in its name (as `…-thumbnailer`), and a picture
+  opened in gThumb is downloaded and opens. Browsing a folder of such pictures in gThumb opens many of them, and DA
+  Drive asks whether to allow it, as for any program that does.
 - **Without a tray, nothing was said on the desktop while the window was closed.** On a desktop with no system tray
   (stock GNOME, or any panel that was restarted), DA Drive started at login said once that it syncs in the background
   and left, and closing its window ended it: from then on nothing said anything on the desktop, not a program waiting

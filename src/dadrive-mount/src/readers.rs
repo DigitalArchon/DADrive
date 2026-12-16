@@ -47,16 +47,17 @@ const BACKGROUND: [&str; 18] = [
 /// thumbnail protocol is a background reader.
 const KDE_WORKERS: [&str; 2] = ["kioworker", "kioslave5"];
 
-/// What an open is, by the program's name, its command line and the open's flags. Any program with "thumb" in its
-/// name (as the kernel keeps it, or in full, as it was started: the kernel keeps 15 bytes) is taken for a thumbnailer:
-/// the desktops have more than any list holds (Mint's `xreader-thumbnailer` and `xapp-*-thumbnailer`s were on none,
-/// and browsing a folder fetched every PDF in it).
+/// What an open is, by the program's name, its command line and the open's flags. A program named for thumbnails is
+/// taken for a thumbnailer: the desktops have more than any list holds (Mint's `xreader-thumbnailer` and
+/// `xapp-*-thumbnailer`s were on none, and browsing a folder fetched every PDF in it). Named for thumbnails is
+/// "thumbnail" in the name it was started by, or in the kernel's 15 bytes of it, or cut short at their end (see
+/// [`named_for_thumbnails`]); "thumb" alone was taken for it once, which made gThumb, an image viewer, a thumbnailer:
+/// a picture opened in it on purpose was refused (review of 16 December, A5).
 pub fn classify(program: &str, command_line: Option<&[u8]>, flags: i32) -> Reader {
     if flags & libc::O_NOATIME != 0 {
         Reader::Sniff
     } else if BACKGROUND.iter().any(|start| program.starts_with(start))
-        || named_for_thumbnails(program.as_bytes())
-        || command_line.and_then(|line| line.split(|b| *b == 0).next()).is_some_and(|started| named_for_thumbnails(started.rsplit(|b| *b == b'/').next().unwrap_or(started)))
+        || named_for_thumbnails(program, command_line.and_then(|line| line.split(|b| *b == 0).next()).map(|started| started.rsplit(|b| *b == b'/').next().unwrap_or(started)))
         || (KDE_WORKERS.contains(&program) && command_line.is_some_and(runs_thumbnails))
     {
         Reader::Background
@@ -65,8 +66,24 @@ pub fn classify(program: &str, command_line: Option<&[u8]>, flags: i32) -> Reade
     }
 }
 
-fn named_for_thumbnails(name: &[u8]) -> bool {
-    name.windows(5).any(|w| w.eq_ignore_ascii_case(b"thumb"))
+/// Whether a program is named for thumbnails: by the name it was started by (`started`, in full, when the command line
+/// could be read), or else by the kernel's name for it (`program`, at most 15 bytes). In full, a thumbnailer's says
+/// "thumbnail" (`gsf-office-thumbnailer`, `vipsthumbnail`, `ThumbnailMaker`); a viewer's that only says "thumb" (gThumb)
+/// is the user's program. In the kernel's 15 bytes the end may be cut off: `xapp-epub-thumb` is
+/// `xapp-epub-thumbnailer`, while a name shorter than 15 bytes is whole, and `gthumb` is gThumb.
+fn named_for_thumbnails(program: &str, started: Option<&[u8]>) -> bool {
+    const THUMBNAIL: &[u8] = b"thumbnail";
+    const CUT_AT: usize = 15;
+    let has = |name: &[u8]| name.windows(THUMBNAIL.len()).any(|w| w.eq_ignore_ascii_case(THUMBNAIL));
+    match started {
+        Some(full) if !full.is_empty() => has(full),
+        _ => {
+            let name = program.as_bytes();
+            has(name)
+                || (name.len() == CUT_AT
+                    && (5..THUMBNAIL.len()).any(|kept| name.len() >= kept && name[name.len() - kept..].eq_ignore_ascii_case(&THUMBNAIL[..kept])))
+        }
+    }
 }
 
 fn runs_thumbnails(command_line: &[u8]) -> bool {
@@ -186,7 +203,8 @@ mod tests {
 
     #[test]
     fn any_program_named_for_thumbnails_is_a_thumbnailer() {
-        for name in ["xreader-thumbna", "xapp-epub-thumb", "xapp-raw-thumbn", "atril-thumbnai", "ThumbnailMaker"] {
+        // Names as the kernel keeps them (cut to 15 bytes), with the command line not to be read.
+        for name in ["xreader-thumbna", "xapp-epub-thumb", "xapp-raw-thumbn", "atril-thumbnail", "ThumbnailMaker"] {
             assert_eq!(classify(name, None, libc::O_RDONLY), Reader::Background, "{name}");
         }
         // Cut to 15 bytes by the kernel: told by the name it was started by.
@@ -194,6 +212,21 @@ mod tests {
         assert_eq!(classify("gsf-office-thum", Some(b"/usr/bin/gsf-office-thumbnailer\0"), libc::O_RDONLY), Reader::Background);
         // A program of the user's, whatever its arguments hold.
         assert_eq!(classify("xreader", Some(b"xreader\0/home/me/thumbs/a.pdf\0"), libc::O_RDONLY), Reader::Program);
+    }
+
+    /// Review of 16 December, A5: "thumb" in a name was taken for a thumbnailer, and gThumb, an image viewer, was refused
+    /// a picture on the Drive only that the user opened in it, with nothing said.
+    #[test]
+    fn gthumb_is_an_image_viewer_not_a_thumbnailer() {
+        assert_eq!(classify("gthumb", Some(b"/usr/bin/gthumb\0/home/me/Pictures/photo.jpg\0"), libc::O_RDONLY), Reader::Program);
+        assert_eq!(classify("gthumb", Some(b"/app/bin/gthumb\0"), libc::O_RDONLY), Reader::Program);
+        assert_eq!(classify("gthumb", None, libc::O_RDONLY), Reader::Program);
+        // A name shorter than the kernel's 15 bytes is whole: "thumb" at its end is not "thumbnail" cut short.
+        assert_eq!(classify("my-thumb", None, libc::O_RDONLY), Reader::Program);
+        // Thumbnailers named so stay thumbnailers, whichever name is seen.
+        assert_eq!(classify("vipsthumbnail", Some(b"vipsthumbnail\0a.jpg\0"), libc::O_RDONLY), Reader::Background);
+        assert_eq!(classify("xapp-epub-thumb", Some(b"/usr/bin/xapp-epub-thumbnailer\0-i\0a.epub\0"), libc::O_RDONLY), Reader::Background);
+        assert_eq!(classify("xapp-epub-thumb", None, libc::O_RDONLY), Reader::Background);
     }
 
     #[test]

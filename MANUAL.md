@@ -473,7 +473,11 @@ on this computer, stays the default.
 - **Background programs are not given files that are on the Drive only:** thumbnailers and
   search indexers (GNOME's, KDE's, Xfce's), and a file manager reading the start of a file to
   find its type, are refused, so that browsing a folder downloads nothing. A file gets its
-  thumbnail once it has been downloaded.
+  thumbnail once it has been downloaded. A thumbnailer is known by its name, which says
+  "thumbnail" (most are called `…-thumbnailer`). gThumb, an image viewer whose name only says
+  "thumb", is a program of yours: a picture you open in it is downloaded and opens. Browsing a
+  folder of such pictures in it opens many of them, to make its own thumbnails, and DA Drive
+  asks you about it as about any program that does (below).
 - **A program that opens many such files at once** (more than 20 within a minute: a backup or
   search program DA Drive does not know, most likely) waits for your answer: DA Drive asks
   whether to allow it (it is not asked about again) or block it (its opens of files not here are
