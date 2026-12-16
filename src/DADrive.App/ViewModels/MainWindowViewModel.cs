@@ -492,7 +492,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     };
 
     internal static string StatusOf(ServiceState state) =>
-        state.Status == OverallStatus.Syncing && IsOnlyChecking(state) ? "Checking for changes…" : Describe(state.Status);
+        state.Status == OverallStatus.Syncing && IsOnlyChecking(state) ? "Checking for changes…"
+        : PausedAmongUpToDate(state) is > 0 and var paused ? PartlyPaused(state.Folders.Count - paused, paused)
+        : Describe(state.Status);
+
+    /// <summary>
+    /// How many sync folders are paused while all the others are up to date: the service then says "up to date", as only
+    /// all of them paused is "paused" (review of 16 December, A1: with one folder paused, everything said up to date).
+    /// None when it says anything else.
+    /// </summary>
+    internal static int PausedAmongUpToDate(ServiceState state) =>
+        state.Status == OverallStatus.UpToDate ? state.Folders.Count(f => f.Status == FolderStatus.Paused) : 0;
+
+    /// <summary>"1 folder up to date, 1 paused".</summary>
+    internal static string PartlyPaused(int upToDate, int paused) =>
+        $"{upToDate} folder{(upToDate == 1 ? string.Empty : "s")} up to date, {paused} paused";
 
     private void Refresh()
     {

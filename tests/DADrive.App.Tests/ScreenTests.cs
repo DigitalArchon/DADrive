@@ -1117,7 +1117,13 @@ public sealed class ScreenTests
         // Nothing left, and up to date: nothing is said of progress any more.
         service.Set(service.State! with { Status = OverallStatus.UpToDate, Folders = [service.State.Folders[0] with { Status = FolderStatus.UpToDate, ItemsLeft = null, ItemsToSync = null }, .. service.State.Folders.Skip(1)] });
         Assert.False(model.Folders.Folders[0].HasProgress);
+
+        // The third folder is paused: not everything is up to date (review of 16 December, A1).
+        Assert.Equal(("2 folders up to date, 1 paused", false), (model.Overview.Headline, model.Overview.ShowsSyncProgress));
+        Assert.Equal("Nothing in the paused folder is being synced. Resume it on the Folders page.", model.Overview.Detail);
+        service.Set(service.State! with { Folders = [.. service.State.Folders.Select(f => f with { Status = FolderStatus.UpToDate, Paused = false })] });
         Assert.Equal(("Everything is up to date", false), (model.Overview.Headline, model.Overview.ShowsSyncProgress));
+        Assert.Equal("3 folders synced", model.Overview.Detail);
         service.Set(FakeService.Busy());
 
         model.Folders.StartAddingCommand.Execute(null);

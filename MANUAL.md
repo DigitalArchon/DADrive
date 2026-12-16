@@ -121,7 +121,7 @@ The icon's corner shows how things are at a glance:
 |---|---|
 | Green tick | Everything is synced, and nothing is waiting |
 | Blue arrows | Syncing, starting, or looking for changes |
-| Grey pause sign | Syncing is paused |
+| Grey pause sign | Syncing is paused, in every sync folder or in some of them (the others up to date) |
 | Red exclamation mark | Something needs you: open the window to see what (the panel may also highlight the icon) |
 | Grey dash | DA Drive cannot reach its sync service, or Proton |
 

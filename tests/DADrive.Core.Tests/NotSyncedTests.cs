@@ -282,6 +282,32 @@ public sealed class NotSyncedTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>
+    /// Review of 16 December, A1: a folder with files on demand syncs a store of DA Drive's, and is shown at another place;
+    /// the reminder named it by the store's folder ("store") instead of the folder the user knows.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_with_files_on_demand_left_paused_is_said_by_the_name_it_is_shown_by()
+    {
+        Assert.SkipUnless(File.Exists("/dev/fuse") && DADrive.Core.OnDemand.MountTable.FindFuse3() is not null && File.Exists(Path.Combine(AppContext.BaseDirectory, "dadrive-mount")),
+            "Needs /dev/fuse, fusermount3 and the built mount program");
+        var shown = _drive.Folder.Combine("Photos here");
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Photos", Ct);
+            var folder = await service.AddOnDemandFolderAsync(shown, remote, "Photos", Ct);
+            await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        }
+
+        var list = Configuration.JsonFile.Read<Configuration.OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)!;
+        Configuration.JsonFile.Write(_drive.Paths.OnDemandFoldersFile, list with { Folders = [list.Folders.Single() with { PausedSinceUtc = DateTime.UtcNow.AddDays(-5) }] });
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Reminder is not null, "the reminder");
+            Assert.Equal("\"Photos here\" has been paused for 3 days: nothing in it is being synced. Resume it on the Folders page.", service.GetState().Reminder);
+        }
+    }
+
     [Fact]
     public async Task A_folder_left_paused_for_days_is_said_and_asks_for_attention()
     {

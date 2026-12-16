@@ -898,7 +898,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DateTime.UtcNow,
                 _backend is null ? _folders.SignedOutSinceUtc : null,
                 folders.Count,
-                [.. _folders.Folders.Where(f => f.Paused && f.Archive is null).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.LocalPath)), f.PausedSinceUtc))]);
+                // By the name the user sees: a folder with files on demand syncs its store (".../store"), shown at another place.
+            [.. _folders.Folders.Where(f => f.Paused && f.Archive is null).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.ShownPath)), f.PausedSinceUtc))]);
 
             var allHeldFolders = Gate.HeldFolderRemovals;
             var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc, h.FolderId)).ToList();

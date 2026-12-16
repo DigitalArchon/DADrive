@@ -194,11 +194,13 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         int? toSync = syncing.Count > 0 && !uncounted ? syncing.Sum(f => Math.Max(f.ItemsToSync ?? 0, f.ItemsLeft!.Value)) : null;
         var leftText = left is { } n ? SyncProgress.Left(uncounted ? FolderInfo.MostItemsCounted : n) : null;
 
-        HeadlineTone = StatusTones.Of(state.Status);
+        var paused = MainWindowViewModel.PausedAmongUpToDate(state);
+        HeadlineTone = StatusTones.Of(paused > 0 ? OverallStatus.Paused : state.Status);
         (Headline, HeadlineIcon) = state.Status switch
         {
             OverallStatus.NotSyncing => ("No folders are being synced yet", "InfoIcon"),
             OverallStatus.Starting => ("Getting ready…", "SyncIcon"),
+            OverallStatus.UpToDate when paused > 0 => (MainWindowViewModel.PartlyPaused(state.Folders.Count - paused, paused), "PauseIcon"),
             OverallStatus.UpToDate => ("Everything is up to date", "CheckIcon"),
             OverallStatus.Syncing when leftText is null && MainWindowViewModel.IsOnlyChecking(state) => ("Checking for changes…", "SyncIcon"),
             OverallStatus.Syncing => (leftText is null ? "Syncing…" : $"Syncing: {leftText}", "SyncIcon"),
@@ -220,6 +222,12 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
             OverallStatus.Syncing when inProgress == 0 && MainWindowViewModel.IsOnlyChecking(state) => "Nothing to sync so far: DA Drive is reading your folders and the Drive's latest changes, and syncs whatever it finds.",
             OverallStatus.Syncing when inProgress > 0 => inProgress == 1 ? "1 item is being synced right now." : $"{inProgress} items are being synced right now.",
+            OverallStatus.UpToDate when paused > 0 => paused == 1
+                ? "Nothing in the paused folder is being synced. Resume it on the Folders page."
+                : "Nothing in the paused folders is being synced. Resume them on the Folders page.",
+            OverallStatus.Paused => state.Folders.Count == 1
+                ? "Nothing in the folder is being synced. Resume it on the Folders page."
+                : "Nothing in the folders is being synced. Resume them on the Folders page.",
             _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
         };
 

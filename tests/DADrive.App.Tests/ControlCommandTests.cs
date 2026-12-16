@@ -43,6 +43,19 @@ public sealed class ControlCommandTests : IAsyncDisposable
         Assert.Equal([Methods.GetState], _asked.Select(a => a.Method));
     }
 
+    /// <summary>Review of 16 December, A1: with one folder paused and the others up to date, it said "Up to date."</summary>
+    [Fact]
+    public async Task Status_with_a_folder_paused_and_the_others_up_to_date_says_so()
+    {
+        var busy = FakeService.Busy();
+        Serve(busy with { Status = OverallStatus.UpToDate, Folders = [.. busy.Folders.Select(f => f.Status == FolderStatus.Paused ? f : f with { Status = FolderStatus.UpToDate, ItemsLeft = null })] });
+
+        Assert.Equal(0, await RunAsync("status"));
+        var said = _output.ToString();
+        Assert.StartsWith("2 folders up to date, 1 paused.", said, StringComparison.Ordinal);
+        Assert.Contains("/mnt/data/Music: paused", said, StringComparison.Ordinal);
+    }
+
     /// <summary>Before sign-in, and before the first sync folder, the answer is in words: it was the state's name, "NotSyncing".</summary>
     [Fact]
     public async Task Status_before_sign_in_and_before_the_first_folder_is_said_in_words()

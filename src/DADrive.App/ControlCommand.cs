@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.App.ViewModels;
 using DADrive.Ipc;
 
 namespace DADrive.App;
@@ -126,6 +127,7 @@ internal static class ControlCommand
         // here was "NotSyncing".
         var whole = state.Status switch
         {
+            OverallStatus.UpToDate when MainWindowViewModel.PausedAmongUpToDate(state) is > 0 and var paused => MainWindowViewModel.PartlyPaused(state.Folders.Count - paused, paused) + ".",
             OverallStatus.UpToDate => "Up to date.",
             OverallStatus.Syncing => "Syncing.",
             OverallStatus.Starting => "Starting.",

@@ -110,6 +110,12 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **A paused folder was counted as up to date.** With one sync folder paused and the others up to date, the overview
+  said "Everything is up to date" and counted every folder as synced, the tray showed the green tick and
+  `dadrive status` said "Up to date." They now say how many folders are up to date and how many paused ("2 folders up
+  to date, 1 paused"), and the tray shows the pause sign. With every folder paused, the overview no longer calls them
+  synced. And the reminder of a folder with files on demand left paused for days named it "store" (the folder where
+  DA Drive keeps its files) instead of the folder you see.
 - **gThumb could not open a picture that was on the Drive only.** In a folder with files on demand, any program with
   "thumb" in its name was taken for a thumbnailer and refused files not downloaded yet, with nothing said; gThumb, an
   image viewer, is named so. A thumbnailer is now known by "thumbnail" in its name (as `…-thumbnailer`), and a picture

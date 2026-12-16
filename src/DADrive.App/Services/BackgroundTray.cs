@@ -153,7 +153,8 @@ internal static class BackgroundTray
             return state.Account.Starting ? TrayBadge.Syncing : TrayBadge.Attention;
         return state.Status switch
         {
-            OverallStatus.UpToDate => TrayBadge.Synced,
+            // A folder paused is not synced: the others up to date do not make it so (review of 16 December, A1).
+            OverallStatus.UpToDate => state.Folders.Any(f => f.Status == FolderStatus.Paused) ? TrayBadge.Paused : TrayBadge.Synced,
             OverallStatus.Syncing or OverallStatus.Starting => TrayBadge.Syncing,
             OverallStatus.Paused => TrayBadge.Paused,
             OverallStatus.NeedsAttention or OverallStatus.Failed => TrayBadge.Attention,

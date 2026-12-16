@@ -320,8 +320,15 @@ public sealed class BackgroundTrayTests
     [Fact]
     public void The_tray_badge_follows_the_service_state()
     {
-        var service = new FakeService { State = FakeService.Busy() with { Status = OverallStatus.UpToDate } };
+        var upToDate = FakeService.Busy() with { Status = OverallStatus.UpToDate };
+        var service = new FakeService { State = upToDate with { Folders = [.. upToDate.Folders.Select(f => f with { Status = FolderStatus.UpToDate })] } };
         Assert.Equal(TrayBadge.Synced, BackgroundTray.Badge(service));
+        Assert.Equal("Up to date", BackgroundTray.Describe(service));
+
+        // One folder of three paused, the others up to date: not "synced" (review of 16 December, A1).
+        service.State = upToDate with { Folders = [.. upToDate.Folders.Select(f => f.Status == FolderStatus.Paused ? f : f with { Status = FolderStatus.UpToDate })] };
+        Assert.Equal(TrayBadge.Paused, BackgroundTray.Badge(service));
+        Assert.Equal("2 folders up to date, 1 paused", BackgroundTray.Describe(service));
         service.State = FakeService.Busy();
         Assert.Equal(TrayBadge.Syncing, BackgroundTray.Badge(service));
         service.State = FakeService.Busy() with { Status = OverallStatus.Paused };
