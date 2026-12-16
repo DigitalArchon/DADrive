@@ -72,8 +72,9 @@ public static class SessionDesktop
     /// was sent: GNOME Shell takes a notification away when its sender leaves the bus, if it can tell which
     /// application it is of, and every notification names DA Drive's (<see cref="DesktopEntry"/>).
     /// </remarks>
-    public static async Task NotifyAsync(string summary, string body) =>
-        await ClickableNotices.Session.NotifyAsync(summary, body).ConfigureAwait(false);
+    /// <returns>Whether the desktop took it: a notice it did not is offered again (<see cref="DesktopNotices"/>).</returns>
+    public static Task<bool> NotifyAsync(string summary, string body) =>
+        ClickableNotices.Session.NotifyAsync(summary, body);
 
     private static async Task<bool> IsHostRegisteredAsync()
     {

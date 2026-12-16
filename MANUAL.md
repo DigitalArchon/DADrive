@@ -107,7 +107,9 @@ the window is closed, as it does with a tray. A program waiting for your answer 
 files on demand is said so, and a click on the notification opens the window at the
 question. The first time, a notification says that DA Drive goes on without a tray. A tray
 that comes later (the AppIndicator extension turned on, a panel started or restarted) gets
-the icon then. **Quit DA Drive** in the window ends it. Syncing carries on either way. Started
+the icon then. **Quit DA Drive** in the window ends it. With a tray or without, a notice the
+desktop does not take (its notification service not there just then) is offered again, about
+half a minute later, until it does. Syncing carries on either way. Started
 a second time, DA Drive shows the window of the one already running. A DA Drive of another
 version (a new AppImage, opened while the old one runs) does not: the one running closes to
 make way, and the new one starts in its place, with its own sync service. Versions up to

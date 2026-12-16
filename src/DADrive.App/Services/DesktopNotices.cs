@@ -74,26 +74,22 @@ internal sealed class DesktopNotices
 
     internal void Update(ServiceState state, Func<string, string, Task> remind, Func<string, string, Task>? notify)
     {
-        if (state.Reminder is not { } text)
-        {
-            _lastText = _reminderDigest = null;
-        }
-        else if (_lastText != text)
-        {
-            _lastText = text;
-            var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-            if (_reminderDigest != digest)
-            {
-                _reminderDigest = digest;
-                _ = remind("DA Drive is not syncing", text);
-            }
-        }
+        SayReminder(state.Reminder, remind);
 
-        if (!_protonChange && state.ProtonChange is { SyncAnyway: false } change && notify is not null)
+        if (state.ProtonChange is { SyncAnyway: false } change && notify is not null)
         {
-            _protonChange = true;
-            _ = notify("DA Drive: " + MainWindowViewModel.ProtonChangeWords(change).Message,
-                "Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated.");
+            bool offer;
+            lock (_gate)
+            {
+                offer = !_protonChange && MayOffer(_protonChangeOffer);
+            }
+
+            if (offer)
+            {
+                Offer(_protonChangeOffer, Send(notify, "DA Drive: " + MainWindowViewModel.ProtonChangeWords(change).Message,
+                    "Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated."),
+                    () => _protonChange = true);
+            }
         }
 
         SayHeldPrograms(state.HeldPrograms, notify);
@@ -113,6 +109,125 @@ internal sealed class DesktopNotices
         }
     }
 
+    /// <summary>
+    /// One kind of notice that counts as said once the desktop has taken it, and is offered again otherwise: no sooner
+    /// than <see cref="NoticeTriedAgainAfter"/> later, at the next word from the service. Most were taken for said as soon
+    /// as they were sent, so one sent while the desktop had no notification service, or one that did not answer, was
+    /// never said (review of 16 December, A4; the refused deletions, and the invitations, were offered again already).
+    /// Its fields are under <see cref="_gate"/>.
+    /// </summary>
+    private sealed class Offering
+    {
+        /// <summary>A notice of it is with the desktop just now, unanswered: none is sent beside it.</summary>
+        public bool Saying;
+
+        /// <summary>When the desktop last did not take one (<see cref="System.Diagnostics.Stopwatch"/>), or 0.</summary>
+        public long NotTaken;
+    }
+
+    /// <summary>How long after the desktop did not take a notice it is offered again, at the next word from the service.</summary>
+    internal TimeSpan NoticeTriedAgainAfter { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Whether a notice of this kind may be sent now; if so, it is taken to be on its way. Under <see cref="_gate"/>.</summary>
+    private bool MayOffer(Offering offering)
+    {
+        if (offering.Saying || (offering.NotTaken != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(offering.NotTaken) < NoticeTriedAgainAfter))
+        {
+            return false;
+        }
+
+        offering.Saying = true;
+
+        return true;
+    }
+
+    /// <summary>Once the desktop has answered: <paramref name="taken"/> (under <see cref="_gate"/>) if it took the notice.</summary>
+    private void Offer(Offering offering, Task<bool> saying, Action taken) =>
+        _ = saying.ContinueWith(
+            done =>
+            {
+                lock (_gate)
+                {
+                    offering.Saying = false;
+                    if (done.IsCompletedSuccessfully && done.Result)
+                    {
+                        offering.NotTaken = 0;
+                        taken();
+                    }
+                    else
+                    {
+                        _ = done.Exception;
+                        offering.NotTaken = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    /// <summary>
+    /// Sends a notice, and says whether the desktop took it: the notice's own answer where it gives one (the app's
+    /// connection for notices does, <see cref="SessionDesktop.NotifyAsync"/>), else taken once it is sent.
+    /// </summary>
+    private static Task<bool> Send(Func<string, string, Task> notify, string summary, string body)
+    {
+        try
+        {
+            return Taken(notify(summary, body));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<bool>(ex);
+        }
+
+        static async Task<bool> Taken(Task sent)
+        {
+            await sent.ConfigureAwait(false);
+
+            return sent is not Task<bool> answered || answered.Result;
+        }
+    }
+
+    private readonly Offering _reminderOffer = new();
+    private readonly Offering _protonChangeOffer = new();
+    private readonly Offering _openFailureOffer = new();
+    private readonly Offering _refusedMoveOffer = new();
+    private readonly Offering _movedExclusionOffer = new();
+
+    /// <summary>The digest of the reminder last read (<see cref="_lastText"/>'s), worked out once for each new text.</summary>
+    private string? _lastDigest;
+
+    /// <summary>Says on the desktop why DA Drive is not syncing, once for each reminder, once the desktop has taken it.</summary>
+    private void SayReminder(string? text, Func<string, string, Task> remind)
+    {
+        if (text is null)
+        {
+            lock (_gate)
+            {
+                _lastText = _lastDigest = _reminderDigest = null;
+            }
+
+            return;
+        }
+
+        if (_lastText != text)
+        {
+            _lastText = text;
+            _lastDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        }
+
+        var digest = _lastDigest!;
+        lock (_gate)
+        {
+            if (_reminderDigest == digest || !MayOffer(_reminderOffer))
+            {
+                return;
+            }
+        }
+
+        Offer(_reminderOffer, Send(remind, "DA Drive is not syncing", text), () => _reminderDigest = digest);
+    }
+
     /// <summary>The newest file that could not be opened that was said; older ones are not said again.</summary>
     private DateTime _openFailureSaid = DateTime.MinValue;
 
@@ -122,20 +237,28 @@ internal sealed class DesktopNotices
     /// </summary>
     private void SayOpenFailures(IReadOnlyList<OpenFailureInfo>? failures, Func<string, string, Task>? notify)
     {
+        if (notify is null)
+        {
+            return;
+        }
+
         OpenFailureInfo? newest;
         lock (_gate)
         {
             newest = (failures ?? []).Where(f => f.AtUtc > _openFailureSaid).MaxBy(f => f.AtUtc);
-            if (newest is not null)
+            if (newest is null || !MayOffer(_openFailureOffer))
             {
-                _openFailureSaid = newest.AtUtc;
+                return;
             }
         }
 
-        if (newest is not null && notify is not null)
+        Offer(_openFailureOffer, Send(notify, $"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why), () =>
         {
-            _ = notify($"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why);
-        }
+            if (newest.AtUtc > _openFailureSaid)
+            {
+                _openFailureSaid = newest.AtUtc;
+            }
+        });
     }
 
     private DateTime _movedExclusionSaid;
@@ -147,15 +270,20 @@ internal sealed class DesktopNotices
         lock (_gate)
         {
             changed = [.. folders.Where(f => f.MovedExclusion is { } move && move.AtUtc > _movedExclusionSaid)];
-            if (changed.Length == 0) return;
-            _movedExclusionSaid = changed.Max(f => f.MovedExclusion!.AtUtc);
+            if (changed.Length == 0 || !MayOffer(_movedExclusionOffer)) return;
         }
 
-        foreach (var folder in changed)
+        // Said once all of them were taken; offered again, all of them, otherwise.
+        var newest = changed.Max(f => f.MovedExclusion!.AtUtc);
+        var saying = Task.WhenAll(changed.Select(folder => MovedExclusionWords(folder)).Select(words => Send(notify, words.Summary, words.Body)))
+            .ContinueWith(done => done.IsCompletedSuccessfully && done.Result.All(taken => taken), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        Offer(_movedExclusionOffer, saying, () =>
         {
-            var (summary, body) = MovedExclusionWords(folder);
-            _ = notify(summary, body);
-        }
+            if (newest > _movedExclusionSaid)
+            {
+                _movedExclusionSaid = newest;
+            }
+        });
     }
 
     internal static (string Summary, string Body) MovedExclusionWords(FolderInfo folder) => (
@@ -171,21 +299,29 @@ internal sealed class DesktopNotices
     /// </summary>
     private void SayRefusedMoves(IReadOnlyList<RefusedMoveInfo>? refused, Func<string, string, Task>? notify)
     {
+        if (notify is null)
+        {
+            return;
+        }
+
         RefusedMoveInfo? newest;
         lock (_gate)
         {
             newest = (refused ?? []).Where(r => r.AtUtc > _refusedMoveSaid).MaxBy(r => r.AtUtc);
-            if (newest is not null)
+            if (newest is null || !MayOffer(_refusedMoveOffer))
             {
-                _refusedMoveSaid = newest.AtUtc;
+                return;
             }
         }
 
-        if (newest is not null && notify is not null)
+        var (summary, body) = RefusedMoveWords(newest);
+        Offer(_refusedMoveOffer, Send(notify, summary, body), () =>
         {
-            var (summary, body) = RefusedMoveWords(newest);
-            _ = notify(summary, body);
-        }
+            if (newest.AtUtc > _refusedMoveSaid)
+            {
+                _refusedMoveSaid = newest.AtUtc;
+            }
+        });
     }
 
     internal static (string Summary, string Body) RefusedMoveWords(RefusedMoveInfo refused) => (
@@ -303,33 +439,66 @@ internal sealed class DesktopNotices
     /// <summary>The programs held by the brake that were said, each once while it is held. Under <see cref="_gate"/>.</summary>
     private readonly HashSet<string> _heldProgramsSaid = new(StringComparer.Ordinal);
 
+    /// <summary>The notices of held programs being offered, by program. Under <see cref="_gate"/>.</summary>
+    private readonly Dictionary<string, Offering> _heldProgramOffers = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Says on the desktop that a program is held by the brake of folders with files on demand: its opens wait for the
     /// user's answer, which the window asks for. Once for each time it is held.
     /// </summary>
     private void SayHeldPrograms(IReadOnlyList<HeldProgramInfo>? held, Func<string, string, Task>? notify)
     {
-        List<HeldProgramInfo> fresh;
-        lock (_gate)
-        {
-            var now = (held ?? []).Select(h => h.Program).ToHashSet(StringComparer.Ordinal);
-            _heldProgramsSaid.IntersectWith(now);
-            fresh = [.. (held ?? []).Where(h => _heldProgramsSaid.Add(h.Program))];
-        }
-
         if (notify is null)
         {
             return;
         }
 
+        List<(HeldProgramInfo Program, Offering Offering)> fresh;
+        lock (_gate)
+        {
+            var now = (held ?? []).Select(h => h.Program).ToHashSet(StringComparer.Ordinal);
+            _heldProgramsSaid.IntersectWith(now);
+            foreach (var gone in _heldProgramOffers.Keys.Where(program => !now.Contains(program)).ToList())
+            {
+                _heldProgramOffers.Remove(gone);
+            }
+
+            fresh = [];
+            foreach (var program in (held ?? []).Where(h => !_heldProgramsSaid.Contains(h.Program)))
+            {
+                if (!_heldProgramOffers.TryGetValue(program.Program, out var offering))
+                {
+                    _heldProgramOffers[program.Program] = offering = new Offering();
+                }
+
+                if (MayOffer(offering))
+                {
+                    fresh.Add((program, offering));
+                }
+            }
+        }
+
         var say = SayHeld;
-        foreach (var program in fresh)
+        foreach (var (program, offering) in fresh)
         {
             const string Title = "DA Drive: a program is waiting for your answer";
             var opening = $"\"{program.Program}\" is opening many files that are on your Drive only.";
-            _ = say is not null
-                ? say(Title, opening + " Click here to allow or block it in DA Drive.")
-                : notify(Title, opening + " Open DA Drive to allow or block it.");
+            var saying = say is not null
+                ? Answered(say, Title, opening + " Click here to allow or block it in DA Drive.")
+                : Send(notify, Title, opening + " Open DA Drive to allow or block it.");
+            Offer(offering, saying, () => _heldProgramsSaid.Add(program.Program));
+        }
+
+        static Task<bool> Answered(Func<string, string, Task<bool>> say, string summary, string body)
+        {
+            try
+            {
+                return say(summary, body);
+            }
+            catch (Exception ex)
+            {
+                return Task.FromException<bool>(ex);
+            }
         }
     }
 

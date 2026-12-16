@@ -246,6 +246,53 @@ public sealed class BackgroundTrayTests
         Assert.DoesNotContain("|", failing.Export(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Review of 16 December, A4: every kind of notice but refused deletions and invitations was taken for said as soon
+    /// as it was sent, so one sent while the desktop had no notification service just then, or one that did not answer,
+    /// was never said. Each is now offered again until the desktop takes it, and then said no more.
+    /// </summary>
+    [Fact]
+    public async Task Notices_the_desktop_did_not_take_are_offered_again_until_it_does_and_then_no_more()
+    {
+        var sent = new List<string>();
+        var refusedOnce = new HashSet<string>();
+        Task Notify(string title, string body)
+        {
+            lock (sent)
+            {
+                sent.Add(title);
+
+                // The first of each kind is not taken (the notification service was not there yet).
+                return Task.FromResult(!refusedOnce.Add(title.Split('"')[0]));
+            }
+        }
+
+        var now = DateTime.UtcNow;
+        var state = FakeService.Busy() with
+        {
+            Reminder = "\"Music\" has been paused for 3 days: nothing in it is being synced. Resume it on the Folders page.",
+            ProtonChange = new ProtonChangeInfo("AppRefused", "Proton answered that this app must be updated (code 5003)", now, SyncAnyway: false),
+            HeldPrograms = [new HeldProgramInfo("rsync", "Drive", 21, now)],
+            OpenFailures = [new OpenFailureInfo("/home/jamie/Drive/report.odt", "Proton could not be reached.", now)],
+            RefusedMoves = [new RefusedMoveInfo("/home/jamie/Drive/a.txt", "Your rules leave it out.", false, now)],
+        };
+        var notices = new DesktopNotices { NoticeTriedAgainAfter = TimeSpan.Zero };
+
+        notices.Update(state, Notify, Notify);
+        await WaitForAsync(() => { lock (sent) return sent.Count == 5; });
+        notices.Update(state, Notify, Notify);
+        await WaitForAsync(() => { lock (sent) return sent.Count == 10; });
+        notices.Update(state, Notify, Notify);
+        notices.Update(state, Notify, Notify);
+
+        // Each twice: not taken, then taken; and not again after that.
+        lock (sent)
+        {
+            Assert.Equal(10, sent.Count);
+            Assert.All(sent.GroupBy(title => title), group => Assert.Equal(2, group.Count()));
+        }
+    }
+
     [Fact]
     public void Each_invitation_is_said_once_on_the_desktop_also_after_the_window_goes_to_the_tray()
     {
