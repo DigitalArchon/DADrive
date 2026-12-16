@@ -131,11 +131,15 @@ public sealed record FolderInfo(
     OnDemandInfo? OnDemand = null,
     ArchiveInfo? Archive = null,
     bool ComparingWithDrive = false,
-    string? Exclusions = null)
+    string? Exclusions = null,
+    MovedExclusionInfo? MovedExclusion = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
 }
+
+/// <summary>One example from the last sync pass that found items excluded by a parent move.</summary>
+public sealed record MovedExclusionInfo(string Example, DateTime AtUtc);
 
 /// <summary>How an archive is encrypted.</summary>
 public enum ArchiveEncryption

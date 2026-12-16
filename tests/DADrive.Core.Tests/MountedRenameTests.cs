@@ -161,6 +161,53 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
         Assert.Equal("local", await File.ReadAllTextAsync(Path.Combine(excluded, "box", "deep", "local.txt"), Ct));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_remote_parent_rename_keeps_the_file_on_both_sides(bool sameRenameHere)
+    {
+        Assert.SkipUnless(CanMount, NeedsMount);
+        var (started, remote) = await ServiceWithFolderAsync();
+        await using var service = started;
+        var parent = await service.CreateDriveFolderAsync(remote, "before", Ct);
+        var source = Drive.Folder.Combine("note.txt");
+        await ProtonDriveHarness.WriteOldAsync(source, "only on Drive");
+        var transfer = service.StartUpload(source, parent);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "file uploaded");
+        var (top, store) = await ShowWithRulesAsync(service, remote, "/after/note.txt");
+        var before = Path.Combine(top, "before", "note.txt");
+        var after = Path.Combine(top, "after", "note.txt");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate && File.Exists(before), "placeholder ready");
+        Assert.Equal(0, new FileInfo(Path.Combine(store, "before", "note.txt")).Length);
+        var folder = service.GetState().Folders.Single();
+        if (sameRenameHere)
+        {
+            await DownloadAsync(before, "only on Drive");
+            await service.SetFolderPausedAsync(folder.Id, true, Ct);
+            Directory.Move(Path.GetDirectoryName(before)!, Path.GetDirectoryName(after)!);
+            await service.RenameDriveItemAsync(parent, "after", Ct);
+            await service.SetFolderPausedAsync(folder.Id, false, Ct);
+        }
+        else
+        {
+            await service.RenameDriveItemAsync(parent, "after", Ct);
+            await Drive.WaitUntilAsync(() => service.GetState().RefusedMoves?.Count > 0, "online-only child protected");
+            Assert.Contains("after/note.txt", Newest(service).Why);
+            Assert.Contains("before/note.txt", Newest(service).Why);
+            Assert.False(File.Exists(after));
+            service.CompareWithDrive(folder.Id);
+            await Drive.WaitUntilAsync(() => !service.GetState().Folders.Single().ComparingWithDrive, "compared while waiting");
+            Assert.Single(service.GetState().RefusedMoves!);
+            await DownloadAsync(before, "only on Drive");
+            service.SyncNow();
+        }
+
+        await Drive.WaitUntilAsync(() => File.Exists(after) && service.GetState().Status == OverallStatus.UpToDate, "move retried after download");
+        Assert.Equal("only on Drive", await File.ReadAllTextAsync(after, Ct));
+        Assert.Equal("note.txt", Assert.Single(await service.ListDriveAsync(parent, Ct)).Name);
+        Assert.Equal("after/note.txt", service.GetState().Folders.Single().MovedExclusion?.Example);
+    }
+
     [Fact]
     public async Task A_folder_moved_within_sync_where_a_rule_leaves_part_of_it_out_needs_that_part_here()
     {

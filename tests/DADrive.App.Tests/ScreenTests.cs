@@ -335,6 +335,32 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task A_move_that_changes_exclusions_stays_visible_until_acknowledged() => Headless.RunAsync(async () =>
+    {
+        var state = FakeService.Busy();
+        var move = new MovedExclusionInfo("after/sub/keep.txt", DateTime.UtcNow);
+        var folder = state.Folders[0] with { MovedExclusion = move };
+        var service = new FakeService { State = state with { Folders = [folder] } };
+        var (window, model) = Headless.Open(service);
+        try
+        {
+            var banner = Assert.Single(model.Banners);
+            Assert.Contains("Documents", banner.Message);
+            Assert.Contains("after/sub/keep.txt", banner.Detail);
+            Assert.Contains("won’t sync", banner.Detail);
+            Headless.Screenshot(window, "moved-exclusions");
+            await banner.Action.ExecuteAsync(null);
+            service.Set(service.State!);
+            Headless.Settle();
+            Assert.Empty(model.Banners);
+            service.Set(state with { Folders = [folder with { MovedExclusion = move with { AtUtc = move.AtUtc.AddMinutes(1) } }] });
+            Headless.Settle();
+            Assert.Single(model.Banners);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task Held_removals_show_across_the_top_and_answering_one_tells_the_service() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.NeedsAttention() };

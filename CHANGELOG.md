@@ -112,6 +112,10 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 - Files on demand check the contents of .ts files before streaming them.
   TypeScript and translation files download in full when opened.
+- Moving or renaming a folder that stays in sync reapplies path rules to its
+  contents. Newly included files start syncing. DA Drive keeps both copies of
+  newly excluded items and shows an example in the window and on the desktop.
+  A move from Drive waits if an online-only file would become unreachable.
 - Recovery from an earlier copy respects folder exclusions. A folder containing
   excluded local items stays in place. The folder card counts local exclusions.
 - Files on demand protect excluded files during moves, cache cleanup and removal

@@ -1,0 +1,357 @@
+# DA Drive: re-evaluate descendants of a moved folder on both replicas when exclusions depend on paths.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -89,6 +89,8 @@
+         IFileNameFactory<TId> tempFileNameFactory,
+         IReadOnlyCollection<string> specialFolderNames,
+         Func<string, bool, bool>? exclude,
++        Action<string>? excludedByParentMove,
++        bool deferRemoteExclusions,
+         TimeSpan maxFileAccessRetryInterval,
+         TimeSpan maxFileRevisionCreationInterval,
+         TimeSpan minDelayBeforeFileUpload,
+@@ -178,7 +180,7 @@
+                 FileSystemTree),
+             excelTemporaryFileDetectionCounter);
+
+-        var exclusionFilter = new ItemExclusionFilter(specialFolderNames, exclude);
++        var exclusionFilter = new ItemExclusionFilter(specialFolderNames, exclude, excludedByParentMove, deferRemoteExclusions);
+
+         var operationExecutionPreparationStep = new PreparationStep<TId, TAltId>(
+             FileSystemTree,
+@@ -235,6 +237,8 @@
+             contentVersionSequence,
+             nodeUpdateDetection,
+             loggerFactory.CreateLogger<PseudoUpdateTrigger<TId, TAltId>>());
++
++        RecheckMovedDirectory = deferRemoteExclusions ? _manualUpdateTrigger.RecheckDirectoryAsync : null;
+
+         var rootEnumeration = new RootEnumeration<TId, TAltId>(
+             SyncScheduler,
+@@ -479,6 +483,8 @@
+         _syncedUpdates?.ConnectTo(syncedStateProvider);
+     }
+
++    public Func<TId, CancellationToken, Task>? RecheckMovedDirectory { get; }
++
+     public Task<ExecutionResult<TId>> ExecuteOperation(
+         ExecutableOperation<TId> operation,
+         CancellationToken cancellationToken)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/SuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/SuccessStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/SuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/SuccessStep.cs
+@@ -80,6 +80,14 @@
+         var mappedOperation = ToAdapterTreeOperation(operation, finalNodeInfo);
+
+         ExecuteOnTree(mappedOperation);
++
++        // DA Drive: recheck the other replica too. A dirty branch blocks propagation to its children
++        // until enumeration has detached newly excluded items and found newly included ones.
++        if (HasPathRules && operation.Type == OperationType.Move && operation.Model.Type == NodeType.Directory)
++        {
++            AppendDirtyStatus(_adapterTree.DirectoryById(operation.Model.Id), AdapterNodeStatus.DirtyDescendants);
++        }
++
+         AddToFileVersionMapping(mappedOperation);
+     }
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+@@ -52,6 +52,8 @@
+         _replica = replica;
+     }
+
++    protected bool HasPathRules => _itemExclusionFilter.ExcludedByParentMove != null;
++
+     protected virtual bool DirtyParentIsPreservedOnLogBasedUpdate => false;
+
+     public void ValidateAndUpdate(
+@@ -130,6 +132,15 @@
+             status |= AdapterNodeStatus.DirtyDescendants;
+         }
+
++        // DA Drive: a path rule can change without any child event. On demand, keep the old
++        // mappings through comparisons and restarts until the folder can also move locally.
++        if (HasPathRules && node?.Type == NodeType.Directory && (isFolderMove || node.Name != incomingNodeModel.Name))
++        {
++            status |= _itemExclusionFilter.DeferRemoteExclusions
++                ? AdapterNodeStatus.AwaitingLocalMove
++                : AdapterNodeStatus.DirtyDescendants;
++        }
++
+         // Checking for cyclic move
+         if (isFolderMove && parentNode.FromParentToRoot().SkipLast(1).Any(n => n.Id.Equals(node!.Id)))
+         {
+@@ -323,7 +334,24 @@
+             return true;
+         }
+
+-        var shouldBeIgnored = _itemExclusionFilter.ShouldBeIgnored(name, attributes, placeholderState, parentNode.IsSyncRoot(), PathFromSyncRoot);
++        var shouldBeIgnored = _itemExclusionFilter.ShouldBeIgnored(name, attributes, placeholderState, parentNode.IsSyncRoot(), PathFromSyncRoot, out var excludedPath);
++
++        // Only a user exclusion and an unchanged child can be due to a move higher up.
++        // A direct rename into an excluded name keeps its usual meaning.
++        if (excludedPath != null && HasPathRules && existingNode != null && existingNode.Name == name &&
++            existingNode.Model.ParentId.Equals(parentNode.Id) && !existingNode.IsNodeOrBranchDeleted())
++        {
++            if (_itemExclusionFilter.DeferRemoteExclusions &&
++                existingNode.FromParentToRoot().Any(n => n.Model.Status.HasFlag(AdapterNodeStatus.AwaitingLocalMove)))
++            {
++                return false;
++            }
++
++            if (_replica == Replica.Local)
++            {
++                _itemExclusionFilter.ExcludedByParentMove?.Invoke(excludedPath);
++            }
++        }
+
+         // DA Drive: where the item's folder is below the sync folder's top, by the names the tree has for the folders above it.
+         string PathFromSyncRoot()
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Trees/Adapter/AdapterNodeStatus.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Trees/Adapter/AdapterNodeStatus.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Trees/Adapter/AdapterNodeStatus.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Trees/Adapter/AdapterNodeStatus.cs
+@@ -113,5 +113,8 @@
+     /// </remarks>
+     HydrationPending = 1 << 18,
+
++    /// <summary>DA Drive: on Drive the folder has moved, but local placeholders still need their old mappings.</summary>
++    AwaitingLocalMove = 1 << 19,
++
+     StateUpdateFlagsMask = StateUpdatePending | HydrationPending,
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/IItemExclusionFilter.cs
+@@ -4,5 +4,9 @@
+
+ internal interface IItemExclusionFilter
+ {
+-    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string>? parentPath = null);
++    public Action<string>? ExcludedByParentMove { get; }
++
++    public bool DeferRemoteExclusions { get; }
++
++    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string> parentPath, out string? excludedPath);
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+@@ -26,32 +26,40 @@
+
+     private readonly Func<string, bool, bool>? _exclude;
+
+-    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames, Func<string, bool, bool>? exclude = null)
++    public Action<string>? ExcludedByParentMove { get; }
++
++    public bool DeferRemoteExclusions { get; }
++
++    public ItemExclusionFilter(IReadOnlyCollection<string> specialFolderNames, Func<string, bool, bool>? exclude = null, Action<string>? excludedByParentMove = null, bool deferRemoteExclusions = false)
+     {
+         _exclude = exclude;
++        ExcludedByParentMove = excludedByParentMove;
++        DeferRemoteExclusions = deferRemoteExclusions;
+         _specialFolderNames = specialFolderNames;
+     }
+
+-    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string>? parentPath = null)
++    public bool ShouldBeIgnored(string name, FileAttributes attributes, PlaceholderState placeholderState, bool parentIsSyncRoot, Func<string> parentPath, out string? excludedPath)
+     {
+-        return ShouldBeIgnored(name, attributes, placeholderState)
+-               || IsExcludedByTheUser()
+-               || (parentIsSyncRoot && ShouldBeIgnoredOnSyncRoot())
+-            ;
++        excludedPath = null;
++        if (ShouldBeIgnored(name, attributes, placeholderState) || (parentIsSyncRoot && ShouldBeIgnoredOnSyncRoot()))
++        {
++            return true;
++        }
+
+-        // DA Drive: the user's rules are for paths from the sync folder's top (as a .gitignore's are), so the place of the
+-        // item's folder is asked for; only where there are rules, as it is found by going up the tree.
+-        bool IsExcludedByTheUser()
++        if (_exclude == null)
+         {
+-            if (_exclude is null)
+-            {
+-                return false;
+-            }
++            return false;
++        }
+
+-            var above = parentIsSyncRoot ? string.Empty : parentPath?.Invoke() ?? string.Empty;
++        var above = parentIsSyncRoot ? string.Empty : parentPath();
++        var path = above.Length == 0 ? name : above + "/" + name;
++        if (!_exclude(path, attributes.HasFlag(FileAttributes.Directory)))
++        {
++            return false;
++        }
+
+-            return _exclude(above.Length == 0 ? name : above + "/" + name, attributes.HasFlag(FileAttributes.Directory));
+-        }
++        excludedPath = path;
++        return true;
+
+         bool ShouldBeIgnoredOnSyncRoot()
+         {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/PseudoUpdateTrigger.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/PseudoUpdateTrigger.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/PseudoUpdateTrigger.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/PseudoUpdateTrigger.cs
+@@ -37,6 +37,23 @@
+         _contentVersionSequence = contentVersionSequence;
+         _nodeUpdateDetection = nodeUpdateDetection;
+         _logger = logger;
++    }
++
++    public Task RecheckDirectoryAsync(TId id, CancellationToken cancellationToken)
++    {
++        return ScheduleAndCommit(
++            () =>
++            {
++                if (_adapterTree.NodeByIdOrDefault(id) is { Type: NodeType.Directory } node &&
++                    node.Model.Status.HasFlag(AdapterNodeStatus.AwaitingLocalMove) && !node.IsNodeOrBranchDeleted())
++                {
++                    var incoming = IncomingAdapterTreeNodeModel<TId, TAltId>
++                        .FromNodeModel(node.Model)
++                        .WithStatus((node.Model.Status & ~AdapterNodeStatus.AwaitingLocalMove) | AdapterNodeStatus.DirtyDescendants);
++                    _nodeUpdateDetection.Execute(node, incoming);
++                }
++            },
++            cancellationToken);
+     }
+
+     public Task TriggerPseudoFileEditAsync(TId id, long requestedVersion, CancellationToken cancellationToken)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
+@@ -27,6 +27,9 @@
+ {
+     /// <summary>DA Drive: whether the user's own rules leave an item out, by its path from the sync folder's top and whether it is a folder.</summary>
+     public Func<string, bool, bool>? Exclude { get; init; }
++
++    /// <summary>DA Drive: set only for path-dependent rules, to report a local item left out by a parent move.</summary>
++    public Action<string>? ExcludedByParentMove { get; init; }
+
+     private const string NameClashConflictNamePattern = "{OriginalName} (# Name clash {CurrentDate} {RandomSuffix}C #){.Extension}";
+     private const string DeleteConflictNamePattern = "{OriginalName} (# Delete conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
+@@ -131,6 +134,7 @@
+
+         var fileUploadAbortionStrategy = new FileUploadAbortionStrategy(_loggerFactory.CreateLogger<FileUploadAbortionStrategy>());
+
++        var deferRemoteExclusions = ExcludedByParentMove != null && mappings.Any(m => m.SyncMethod == SyncMethod.OnDemand);
+         var remoteAdapter = new GenericAdapter<long, string>(
+             _loggerFactory,
+             Replica.Remote,
+@@ -149,6 +153,8 @@
+             new FileNameFactory<long>(TempFileNamePattern),
+             specialFolderNames,
+             Exclude,
++            ExcludedByParentMove,
++            deferRemoteExclusions,
+             _appConfig.MaxRemoteFileAccessRetryInterval,
+             _appConfig.MaxFileRevisionCreationInterval,
+             minDelayBeforeFileUpload: TimeSpan.Zero,
+@@ -196,6 +202,8 @@
+             new FileNameFactory<long>(TempFileNamePattern),
+             specialFolderNames,
+             Exclude,
++            ExcludedByParentMove,
++            deferRemoteExclusions: false,
+             _appConfig.MaxLocalFileAccessRetryInterval,
+             maxFileRevisionCreationInterval: TimeSpan.Zero,
+             _appConfig.MinDelayBeforeFileUpload,
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs
+@@ -1,3 +1,4 @@
++using System.Collections.Concurrent;
+ using System.Diagnostics;
+ using Microsoft.Extensions.Logging;
+ using Proton.Drive.Sdk.Sync.Engine.Shared;
+@@ -10,6 +11,7 @@
+ using Proton.Drive.Sdk.Sync.Shared.ExecutionStatistics;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.Traversal;
++using Proton.Drive.Sdk.Sync.Shared.Trees.Operations;
+ using Proton.Drive.Shared.Threading;
+
+ namespace Proton.Drive.Sdk.Sync.Engine.Propagation;
+@@ -30,6 +32,9 @@
+         _propagationTreeTraversal;
+     private readonly DeletedChildrenRestorationPipeline<TId> _remoteDeletedChildrenRestoration;
+     private readonly UnchangedLeafDeletionOperationsFactory<TId> _unchangedLeafDeletionOperationsFactory;
++
++    private readonly Func<TId, CancellationToken, Task>? _recheckMovedDirectory;
++    private readonly ConcurrentQueue<TId> _movedDirectories = new();
+
+     private bool _skipRemoteDirectoryDeletion;
+     private bool _skipLocalDirectoryDeletion;
+@@ -52,6 +57,20 @@
+         _propagationTree = propagationTree;
+         _logger = loggerFactory.CreateLogger<TreePropagationPipeline<TId>>();
+
++        // DA Drive: only the synced tree knows when the folder is in place on both sides.
++        // This includes matching moves resolved during reconciliation, without an adapter operation.
++        _recheckMovedDirectory = remoteAdapter.RecheckMovedDirectory;
++        if (_recheckMovedDirectory != null)
++        {
++            syncedTree.Operations.Executed += (_, change) =>
++            {
++                if (change.Type == OperationType.Move && change.NewModel is { Type: NodeType.Directory } moved)
++                {
++                    _movedDirectories.Enqueue(moved.AltId);
++                }
++            };
++        }
++
+         _pseudoConflictPropagation = new PseudoConflictPropagationPipeline<TId>(
+             syncedTree,
+             remoteUpdateTree,
+@@ -117,6 +136,7 @@
+         _logger.LogInformation("Started propagation");
+         var startTimestamp = Stopwatch.GetTimestamp();
+
++        await RecheckMovedDirectoriesAsync(cancellationToken).ConfigureAwait(false);
+         StartFileTransfer(cancellationToken);
+
+         try
+@@ -253,7 +273,23 @@
+             await PropagateRemoteNode(node, filter, cancellationToken).ConfigureAwait(false);
+         }
+
++        // Before descending, block propagation of child deletions until both adapters
++        // have evaluated exclusions at the new location.
++        if (node.Type == NodeType.Directory && !_movedDirectories.IsEmpty)
++        {
++            await RecheckMovedDirectoriesAsync(cancellationToken).ConfigureAwait(false);
++        }
++
+         ScheduleFileTransfer(node);
++    }
++
++    private async Task RecheckMovedDirectoriesAsync(CancellationToken cancellationToken)
++    {
++        while (_movedDirectories.TryPeek(out var id))
++        {
++            await _recheckMovedDirectory!(id, cancellationToken).ConfigureAwait(false);
++            _movedDirectories.TryDequeue(out _);
++        }
+     }
+
+     private Task ResolvePseudoConflicts(
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Adapters/ISyncAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Adapters/ISyncAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Adapters/ISyncAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Adapters/ISyncAdapter.cs
+@@ -6,6 +6,9 @@
+ public interface ISyncAdapter<TId> : IFileRevisionProvider<TId>
+     where TId : struct, IEquatable<TId>
+ {
++    /// <summary>DA Drive: revisit a moved directory after its new location is agreed on both sides.</summary>
++    Func<TId, CancellationToken, Task>? RecheckMovedDirectory { get; }
++
+     /// <summary>
+     /// A provider of detected updates to be consumed by the Sync Engine.
+     /// </summary>

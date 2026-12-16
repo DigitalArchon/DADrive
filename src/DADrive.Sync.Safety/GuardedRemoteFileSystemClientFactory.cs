@@ -13,6 +13,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
 {
     // The service recognises these exact messages in the engine's activity reports.
     public const string ExcludedContents = "This folder contains excluded or unreadable items. It stays on Drive.";
+    public const string ExcludedItem = "This item stays on Drive because your rules exclude it from sync.";
     public const string ExclusionCheckTooLarge = "Too many items to check for excluded files. The folder stays on Drive.";
     public const string ExclusionCheckTimedOut = "Checking this folder for excluded files took too long. It stays on Drive.";
 
@@ -102,6 +103,23 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             if (string.IsNullOrEmpty(info.Id))
             {
                 return;
+            }
+
+            // A parent move can put an existing item outside sync before both adapters have
+            // finished listing the new location. Never turn that change into a Drive deletion.
+            if (Exclude != null)
+            {
+                var path = info.Path.Trim('/');
+                var directory = info.Attributes.HasFlag(FileAttributes.Directory);
+                while (path.Length > 0)
+                {
+                    if (Exclude(path, directory))
+                        throw Refusal.Of(ExcludedItem, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                    var slash = path.LastIndexOf('/');
+                    if (slash < 0) break;
+                    path = path[..slash];
+                    directory = true;
+                }
             }
 
             // A removal of the parent must not take remote-only excluded children with it.

@@ -88,6 +88,15 @@ public sealed class SyncControlsTests : HostileServerTestsBase
         failing.Record(1, "Parent", true, true, failure.ErrorCode, failure.Message, toDrive: true);
         Assert.Contains("excluded", failing.Describe(1));
         Assert.Equal(excluded, Assert.Single(await service.ListDriveAsync(nested, Ct)).Id);
+
+        var targetItself = NodeInfo<string>.Directory().WithId(excluded).WithPath("/Parent/nested/excluded");
+        var direct = await Assert.ThrowsAnyAsync<FileSystemClientException>(() => client.DeleteAsync(targetItself, Ct));
+        Assert.Contains(GuardedRemoteFileSystemClientFactory.ExcludedItem, direct.Message);
+        var child = await service.CreateDriveFolderAsync(excluded, "kept", Ct);
+        var inside = NodeInfo<string>.Directory().WithId(child).WithPath("/Parent/nested/excluded/kept");
+        var deep = await Assert.ThrowsAnyAsync<FileSystemClientException>(() => client.DeletePermanentlyAsync(inside, Ct));
+        Assert.Contains(GuardedRemoteFileSystemClientFactory.ExcludedItem, deep.Message);
+        Assert.Equal(child, Assert.Single(await service.ListDriveAsync(excluded, Ct)).Id);
     }
 
     /// <summary>

@@ -307,14 +307,21 @@ public sealed partial class DADriveService
 
         lock (_lock)
         {
-            // Each later than the last, so that the app can tell one it has said from one it has not.
             var at = DateTime.UtcNow;
+            var path = Path.Combine(shown, move.From);
+            // A retry is automatic for moves from Drive. Avoid a new desktop notice every sync pass.
+            if (move.FromDrive && _refusedMoves.Any(r => r.Path == path && r.Why == why && at - r.AtUtc < TimeSpan.FromMinutes(10)))
+            {
+                return;
+            }
+
+            // Each later than the last, so that the app can tell one it has said from one it has not.
             if (_refusedMoves.Count > 0 && at <= _refusedMoves[0].AtUtc)
             {
                 at = _refusedMoves[0].AtUtc.AddTicks(1);
             }
 
-            _refusedMoves.Insert(0, new RefusedMoveInfo(Path.Combine(shown, move.From), why, move.Link, at));
+            _refusedMoves.Insert(0, new RefusedMoveInfo(path, why, move.Link, at));
             if (_refusedMoves.Count > 5)
             {
                 _refusedMoves.RemoveAt(_refusedMoves.Count - 1);
@@ -860,6 +867,12 @@ public sealed partial class DADriveService
 
     private static string NotHereWhy(MoveCheck move, NotHereException found)
     {
+        if (move.FromDrive)
+        {
+            return $"The folder moved on Drive. Your rules exclude \"{found.At}\" at its new location. "
+                + $"Choose Keep on this computer for \"{found.Item}\" at its old location. DA Drive will retry the move.";
+        }
+
         var where = move.Leaving ? LeavingWhere(move) : $"At its new place, your rules leave \"{found.At}\" out of sync";
         var what = found.Item == move.From ? "it is on your Drive only"
             : $"\"{Path.GetRelativePath(move.From, found.Item)}\" in it is on your Drive only";

@@ -10,6 +10,31 @@ namespace DADrive.App.Tests;
 public sealed class BackgroundTrayTests
 {
     [Fact]
+    public void Moved_exclusions_are_announced_once_across_window_and_tray()
+    {
+        var notices = new List<(string Title, string Body)>();
+        Task Notify(string title, string body) { notices.Add((title, body)); return Task.CompletedTask; }
+        var state = FakeService.Busy();
+        var first = new MovedExclusionInfo("after/private\nfile", DateTime.UtcNow);
+        var folder = state.Folders[0] with { MovedExclusion = first };
+        state = state with { Folders = [folder] };
+        var window = new DesktopNotices();
+        window.Update(state, Notify, null);
+        window.Update(state, Notify, Notify);
+        window.Update(state, Notify, Notify);
+        var tray = new DesktopNotices();
+        tray.Restore(window.Export());
+        tray.Update(state, Notify, Notify);
+        var notice = Assert.Single(notices);
+        Assert.Contains("Documents", notice.Title);
+        Assert.Contains("after/private", notice.Body);
+        Assert.DoesNotContain('\n', notice.Body);
+        Assert.Contains("kept the existing copies", notice.Body);
+        tray.Update(state with { Folders = [folder with { MovedExclusion = first with { AtUtc = first.AtUtc.AddMinutes(1) } }] }, Notify, Notify);
+        Assert.Equal(2, notices.Count);
+    }
+
+    [Fact]
     public async Task Menu_requests_reach_the_window_after_tray_startup_and_while_it_is_open()
     {
         var runtime = Directory.CreateTempSubdirectory("dad-tray-");

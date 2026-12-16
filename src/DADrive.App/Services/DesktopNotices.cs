@@ -99,6 +99,7 @@ internal sealed class DesktopNotices
         SayHeldPrograms(state.HeldPrograms, notify);
         SayOpenFailures(state.OpenFailures, notify);
         SayRefusedMoves(state.RefusedMoves, notify);
+        SayMovedExclusions(state.Folders, notify);
         SayRefusedDeletions(state.RefusedDeletions, notify);
 
         if (state.Invitations is { } invitations)
@@ -136,6 +137,30 @@ internal sealed class DesktopNotices
             _ = notify($"DA Drive could not open \"{Path.GetFileName(newest.Path)}\"", "It is on your Drive only, and " + newest.Why);
         }
     }
+
+    private DateTime _movedExclusionSaid;
+
+    private void SayMovedExclusions(IReadOnlyList<FolderInfo> folders, Func<string, string, Task>? notify)
+    {
+        if (notify is null) return;
+        FolderInfo[] changed;
+        lock (_gate)
+        {
+            changed = [.. folders.Where(f => f.MovedExclusion is { } move && move.AtUtc > _movedExclusionSaid)];
+            if (changed.Length == 0) return;
+            _movedExclusionSaid = changed.Max(f => f.MovedExclusion!.AtUtc);
+        }
+
+        foreach (var folder in changed)
+        {
+            var (summary, body) = MovedExclusionWords(folder);
+            _ = notify(summary, body);
+        }
+    }
+
+    internal static (string Summary, string Body) MovedExclusionWords(FolderInfo folder) => (
+        $"A folder move changed what syncs in \"{DisplayText.Name(Path.GetFileName(folder.LocalPath))}\"",
+        $"Your rules now exclude items such as \"{DisplayText.Name(folder.MovedExclusion!.Example)}\". DA Drive kept the existing copies here and on Drive. Changes to excluded items won’t sync.");
 
     /// <summary>The newest refused rename that was said; older ones are not said again.</summary>
     private DateTime _refusedMoveSaid = DateTime.MinValue;
@@ -508,7 +533,7 @@ internal sealed class DesktopNotices
             // when there are: the tray does not say them again. (Only the refused deletion was handed on: a tray that took
             // over from the window said the last file that did not open again.)
             static string Ticks(DateTime said) => said == DateTime.MinValue ? string.Empty : said.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            List<string> parts = [string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)), Ticks(_refusedDeletionSaid), Ticks(_openFailureSaid), Ticks(_refusedMoveSaid)];
+            List<string> parts = [string.Join(",", _saidInOrder.TakeLast(ServiceState.ListedAtMost)), Ticks(_refusedDeletionSaid), Ticks(_openFailureSaid), Ticks(_refusedMoveSaid), Ticks(_movedExclusionSaid)];
             while (parts.Count > 0 && parts[^1].Length == 0)
             {
                 parts.RemoveAt(parts.Count - 1);
@@ -520,7 +545,7 @@ internal sealed class DesktopNotices
 
     internal void Restore(string? saved)
     {
-        var parts = saved?.Split('|', 5);
+        var parts = saved?.Split('|', 6);
         if (parts is null || parts[0] is not { Length: 1 or 65 } head) return;
         _protonChange = head[0] == '1';
         _reminderDigest = head.Length > 1 ? head[1..] : null;
@@ -529,6 +554,7 @@ internal sealed class DesktopNotices
             _refusedDeletionSaid = Said(2) ?? _refusedDeletionSaid;
             _openFailureSaid = Said(3) ?? _openFailureSaid;
             _refusedMoveSaid = Said(4) ?? _refusedMoveSaid;
+            _movedExclusionSaid = Said(5) ?? _movedExclusionSaid;
             if (parts.Length >= 2)
             {
                 foreach (var hash in parts[1].Split(',').Where(IsShort).Take(ServiceState.ListedAtMost))

@@ -182,6 +182,10 @@ public sealed class FolderSync : IAsyncDisposable
     private SyncAgent? _agent;
     private BackendUserService? _userService;
     private SkippedEntries? _skipped;
+    private string? _excludedExample;
+    private volatile Ipc.MovedExclusionInfo? _movedExclusion;
+
+    public Ipc.MovedExclusionInfo? MovedExclusion => _movedExclusion;
     private EncryptedFolderGuard? _encryptedInside;
     private LateAdoption? _lateAdoption;
 
@@ -598,7 +602,14 @@ public sealed class FolderSync : IAsyncDisposable
             none,
             none,
             new FeatureFlagsOff(),
-            none) { Exclude = watching.Exclude };
+            none)
+        {
+            Exclude = watching.Exclude,
+            // Only path rules can change for a child whose immediate name and parent stayed the same.
+            ExcludedByParentMove = rules?.HasPathRules == true
+                ? path => Interlocked.CompareExchange(ref _excludedExample, path, null)
+                : null,
+        };
 
         var mapping = new RemoteToLocalMapping
         {
@@ -1124,6 +1135,12 @@ public sealed class FolderSync : IAsyncDisposable
             if (latest)
             {
                 _leftWhenIdle = left != 0 || toRead;
+                // One notice per pass, even for thousands of matches. Publish alongside the idle state.
+                if (Interlocked.Exchange(ref _excludedExample, null) is { } path)
+                {
+                    var example = path.Length <= 256 ? path : "…" + path[^255..];
+                    _movedExclusion = new Ipc.MovedExclusionInfo(example, DateTime.UtcNow);
+                }
             }
         }
 

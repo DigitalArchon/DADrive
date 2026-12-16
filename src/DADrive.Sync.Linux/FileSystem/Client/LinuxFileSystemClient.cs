@@ -391,6 +391,27 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
 
         using var newParent = isRename ? null : OpenParent(destinationInfo, out _);
 
+        // A move arriving from Drive bypasses the mount. Apply its folder check here too,
+        // before any online-only child can lose the mapping needed to download its contents.
+        if (stat.Kind == NodeKind.Directory && _onDemand is { IsExcluded: not null, CheckMove: { } check })
+        {
+            var from = PathBelowSyncRoot(info.Path) ?? throw new IOException("Folder outside the sync root");
+            var to = isRename ? Path.Combine(Path.GetDirectoryName(from) ?? string.Empty, newName)
+                : PathBelowSyncRoot(destinationInfo.Path) ?? throw new IOException("Destination outside the sync root");
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                check(new OnDemand.MoveCheck(from, to, Directory: true, Link: false, Leaving: false, FromDrive: true), limit.Token);
+                limit.Token.ThrowIfCancellationRequested();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.MoveNeedsDownload, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+        }
+
         if (Libc.RenameAt2(parent.Value, name, (newParent ?? parent).Value, newName, Libc.RENAME_NOREPLACE) != 0)
         {
             throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "rename"), info.Id);

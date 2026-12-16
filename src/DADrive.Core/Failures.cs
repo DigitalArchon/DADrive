@@ -26,6 +26,7 @@ internal static class Failures
         "Could not tell how much the removal would take away; it is tried again later",
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
         DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded,
+        DADrive.Sync.Linux.FileSystem.NeverSynced.MoveNeedsDownload,
         DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal,
         DADrive.Sync.Linux.FileSystem.WatchingState.NewFileRefusal,
         Records.RecordsGate.HeldChangeRemovalText,
@@ -34,6 +35,7 @@ internal static class Failures
         Backend.DiskRoom.NoRoomText,
         DADrive.Sync.Safety.GuardedLocalFileSystemClientFactory.ArchiveReadOnly,
         DADrive.Sync.Safety.GuardedRemoteFileSystemClientFactory.ExcludedContents,
+        DADrive.Sync.Safety.GuardedRemoteFileSystemClientFactory.ExcludedItem,
         DADrive.Sync.Safety.GuardedRemoteFileSystemClientFactory.ExclusionCheckTooLarge,
         DADrive.Sync.Safety.GuardedRemoteFileSystemClientFactory.ExclusionCheckTimedOut,
 

@@ -553,6 +553,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>The newest refused deletion the user has said they have seen in the window: its banner is shown no more.</summary>
     private DateTime _refusedDeletionSeen = DateTime.MinValue;
+    private readonly Dictionary<int, DateTime> _movedExclusionsSeen = [];
 
     /// <summary>The state the banners were last made of: they are made again of it when one is taken away here.</summary>
     private ServiceState? _bannersOf;
@@ -668,6 +669,22 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
                         return Task.CompletedTask;
                     }),
+                null));
+        }
+
+        // The desktop may be in Do Not Disturb. Keep a notice in the window until acknowledged.
+        foreach (var folder in state.Folders.Where(f => f.MovedExclusion is { } move &&
+            move.AtUtc > _movedExclusionsSeen.GetValueOrDefault(f.Id)).Take(FolderBanners))
+        {
+            var (summary, body) = DesktopNotices.MovedExclusionWords(folder);
+            wanted.Add((
+                $"moved-exclusion:{folder.Id}", summary, body,
+                new BannerAction("I have seen this", () =>
+                {
+                    _movedExclusionsSeen[folder.Id] = folder.MovedExclusion!.AtUtc;
+                    if (_bannersOf is { } now) UpdateBanners(now);
+                    return Task.CompletedTask;
+                }),
                 null));
         }
 

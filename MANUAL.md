@@ -198,8 +198,18 @@ the rules leave out as not synced, naming the rule. The folder card counts local
 items left out by your rules. Each excluded folder counts once, including its contents.
 
 The same rules apply to both sides of this sync pair. A match is outside sync,
-including everything inside an excluded directory. Moving a synced item outside
-sync can remove the old name from the other side. Keep separate backups.
+including everything inside an excluded directory.
+
+When you move or rename a folder that **stays in sync**, DA Drive checks its
+contents against their new paths on both sides. Items that now match an
+exclusion keep their existing copies here and on Drive. Further changes to
+those copies stay separate. DA Drive shows an example in the window and in a
+desktop notification. Items that the rules now include start syncing.
+For example, with `/old/drafts/` and `/new/cache/` excluded, renaming `old` to
+`new` starts syncing `drafts` and leaves both copies of `cache` in place.
+
+Moving a synced item **itself** to an excluded name can remove its old copy
+from the other side. Keep separate backups.
 
 In a folder with files on demand, renaming or moving an item to an excluded name,
 or to a name that is not valid text (UTF-8), which sync leaves out too, takes it
@@ -209,8 +219,12 @@ That works only for what is on this computer. A file that is on your Drive only
 could no longer be downloaded once out of sync, so such a rename is refused, and
 so is a folder move that would take one out; DA Drive says why on the desktop.
 Download it first (open it, or choose **Keep on this computer**), or change the
-rule. Some programs, refused, copy the item instead, which downloads it. A move
-is refused too if DA Drive cannot check a large folder in time. A second name (a
+rule. If a folder moved on Drive and an online-only file inside would leave
+sync, the folder waits at its old location here. Choose **Keep on this computer**
+for the file there. DA Drive retries the move automatically.
+
+Some programs copy the item when a move is refused, which downloads it.
+DA Drive also refuses a move if it cannot check a large folder in time. A second name (a
 hard link) outside sync is always refused: copy the file instead. An item that
 already has an excluded name, or one that is not valid text, can be renamed
 freely. Excluded files stored locally stay on disk when you trim the cache or
@@ -2782,6 +2796,8 @@ in numbers. It names no files, no folders and not your account.
   37. identifying the exact revision behind a file shown on demand.
   38. pausing and resuming a file transfer started from the Drive page.
   39. applying the same exclusion rules to the local and Drive sides of a sync folder.
+  41. checking the new paths inside a moved folder on both sides and keeping
+      downloads available while the local move waits.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;
