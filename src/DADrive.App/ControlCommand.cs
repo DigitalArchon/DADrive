@@ -22,6 +22,12 @@ internal static class ControlCommand
 
     private static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long a pause or a resume is waited for: the service writes the pause down at once and then gives the sync
+    /// engine up to ten seconds to stop, so five seconds said "did not answer in time" of a pause that was made.
+    /// </summary>
+    private static readonly TimeSpan PauseAnswerLimit = TimeSpan.FromSeconds(15);
+
     private static readonly TimeSpan ConnectLimit = TimeSpan.FromSeconds(5);
 
     public static bool Handles(string[] arguments) => arguments is [Status or Pause or Resume, ..];
@@ -79,20 +85,63 @@ internal static class ControlCommand
                 }
             }
 
-            var changed = 0;
-            foreach (var folder in folders.Where(f => f.Paused != pausing))
+            var toChange = folders.Where(f => f.Paused != pausing).ToList();
+            if (toChange.Count == 0)
             {
-                await service.CallAsync<object>(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, pausing), limit).ConfigureAwait(false);
-                changed++;
+                await output.WriteLineAsync(folders.Count == 0 ? "There are no sync folders." : pausing ? "Already paused." : "Already syncing.").ConfigureAwait(false);
+
+                return 0;
             }
 
-            await output.WriteLineAsync(folders.Count == 0
-                ? "There are no sync folders."
-                : changed == 0
-                    ? (pausing ? "Already paused." : "Already syncing.")
-                    : $"{(pausing ? "Paused" : "Resumed")}: {string.Join(", ", folders.Where(f => f.Paused != pausing).Select(f => Plain(f.LocalPath)))}.").ConfigureAwait(false);
+            // Each folder by itself, and what became of each said: a failure no longer hid what was done before it, and
+            // an answer that did not come in time is looked at once more (review of 16 December, A7).
+            List<string> done = [], notDone = [], unknown = [];
+            foreach (var folder in toChange)
+            {
+                try
+                {
+                    await service.CallAsync<object>(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, pausing), answerLimit ?? PauseAnswerLimit).ConfigureAwait(false);
+                    done.Add(Plain(folder.LocalPath));
+                }
+                catch (ServiceException ex)
+                {
+                    notDone.Add($"{Plain(folder.LocalPath)} ({Plain(ex.Message)})");
+                }
+                catch (ServiceUnavailableException)
+                {
+                    var now = await StateOrNullAsync(service, limit).ConfigureAwait(false);
+                    if (now?.Folders.FirstOrDefault(f => f.Id == folder.Id) is { } seen && seen.Paused == pausing)
+                    {
+                        done.Add(Plain(folder.LocalPath));
+                    }
+                    else
+                    {
+                        unknown.Add(Plain(folder.LocalPath));
+                    }
+                }
+            }
 
-            return 0;
+            var word = pausing ? "paused" : "resumed";
+            List<string> lines = [];
+            if (done.Count > 0)
+            {
+                lines.Add($"{(pausing ? "Paused" : "Resumed")}: {string.Join(", ", done)}.");
+            }
+
+            if (notDone.Count > 0)
+            {
+                lines.Add($"Not {word}: {string.Join(", ", notDone)}.");
+            }
+
+            if (unknown.Count > 0)
+            {
+                lines.Add($"Not known whether {word} (DA Drive did not answer in time; see dadrive status): {string.Join(", ", unknown)}.");
+            }
+
+            var failed = notDone.Count + unknown.Count > 0;
+            await (failed ? error : output).WriteLineAsync(string.Join(Environment.NewLine, lines)).ConfigureAwait(false);
+
+            return failed ? 1 : 0;
         }
         catch (ServiceException ex)
         {
@@ -111,6 +160,19 @@ internal static class ControlCommand
             await error.WriteLineAsync("That is not a path DA Drive can use.").ConfigureAwait(false);
 
             return 1;
+        }
+    }
+
+    /// <summary>The service's state, or null if it does not answer in time.</summary>
+    private static async Task<ServiceState?> StateOrNullAsync(IpcClient service, TimeSpan limit)
+    {
+        try
+        {
+            return await service.CallAsync<ServiceState>(Methods.GetState, null, limit).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            return null;
         }
     }
 

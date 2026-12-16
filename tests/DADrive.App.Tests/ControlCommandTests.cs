@@ -89,6 +89,54 @@ public sealed class ControlCommandTests : IAsyncDisposable
         Assert.Contains("not in one of your sync folders", _error.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Review of 16 December, A7: a failure on the second folder skipped the summary, so what was done to the first was
+    /// not said; and a pause that took longer than five seconds (the engine is given ten to stop) was "not answered" though
+    /// it was made.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_that_fails_is_said_beside_those_done_and_the_command_fails()
+    {
+        Serve((method, parameters) => method == Methods.SetFolderPaused && parameters!["folderId"]!.GetValue<int>() == 2
+            ? throw new ServiceException("That sync folder is being removed.")
+            : Task.FromResult(method == Methods.GetState ? Protocol.ToNode(FakeService.Busy()) : null));
+
+        Assert.Equal(1, await RunAsync("pause"));
+        Assert.Equal("", _output.ToString());
+        Assert.Equal(
+            $"Paused: /home/jamie/Documents.{Environment.NewLine}Not paused: /home/jamie/Pictures/Camera (That sync folder is being removed.).",
+            _error.ToString().Trim());
+    }
+
+    [Fact]
+    public async Task A_pause_answered_too_late_is_looked_at_again_and_said_as_it_turned_out()
+    {
+        var state = FakeService.Busy();
+        Serve(async (method, parameters) =>
+        {
+            if (method == Methods.GetState)
+            {
+                return Protocol.ToNode(state);
+            }
+
+            // The pause is made at once, and the answer comes after the engine has stopped: too late for this caller.
+            var id = parameters!["folderId"]!.GetValue<int>();
+            if (id == 2)
+            {
+                state = state with { Folders = [.. state.Folders.Select(f => f.Id == id ? f with { Paused = true, Status = FolderStatus.Paused } : f)] };
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+            return null;
+        });
+
+        Assert.Equal(1, await ControlCommand.RunAsync(["pause"], SocketPath, _output, _error, TimeSpan.FromMilliseconds(300)));
+        Assert.Equal(
+            $"Paused: /home/jamie/Pictures/Camera.{Environment.NewLine}Not known whether paused (DA Drive did not answer in time; see dadrive status): /home/jamie/Documents.",
+            _error.ToString().Trim());
+    }
+
     [Fact]
     public async Task Without_the_service_it_says_so_at_once()
     {
@@ -109,6 +157,17 @@ public sealed class ControlCommandTests : IAsyncDisposable
 
     private static (string Method, int Id, bool Paused) Paused((string Method, JsonNode? Parameters) asked) =>
         (asked.Method, asked.Parameters!["folderId"]!.GetValue<int>(), asked.Parameters["paused"]!.GetValue<bool>());
+
+    private void Serve(Func<string, JsonNode?, Task<JsonNode?>> answer)
+    {
+        Directory.CreateDirectory(_folder);
+        _server = new IpcServer(SocketPath, (method, parameters, _) =>
+        {
+            lock (_asked) _asked.Add((method, parameters?.DeepClone()));
+            return answer(method, parameters);
+        }, NullLogger.Instance);
+        _server.Start();
+    }
 
     private void Serve(ServiceState state)
     {

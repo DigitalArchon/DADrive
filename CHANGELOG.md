@@ -110,6 +110,11 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **`dadrive pause` and `dadrive resume` said nothing of the folders done when one failed.** A folder that could not
+  be paused stopped the command with its error alone, so what became of the folders before it was not said; and a
+  pause that took the sync engine more than five seconds to carry out was "not answered in time" though it was made.
+  Each folder is now said as it turned out (done, not done and why, or not known), the command ends with an error if
+  any was not done, a pause is given the time the engine has to stop, and one not answered in time is looked at again.
 - **A notice the desktop did not take was never offered again.** Why DA Drive is not syncing, that Proton requires an
   update, that a program waits for your answer, that a file did not open or a rename was refused: each was taken for
   said as soon as it was sent, so one sent while the desktop's notification service was not there (just after login,

@@ -1349,7 +1349,9 @@ The AppImage (or `dadrive`, if you have put it on your path under that name) tak
 
 - `dadrive status`: how syncing stands, and each sync folder, one per line.
 - `dadrive pause [<path>]` and `dadrive resume [<path>]`: every sync folder, or the one the
-  path is in.
+  path is in. Each folder is said as it turned out: paused (or resumed), not, and why, or not
+  known (DA Drive did not answer in time: `dadrive status` says). If any was not, it ends with
+  an error. Resuming lets everything that waited sync, both ways, removals included.
 - `dadrive state [--notify] <path>`: what DA Drive knows of an item (above).
 - `dadrive keep <path>…`, `dadrive free <path>…` and `dadrive auto <path>…`: keep items of a
   folder with files on demand on this computer, free up their space, or take either off (see
