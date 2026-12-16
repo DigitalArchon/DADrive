@@ -50,29 +50,14 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
     /// The folder the choice is kept within, shown as the top: a sync folder, for what is moved out of it nowhere. Null
     /// for the whole Drive.
     /// </param>
-    public async Task StartAsync(Crumb? within = null)
+    public Task StartAsync(Crumb? within = null)
     {
         // Nothing of the last use is shown while the top of the Drive is asked for, or if that fails: what it showed
         // was where the last items went, with the button to move there live.
-        _loading?.Cancel();
         Path.Clear();
-        Folders.Clear();
-        Selected = null;
-        OnPropertyChanged(nameof(CurrentId));
-        OnPropertyChanged(nameof(CurrentName));
-        OnPropertyChanged(nameof(ChosenId));
-        OnPropertyChanged(nameof(ChosenName));
-        try
-        {
-            var root = within ?? new Crumb((await service.CallAsync<string>(Methods.DriveRoot))!, "My files");
-            Path.Clear();
-            Path.Add(root);
-            await LoadAsync();
-        }
-        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
-        {
-            report(ex.Message);
-        }
+        if (within is not null) Path.Add(within);
+
+        return LoadAsync();
     }
 
     [RelayCommand] private Task ComputersAsync() => StartAsync(new Crumb(Methods.Computers, "Computers"));
@@ -100,14 +85,16 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
     private async Task CreateFolderAsync()
     {
         var name = NewFolderName.Trim();
-        if (name.Length == 0)
+        if (name.Length == 0 || CurrentId.Length == 0 || CurrentId == Methods.Computers)
         {
             return;
         }
 
+        var here = _loading;
         try
         {
             var id = await service.CallAsync<string>(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name), DriveViewModel.ChangeLimit);
+            if (here != _loading) return;
             NewFolderName = string.Empty;
             Path.Add(new Crumb(id!, name));
             await LoadAsync();
@@ -120,6 +107,15 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
     private CancellationTokenSource? _loading;
 
+    private void LocationChanged()
+    {
+        OnPropertyChanged(nameof(CurrentId));
+        OnPropertyChanged(nameof(CurrentName));
+        OnPropertyChanged(nameof(IsAtTop));
+        OnPropertyChanged(nameof(ChosenId));
+        OnPropertyChanged(nameof(ChosenName));
+    }
+
     /// <summary>Lists the folders in the folder shown, as they come; a folder left before it is read is let go of.</summary>
     private async Task LoadAsync()
     {
@@ -128,15 +124,20 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
         IsLoading = true;
         Selected = null;
-        OnPropertyChanged(nameof(CurrentId));
-        OnPropertyChanged(nameof(CurrentName));
-        OnPropertyChanged(nameof(IsAtTop));
-        OnPropertyChanged(nameof(ChosenId));
-        OnPropertyChanged(nameof(ChosenName));
+        LocationChanged();
         Folders.Clear();
 
         try
         {
+            // The root lookup belongs to this navigation too. Computers can be opened while it is out.
+            if (Path.Count == 0)
+            {
+                var root = await service.CallAsync<string>(Methods.DriveRoot, cancellationToken: loading.Token);
+                if (loading != _loading) return;
+                Path.Add(new Crumb(root!, "My files"));
+                LocationChanged();
+            }
+
             var problem = await DriveListing.ReadAsync(
                 service,
                 CurrentId,
@@ -156,12 +157,15 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
             if (loading == _loading)
             {
+                // Clearing a bound list clears its selection, including a folder clicked as the pages arrived.
+                var selected = Selected;
                 var sorted = Folders.OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
                 Folders.Clear();
                 foreach (var folder in sorted)
                 {
                     Folders.Add(folder);
                 }
+                Selected = selected;
 
                 if (problem is not null)
                 {

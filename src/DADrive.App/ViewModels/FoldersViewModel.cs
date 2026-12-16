@@ -627,7 +627,7 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     /// <summary>0: not adding; 1: choose the local folder; 2: choose the Drive folder; 3: confirm.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsAdding), nameof(IsStep1), nameof(IsStep2), nameof(IsStep3))]
+    [NotifyPropertyChangedFor(nameof(IsAdding), nameof(IsStep1), nameof(IsStep2), nameof(IsStep3), nameof(RemoteSummary))]
     public partial int Step { get; set; }
 
     [ObservableProperty]
@@ -719,11 +719,16 @@ public sealed partial class FoldersViewModel : PageViewModel
         _ => "2. Choose where it goes on your Drive",
     };
 
+    // Keep the destination being confirmed even if a pending folder creation or listing changes the picker.
+    private FolderRequest? _choice;
+    private string _choiceLabel = string.Empty;
+
     /// <summary>The Drive folder as the last step names it.</summary>
-    public string RemoteSummary => Kind == FolderKind.NewEncrypted ? NewFolderName.Trim() : ChosenLabel;
+    public string RemoteSummary => Kind == FolderKind.NewEncrypted ? NewFolderName.Trim() : IsStep3 ? _choiceLabel : ChosenLabel;
 
     /// <summary>The Drive folder chosen, as it is named beside "Sync with": the whole Drive is said to be that.</summary>
-    public string ChosenLabel => Picker is { IsAtTop: true, HasChosenInList: false } ? "My files (your whole Drive)" : Picker.ChosenName;
+    public string ChosenLabel => Picker is { IsAtTop: true, HasChosenInList: false, CurrentId: not ("" or Methods.Computers) }
+        ? "My files (your whole Drive)" : Picker.ChosenName;
 
     /// <summary>What to do in the list of Drive folders, for the kind of folder being added.</summary>
     public string PickHint => Kind == FolderKind.ExistingEncrypted
@@ -740,6 +745,13 @@ public sealed partial class FoldersViewModel : PageViewModel
     public bool IsStep2 => Step == 2;
 
     public bool IsStep3 => Step == 3;
+
+    partial void OnStepChanged(int value)
+    {
+        if (value == 3) return;
+        _choice = null;
+        _choiceLabel = string.Empty;
+    }
 
     public override void Update(ServiceState state)
     {
@@ -1107,6 +1119,14 @@ public sealed partial class FoldersViewModel : PageViewModel
                 Report("Open a computer and choose or create a folder inside it.");
                 return;
             }
+            if (PicksDriveFolder)
+            {
+                if (Picker.ChosenId.Length == 0) return;
+                _choiceLabel = ChosenLabel;
+                _choice = Kind == FolderKind.ExistingEncrypted
+                    ? new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader)
+                    : new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: string.IsNullOrWhiteSpace(Exclusions) ? null : Exclusions);
+            }
             Step = 3;
             KeptCode = false;
             AsksKeptCode = Kind == FolderKind.NewEncrypted && !Folders.Any(folder => folder.IsEncrypted);
@@ -1115,7 +1135,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 // Nothing to compare: the place is empty, and the service says so when it is not.
                 PreviewProblem = null;
-                PreviewText = $"Included files in \"{DisplayText.Name(ChosenLabel)}\" appear here with their sizes and dates. Nothing is downloaded yet. "
+                PreviewText = $"Included files in \"{DisplayText.Name(RemoteSummary)}\" appear here with their sizes and dates. Nothing is downloaded yet. "
                     + "Opening a file downloads it in full. Large videos can stream in supported formats on compatible systems. Choose Keep on this computer to watch offline. Only included items sync.\n\n"
                     + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
                     + "Showing the folder needs your distribution's fuse3 package.";
@@ -1148,6 +1168,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         1 => LocalPath.Trim().Length > 0,
         2 when Kind == FolderKind.NewEncrypted => NewFolderName.Trim().Length > 0,
         2 when Kind == FolderKind.ExistingEncrypted => HasChosenAnEncryptedFolder,
+        2 => Picker.ChosenId.Length > 0,
         _ => true,
     };
 
@@ -1159,6 +1180,8 @@ public sealed partial class FoldersViewModel : PageViewModel
     [RelayCommand(CanExecute = nameof(CanAddNow))]
     private async Task AddAsync()
     {
+        var choice = _choice;
+        if (PicksDriveFolder && choice is null) return;
         IsBusy = true;
         using var adding = _adding = new CancellationTokenSource();
         try
@@ -1166,8 +1189,8 @@ public sealed partial class FoldersViewModel : PageViewModel
             Func<Task> add = Kind switch
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
-                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand, Exclusions: string.IsNullOrWhiteSpace(Exclusions) ? null : Exclusions), Methods.AddFolderLimit, adding.Token),
+                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, choice, TimeSpan.FromSeconds(120), adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, choice, Methods.AddFolderLimit, adding.Token),
             };
             var kind = Kind;
             var name = NewFolderName.Trim();
@@ -1207,11 +1230,12 @@ public sealed partial class FoldersViewModel : PageViewModel
         PreviewProblem = null;
         CanAdd = false;
         IsBusy = true;
-        var (id, name) = (Picker.ChosenId, Picker.ChosenName);
+        var choice = _choice!;
+        var name = choice.RemoteFolderName;
         try
         {
-            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new FolderRequest(LocalPath.Trim(), id, name, RecoveryHeader), TimeSpan.FromSeconds(90));
-            if (Step != 3 || Picker.ChosenId != id)
+            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, choice, TimeSpan.FromSeconds(90));
+            if (!ReferenceEquals(_choice, choice))
             {
                 return;
             }
@@ -1248,7 +1272,9 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         try
         {
-            var preview = await Service.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(90));
+            var choice = _choice!;
+            var preview = await Service.CallAsync<FolderPreview>(Methods.PreviewFolder, choice, TimeSpan.FromSeconds(90));
+            if (!ReferenceEquals(_choice, choice)) return;
             if (preview!.Problem is { } problem)
             {
                 PreviewProblem = problem;
@@ -1259,7 +1285,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             var local = preview.LocalItems == 0 ? "is empty" : $"has {(preview.LocalCountCapped ? "more than " : string.Empty)}{preview.LocalItems} item{(preview.LocalItems == 1 ? string.Empty : "s")}";
             var remote = preview.RemoteItems == 0 ? "is empty" : $"has {(preview.RemoteCountCapped ? "at least " : string.Empty)}{preview.RemoteItems} item{(preview.RemoteItems == 1 ? string.Empty : "s")} at its top level";
 
-            PreviewText = $"The local folder {local}, and \"{DisplayText.Name(ChosenLabel)}\" on your Drive {remote}. "
+            PreviewText = $"The local folder {local}, and \"{DisplayText.Name(RemoteSummary)}\" on your Drive {remote}. "
                 + (preview.LocalItems > 0 && preview.RemoteItems > 0
                     ? "They will be merged: nothing is deleted on either side. A file that is on both sides and the same is left as it is, and not sent again; where the two differ, both are kept."
                     : "Whatever is on one side will be copied to the other.")
@@ -1267,7 +1293,7 @@ public sealed partial class FoldersViewModel : PageViewModel
                     ? $"\n\n{preview.SameNames} name{(preview.SameNames == 1 ? " is" : "s are")} on both sides already. Before syncing starts, DA Drive compares the files that are on both sides, which means reading each of them here once. Those that are the same stay as they are. Of those that differ both are kept: the one here is renamed, with \"Name clash\" in its name, and uploaded, and the Drive's is downloaded beside it."
                     : string.Empty);
             if (!string.IsNullOrWhiteSpace(Exclusions))
-                PreviewText = $"The local folder {local}, and \"{DisplayText.Name(ChosenLabel)}\" on your Drive {remote}. "
+                PreviewText = $"The local folder {local}, and \"{DisplayText.Name(RemoteSummary)}\" on your Drive {remote}. "
                     + "These counts are before exclusions. Only included items sync in either direction. A name conflict can result in two copies.";
             CanAdd = true;
         }

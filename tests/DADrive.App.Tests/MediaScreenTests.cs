@@ -35,6 +35,53 @@ public sealed class MediaScreenTests
     });
 
     [Fact]
+    public Task A_late_My_files_lookup_cannot_replace_the_computer_folder_chosen_for_sync() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive[Methods.Computers] = [new("pc", Methods.Computers, "Desk", true, null, null)];
+        service.Drive["pc"] = [new("work", "pc", "Work", true, null, null)];
+        var folders = new FoldersViewModel(service, _ => { });
+        folders.StartAddingCommand.Execute(null);
+        folders.LocalPath = "/home/jamie/Work";
+        await folders.NextCommand.ExecuteAsync(null);
+
+        var release = service.Held[Methods.DriveRoot] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = folders.Picker.MyFilesCommand.ExecuteAsync(null);
+        Assert.False(folders.NextCommand.CanExecute(null));
+        await folders.Picker.ComputersCommand.ExecuteAsync(null);
+        Assert.Equal("Computers", folders.ChosenLabel);
+        await folders.Picker.OpenCommand.ExecuteAsync(Assert.Single(folders.Picker.Folders));
+        folders.Picker.Selected = Assert.Single(folders.Picker.Folders);
+        release.TrySetResult();
+        await pending;
+        Assert.Equal("work", folders.Picker.ChosenId);
+        Assert.Equal("Work", folders.ChosenLabel);
+    });
+
+    [Fact]
+    public Task A_folder_created_after_the_preview_cannot_redirect_the_sync() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var folders = new FoldersViewModel(service, _ => { });
+        folders.StartAddingCommand.Execute(null);
+        folders.LocalPath = "/home/jamie/Work";
+        await folders.NextCommand.ExecuteAsync(null);
+        var release = service.Held[Methods.CreateDriveFolder] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folders.Picker.NewFolderName = "Other";
+        var creating = folders.Picker.CreateFolderCommand.ExecuteAsync(null);
+        folders.Picker.Selected = folders.Picker.Folders.First(f => f.Id == "docs");
+        await folders.NextCommand.ExecuteAsync(null);
+        var previewed = Assert.IsType<FolderRequest>(service.Calls.Last(c => c.Method == Methods.PreviewFolder).Parameters);
+        Assert.Equal("docs", previewed.RemoteFolderId);
+
+        release.TrySetResult();
+        await creating;
+        Assert.Equal("Documents", folders.RemoteSummary);
+        await folders.AddCommand.ExecuteAsync(null);
+        Assert.Equal(previewed, Assert.IsType<FolderRequest>(service.Calls.Last(c => c.Method == Methods.AddFolder).Parameters));
+    });
+
+    [Fact]
     public Task Computers_are_shown_read_only_and_my_files_comes_back_where_it_was() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };
