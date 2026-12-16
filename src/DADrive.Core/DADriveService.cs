@@ -981,7 +981,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 OpenFailuresInfo(),
                 archives,
                 _refusedDeletions.Count == 0 ? null : [.. _refusedDeletions],
-                RefusedMovesInfo());
+                RefusedMovesInfo(),
+                KeptCopiesInfo());
         }
     }
 
@@ -4517,6 +4518,18 @@ public sealed partial class DADriveService : IAsyncDisposable
         engine.SkippedChanged += (_, _) => OnChanged();
         engine.ComparingWithDriveChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
+        engine.ActivityChanged += (_, item) =>
+        {
+            // An item of a name the engine made for a copy it keeps: the copy is kept (see KeptCopies).
+            if (item.Status is SyncActivityItemStatus.Succeeded && engine.Kept.Took(item.Name) is { } made)
+            {
+                RecordKeptCopy(folder.Id, item.RelativeParentFolderPath is { Length: > 0 } below ? Path.Combine(below, item.Name) : item.Name, made.Why);
+            }
+        };
+        engine.Kept.Kept += (path, why, _) => RecordKeptCopy(
+            folder.Id,
+            path.StartsWith(folder.LocalPath + "/", StringComparison.Ordinal) ? path[(folder.LocalPath.Length + 1)..] : Path.GetFileName(path),
+            why);
         engine.FileMatched += (path, size, unchanged) => RecordMatched(folder.Id, path, size, unchanged);
         engine.WatchingProblem += (_, problem) =>
         {

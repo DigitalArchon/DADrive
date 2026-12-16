@@ -83,6 +83,14 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
             here.Where(f => f.Key.Contains("Name clash", StringComparison.Ordinal)).Select(f => f.Value).Order());
         Assert.Equal("made on the second computer", Snapshot(first)["only here.txt"]);
 
+        // And listed as kept, from what the engine did (review of 16 December, B4): where each is, and why.
+        await B.WaitUntilAsync(() => b.GetState().KeptCopies?.Count == 2, "the two copies listed as kept");
+        Assert.Equal(
+            here.Keys.Where(k => k.Contains("Name clash", StringComparison.Ordinal)).Order(StringComparer.Ordinal),
+            b.GetState().KeptCopies!.Select(k => k.Path).Order(StringComparer.Ordinal));
+        Assert.All(b.GetState().KeptCopies!, k => Assert.Equal(("name clash", b.GetState().Folders.Single().Id), (k.Why, k.FolderId)));
+        Assert.Null(a.GetState().KeptCopies);
+
         // What was sent: the file that was only here and the two copies; what came down: the one only on the Drive and
         // the Drive's two. Not the 300 kB scan, nor anything else of the archive. (The two computers' requests are
         // counted together: the first one fetched the three that the second sent.)

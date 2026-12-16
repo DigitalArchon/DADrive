@@ -1269,6 +1269,14 @@ kept: one under its own name and one renamed. Nothing is overwritten.
   were changed, you put them back where they were yourself.
 - **Two names of one file** (an edit on one side, a rename on the other) are both applied.
 
+**The copies kept are listed** on their folder's card (Folders page), under "copies kept under
+new names": where each is, why it was kept (two items of one name met; removed on one side
+while changed on the other; changed here while the Drive had a newer version) and when.
+DA Drive knows them from what the sync engine did, not from their names: a file of yours
+whose name only looks like one is not listed. Compare each with the file of its own name,
+keep what you want and delete the rest: DA Drive deletes neither. The list starts afresh
+when DA Drive starts.
+
 **After a kill or a power cut during an upload, the file is still there once.** An upload's
 last step makes the file the one on your Drive; DA Drive then records that it went up. If
 the sync service is killed, or the computer loses power, between those two, the engine does
@@ -2852,6 +2860,8 @@ in numbers. It names no files, no folders and not your account.
       anew elsewhere (a fault of Proton's own: see below).
   43. saying why a file could not be read for its upload, where DA Drive held it (a file held
       as damaged, or still being written): only the kind of failure was passed on.
+  44. telling DA Drive the names it makes for the copies it keeps (a name clash, a delete
+      conflict), so that the copies can be listed from what it did.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;

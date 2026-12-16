@@ -515,6 +515,37 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public double RestorePercent => (Restore?.Progress ?? 0) * 100;
 
+    /// <summary>
+    /// The copies the engine kept in this folder under names of its own (review of 16 December, B4), newest first, one a
+    /// line: where, why and when. Null for none.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasKeptCopies), nameof(KeptCopiesHeader))]
+    public partial string? KeptCopiesText { get; set; }
+
+    public bool HasKeptCopies => KeptCopiesText is not null;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(KeptCopiesHeader))]
+    public partial int KeptCopiesCount { get; set; }
+
+    public string KeptCopiesHeader => KeptCopiesCount == 1 ? "1 copy kept under a new name" : $"{KeptCopiesCount} copies kept under new names";
+
+    internal void SetKeptCopies(IEnumerable<KeptCopyInfo> kept)
+    {
+        var lines = kept.Select(k => $"{DisplayText.Safe(k.Path)}: {WhyKept(k.Why)} ({k.AtUtc.ToLocalTime():g})").ToList();
+        KeptCopiesCount = lines.Count;
+        KeptCopiesText = lines.Count == 0 ? null : string.Join('\n', lines);
+    }
+
+    internal static string WhyKept(string why) => why switch
+    {
+        "name clash" => "two items of this name met, one here and one on the Drive",
+        "delete conflict" => "it was removed on one side while it changed on the other",
+        "edit conflict" => "it changed here while the Drive had a newer version; this is this computer's",
+        _ => why,
+    };
+
     internal void SetRestore(bool historyOn, RestoreInfo? restore)
     {
         HistoryOn = historyOn;
@@ -808,6 +839,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         foreach (var card in Folders)
         {
             card.SetRestore(state.Settings.JournalEnabled, state.Restore is { } restore && restore.FolderId == card.Info.Id ? restore : null);
+            card.SetKeptCopies((state.KeptCopies ?? []).Where(k => k.FolderId == card.Info.Id));
         }
 
         // One whose folder has been taken off the list since: it has no card to be shown on, and is shown by itself,

@@ -226,6 +226,12 @@
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
+                    <Expander Header="{Binding KeptCopiesHeader}" IsVisible="{Binding HasKeptCopies}">
+                      <StackPanel Spacing="6">
+                        <TextBlock Classes="wrap small muted" Text="So that neither of two versions was lost, the sync engine kept one under a new name, beside the other. Compare them, keep what you want, and delete the rest: DA Drive deletes neither. Listed since DA Drive started." />
+                        <TextBlock Classes="wrap small" Text="{Binding KeptCopiesText}" />
+                      </StackPanel>
+                    </Expander>
                     <Expander Header="Left out of sync (as in a .gitignore)" IsVisible="{Binding HasExclusions}">
                       <TextBlock Classes="wrap small" Text="{Binding ExclusionsText}" />
                     </Expander>

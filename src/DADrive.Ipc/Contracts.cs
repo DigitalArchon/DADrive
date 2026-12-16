@@ -340,6 +340,13 @@ public sealed record RefusedMoveInfo(string Path, string Why, bool Link, DateTim
 public sealed record RefusedDeletionInfo(int Items, string Why, DateTime AtUtc);
 
 /// <summary>
+/// A copy Proton's engine kept of an item, in a sync folder, under a name of its own, so that neither of two versions
+/// was lost: where it is (from the sync folder's top), why (<c>name clash</c>, <c>delete conflict</c> or
+/// <c>edit conflict</c>), and when. Known from what the engine did, since the service started.
+/// </summary>
+public sealed record KeptCopyInfo(int FolderId, string Path, string Why, DateTime AtUtc);
+
+/// <summary>
 /// The user's answer for a program held (by its <see cref="HeldProgramInfo.Key"/>, or its name): allowed (its opens go
 /// on) or blocked (refused). Remembered (an app of an earlier version always asked so), by its program file, where it
 /// can be: it is then never held again. Else for this run of it only.
@@ -411,7 +418,8 @@ public sealed record ServiceState(
     IReadOnlyList<OpenFailureInfo>? OpenFailures = null,
     IReadOnlyList<FolderInfo>? Archives = null,
     IReadOnlyList<RefusedDeletionInfo>? RefusedDeletions = null,
-    IReadOnlyList<RefusedMoveInfo>? RefusedMoves = null)
+    IReadOnlyList<RefusedMoveInfo>? RefusedMoves = null,
+    IReadOnlyList<KeptCopyInfo>? KeptCopies = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a

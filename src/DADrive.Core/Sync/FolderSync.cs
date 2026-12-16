@@ -286,6 +286,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public OnDemandStore? OnDemand { get; init; }
 
+    /// <summary>What the engine keeps of this folder under names of its own (conflict copies), told from what it does.</summary>
+    public DADrive.Sync.Linux.FileSystem.KeptCopies Kept { get; } = new();
+
     /// <summary>
     /// Looks at the Drive's change feed as Proton gives it, before anything of DA Drive's leaves a change out: an
     /// encrypted sync folder's own layer passes on only what is that folder's. It may look, and must pass on all of it.
@@ -455,7 +458,7 @@ public sealed class FolderSync : IAsyncDisposable
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
-            new LinuxFileSystemClientFactory(_folder.Encrypted ? nothing : DesktopThumbnailer.Instance, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId, OnDemand),
+            new LinuxFileSystemClientFactory(_folder.Encrypted ? nothing : DesktopThumbnailer.Instance, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId, OnDemand) { Kept = Kept },
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,
@@ -606,6 +609,7 @@ public sealed class FolderSync : IAsyncDisposable
             none)
         {
             Exclude = watching.Exclude,
+            KeptCopyNamed = (own, made, nameClash) => Kept.Named(own, made, nameClash ? DADrive.Sync.Linux.FileSystem.KeptCopyWhy.NameClash : DADrive.Sync.Linux.FileSystem.KeptCopyWhy.DeleteConflict),
             // Only path rules can change for a child whose immediate name and parent stayed the same.
             ExcludedByParentMove = rules?.HasPathRules == true
                 ? path => Interlocked.CompareExchange(ref _excludedExample, path, null)

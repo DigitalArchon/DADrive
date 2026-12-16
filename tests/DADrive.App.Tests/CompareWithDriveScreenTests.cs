@@ -13,6 +13,45 @@ namespace DADrive.App.Tests;
 /// </summary>
 public sealed class CompareWithDriveScreenTests
 {
+    /// <summary>
+    /// Review of 16 December, B4: the copies the sync engine kept under new names (a name clash, a delete conflict, an
+    /// edit conflict) were said nowhere: they are listed on their folder's card, with why and when, and nothing else
+    /// is done with them.
+    /// </summary>
+    [Fact]
+    public Task A_folders_card_lists_the_copies_kept_under_new_names() => Headless.RunAsync(async () =>
+    {
+        var at = new DateTime(2026, 12, 16, 9, 30, 0, DateTimeKind.Utc);
+        var service = new FakeService
+        {
+            State = FakeService.Busy() with
+            {
+                KeptCopies =
+                [
+                    new KeptCopyInfo(1, "Taxes/2026 (# Edit conflict 2026-12-16 ABC1C #).ods", "edit conflict", at.AddMinutes(5)),
+                    new KeptCopyInfo(1, "notes (# Name clash 2026-12-16 XYZ9C #).md", "name clash", at),
+                    new KeptCopyInfo(9, "elsewhere.txt", "delete conflict", at),
+                ],
+            },
+        };
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+        Headless.Settle();
+
+        var card = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        Assert.True(card.HasKeptCopies);
+        Assert.Equal("2 copies kept under new names", card.KeptCopiesHeader);
+        Assert.Equal(
+            [
+                $"Taxes/2026 (# Edit conflict 2026-12-16 ABC1C #).ods: it changed here while the Drive had a newer version; this is this computer's ({at.AddMinutes(5).ToLocalTime():g})",
+                $"notes (# Name clash 2026-12-16 XYZ9C #).md: two items of this name met, one here and one on the Drive ({at.ToLocalTime():g})",
+            ],
+            card.KeptCopiesText!.Split('\n'));
+        Assert.All(model.Folders.Folders.Where(f => f.Info.Id != 1), f => Assert.False(f.HasKeptCopies));
+        Headless.Screenshot(window, "08e-folders-kept-copies");
+        await Task.CompletedTask;
+    });
+
     [Fact]
     public Task A_folders_card_compares_it_with_the_Drive_and_says_so_while_it_runs() => Headless.RunAsync(async () =>
     {

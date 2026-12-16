@@ -281,6 +281,17 @@ internal sealed class EngineHarness : IAsyncDisposable
             OnDemand = OnDemand,
         };
 
+        // What the service does: a copy is kept once the engine reports an item of a name it made for one, or keeps
+        // this computer's version beside a download.
+        sync.Kept.Kept += (path, why, _) => NoteKept(path.StartsWith(LocalRoot + "/", StringComparison.Ordinal) ? path[(LocalRoot.Length + 1)..] : path, why);
+        sync.ActivityChanged += (_, item) =>
+        {
+            if (item.Status is SyncActivityItemStatus.Succeeded && sync.Kept.Took(item.Name) is { } made)
+            {
+                NoteKept(item.RelativeParentFolderPath is { Length: > 0 } below ? Path.Combine(below, item.Name) : item.Name, made.Why);
+            }
+        };
+
         sync.RootGone += (_, _) =>
         {
             lock (RootsReportedDeleted)
@@ -295,6 +306,17 @@ internal sealed class EngineHarness : IAsyncDisposable
         }
 
         _sync = sync;
+    }
+
+    /// <summary>The copies the engine kept under names of its own, as the service lists them: where (from the top), and why.</summary>
+    public List<(string Path, KeptCopyWhy Why)> KeptCopies { get; } = [];
+
+    private void NoteKept(string path, KeptCopyWhy why)
+    {
+        lock (KeptCopies)
+        {
+            KeptCopies.Add((path, why));
+        }
     }
 
     /// <summary>

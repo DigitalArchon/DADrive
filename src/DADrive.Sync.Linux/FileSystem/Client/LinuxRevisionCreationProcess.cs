@@ -86,6 +86,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     /// <summary>The sync folder's shared state: a file held for a program writing it is noted there (see Writers).</summary>
     public WatchingState? Watching { get; init; }
 
+    /// <summary>Told when this computer's version is kept beside the download, as the engine asked (an edit conflict).</summary>
+    public KeptCopies? Kept { get; init; }
+
     /// <summary>Where a replaced file is said to have been, in the Trash: in a folder with files on demand, its place on the mount.</summary>
     public Func<string, string>? TrashedPath { get; init; }
 
@@ -315,6 +318,8 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
                 throw Errors.Map(new LinuxIoException(errno, "rename"), FileInfo.Id);
             }
+
+            Kept?.KeptHere(Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(FileInfo.Path)) ?? string.Empty, backupName), _finalName);
 
             return;
         }

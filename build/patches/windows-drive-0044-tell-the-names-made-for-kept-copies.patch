@@ -1,0 +1,60 @@
+# DA Drive: the names the engine makes for the copies it keeps are told, so that the copies can be listed.
+#
+# When two items of one name meet (a name clash), or an item is removed on one side while changed on the other, or is
+# left alone in a folder removed on the other side (moved to the top of the sync folder), Proton's engine keeps it
+# under a name it makes: "… (# Name clash … #)", "… (# Delete conflict … #)". Nothing says so but the name, and a
+# name can be anyone's. DA Drive lists the copies kept (Folders page), from what the engine does: SyncAgentFactory
+# gets an optional KeptCopyNamed, told each name made by those two name factories with the item's own name and which
+# it was. DA Drive takes the copy for kept once the engine reports an item of that name. (An edit conflict's copy is
+# made by DA Drive's own file layer, as the backup Proton's engine asks for, and is told from there.)
+#
+# Unset, nothing changes. Proton has nothing of the kind: when moving to a newer engine, port it as it is (the
+# DADrive.Sync.EngineTests ConflictTests, "a name clash on a long name", and SeedingTests say whether it works).
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgentFactory.cs
+@@ -31,6 +31,13 @@
+     /// <summary>DA Drive: set only for path-dependent rules, to report a local item left out by a parent move.</summary>
+     public Action<string>? ExcludedByParentMove { get; init; }
+ 
++    /// <summary>
++    /// DA Drive: told each name the engine makes for an item it keeps under a new name, with the item's own name and
++    /// whether it was a name clash (else a delete conflict, or an item moved to the top of the sync folder). The name is
++    /// made before the rename is done: the item is known to be kept once the engine reports an item of that name.
++    /// </summary>
++    public Action<string, string, bool>? KeptCopyNamed { get; init; }
++
+     private const string NameClashConflictNamePattern = "{OriginalName} (# Name clash {CurrentDate} {RandomSuffix}C #){.Extension}";
+     private const string DeleteConflictNamePattern = "{OriginalName} (# Delete conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
+     private const string EditConflictNamePattern = "{OriginalName} (# Edit conflict {CurrentDate} {RandomSuffix}C #){.Extension}";
+@@ -231,8 +238,8 @@
+             syncEngineDatabase,
+             identitySource,
+             new ConcurrentIdentitySource(),
+-            new FileNameFactory<long>(NameClashConflictNamePattern),
+-            new FileNameFactory<long>(DeleteConflictNamePattern),
++            Telling(new FileNameFactory<long>(NameClashConflictNamePattern), nameClash: true),
++            Telling(new FileNameFactory<long>(DeleteConflictNamePattern), nameClash: false),
+             new FileNameFactory<long>(TempUniqueNamePattern),
+             serialScheduler);
+ 
+@@ -267,4 +274,19 @@
+             _errorCounter,
+             _loggerFactory.CreateLogger<SyncAgent>());
+     }
++
++    /// <summary>DA Drive: a name factory for kept copies that tells <see cref="KeptCopyNamed"/> each name it makes.</summary>
++    private IFileNameFactory<long> Telling(IFileNameFactory<long> names, bool nameClash) =>
++        KeptCopyNamed is { } told ? new TellingNameFactory(names, (own, made) => told(own, made, nameClash)) : names;
++
++    private sealed class TellingNameFactory(IFileNameFactory<long> names, Action<string, string> told) : IFileNameFactory<long>
++    {
++        public string GetName(Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.IFileSystemNodeModel<long> nodeModel)
++        {
++            var made = names.GetName(nodeModel);
++            told(nodeModel.Name, made);
++
++            return made;
++        }
++    }
+ }

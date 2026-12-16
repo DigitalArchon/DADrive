@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using DADrive.Sync.Linux.FileSystem;
 
 namespace DADrive.Sync.EngineTests;
 
@@ -29,6 +30,11 @@ public class ConflictTests : EngineScenario
         Assert.Contains("edited on this computer", local.Values);
         Assert.Contains("edited on another device", local.Values);
         Assert.DoesNotContain("edited on this computer", h.Drive.TrashSnapshot().Values);
+
+        // Listed as kept, from what the engine did (review of 16 December, B4): this computer's version, beside the Drive's.
+        var kept = local.Single(f => f.Value == "edited on this computer").Key;
+        Assert.Contains((kept, KeptCopyWhy.EditConflict), h.KeptCopies);
+        Assert.DoesNotContain(h.KeptCopies, k => k.Path == "report.txt");
     }
 
     /// <summary>
@@ -58,6 +64,9 @@ public class ConflictTests : EngineScenario
         Assert.Contains("made on this computer", local.Values);
         Assert.Contains("made on another device", local.Values);
         Assert.All(local.Keys, key => Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(key), 1, 255));
+
+        // Listed as kept, from what the engine did (review of 16 December, B4): the one renamed, and only it.
+        Assert.Equal([(local.Keys.Single(k => k != name), KeptCopyWhy.NameClash)], h.KeptCopies.Distinct());
     }
 
     [Fact]

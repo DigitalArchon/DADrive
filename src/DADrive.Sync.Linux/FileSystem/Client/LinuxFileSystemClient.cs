@@ -65,6 +65,9 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
     /// The file system the sync folder was set up on (its f_fsid), 0 if not known. With the sync folder's file ID, what
     /// is at its path is checked to be the folder each time it is opened: see <see cref="OpenSyncRoot"/>.
     /// </param>
+    /// <summary>Told of the copies the engine keeps here under names of its own (see <see cref="KeptCopies"/>).</summary>
+    public KeptCopies? Kept { get; init; }
+
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -925,6 +928,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             {
                 TrashedPath = _onDemand is null ? null : TrashedPath,
                 Watching = _watchingState,
+                Kept = Kept,
             };
         }
         catch

@@ -16,6 +16,10 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Added
 
+- **The copies the sync engine keeps are listed.** When two versions of an item meet (two of one name, a removal on
+  one side and a change on the other, an edit here while the Drive had a newer one), the engine keeps both, one
+  under a new name. Each folder's card on the Folders page now lists those copies, with why and when, known from what
+  the engine did rather than from names (engine patch 44). DA Drive deletes neither copy.
 - **A copy of a folder as it was, without the Drive history**: on the Drive page, **A copy as it was…** makes a
   copy of a folder of your Drive as it was at a day and time you choose, in a folder on this computer, from the
   versions and the trash Proton itself keeps. It needs no Drive history and no sync folder, so it works on any

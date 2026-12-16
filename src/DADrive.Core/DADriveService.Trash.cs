@@ -338,6 +338,35 @@ public sealed partial class DADriveService
     /// </summary>
     private readonly List<RefusedDeletionInfo> _refusedDeletions = [];
 
+    /// <summary>The copies the engine kept under names of its own, newest first (<see cref="KeptCopyInfo"/>). Guarded by <see cref="_lock"/>.</summary>
+    private readonly List<KeptCopyInfo> _keptCopies = [];
+
+    private void RecordKeptCopy(int folderId, string path, DADrive.Sync.Linux.FileSystem.KeptCopyWhy why)
+    {
+        _logger.LogInformation("The engine kept a copy under a name of its own ({Why})", why);
+        lock (_lock)
+        {
+            var at = DateTime.UtcNow;
+            _keptCopies.RemoveAll(k => k.FolderId == folderId && k.Path == path);
+            _keptCopies.Insert(0, new KeptCopyInfo(folderId, path, why switch
+            {
+                DADrive.Sync.Linux.FileSystem.KeptCopyWhy.NameClash => "name clash",
+                DADrive.Sync.Linux.FileSystem.KeptCopyWhy.DeleteConflict => "delete conflict",
+                _ => "edit conflict",
+            }, at));
+            if (_keptCopies.Count > ServiceState.ListedAtMost)
+            {
+                _keptCopies.RemoveAt(_keptCopies.Count - 1);
+            }
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>The copies kept in the sync folders there are now. Under <see cref="_lock"/>.</summary>
+    private IReadOnlyList<KeptCopyInfo>? KeptCopiesInfo() =>
+        _keptCopies.Count == 0 ? null : _keptCopies.Where(k => _folders.Folders.Any(f => f.Id == k.FolderId)).ToList() is { Count: > 0 } kept ? kept : null;
+
     /// <summary>The most refused requests kept (<see cref="_refusedDeletions"/>).</summary>
     internal const int RefusedDeletionsKept = 5;
 

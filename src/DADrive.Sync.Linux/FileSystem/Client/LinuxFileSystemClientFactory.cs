@@ -60,9 +60,12 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         _loggerFactory = loggerFactory;
     }
 
+    /// <summary>Told of the copies the engine keeps here under names of its own.</summary>
+    public KeptCopies? Kept { get; init; }
+
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId) { Kept = Kept };
     }
 
     /// <summary>The client for a folder with files on demand: DA Drive's store of it, which its mount shows (see OnDemandStore).</summary>
@@ -73,7 +76,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
             throw new NotSupportedException("This sync folder is not one with files on demand");
         }
 
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId, _onDemand);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath, _watchingState, _syncRootFileSystemId, _onDemand) { Kept = Kept };
     }
 
     public IPhotoFileSystemClient<long> CreatePhotoClient()
