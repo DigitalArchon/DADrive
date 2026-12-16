@@ -14,7 +14,7 @@ namespace DADrive.Sync.Linux.FileSystem;
 internal sealed class SkippedEntries
 {
     /// <summary>The most folders kept track of; a tree with more such folders is described by those.</summary>
-    private const int FoldersKept = 1000;
+    internal const int FoldersKept = 1000;
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere, int Links, int Temporaries, int Excluded)> _byFolder = new(StringComparer.Ordinal);
@@ -64,6 +64,16 @@ internal sealed class SkippedEntries
             }
             else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || was.Links != links || was.Temporaries != temporaries || was.Excluded != excluded || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
             {
+                // What should be synced and is not comes before what is left out on purpose: with no room left, a folder
+                // that holds only the latter is forgotten to make room. Counts of what the folder's rules exclude, kept
+                // for every folder with one, could otherwise fill the room and leave a folder that cannot be read unsaid
+                // (review of 16 December).
+                if (was.Unreadable is null && _byFolder.Count >= FoldersKept && (unreadable.Count > 0 || badNames > 0 || elsewhere.Count > 0)
+                    && _byFolder.FirstOrDefault(f => f.Value.Unreadable.Length == 0 && f.Value.BadNames == 0 && f.Value.Elsewhere.Length == 0).Key is { } onPurposeOnly)
+                {
+                    _byFolder.Remove(onPurposeOnly);
+                }
+
                 if (was.Unreadable is not null || _byFolder.Count < FoldersKept)
                 {
                     _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)], links, temporaries, excluded);
