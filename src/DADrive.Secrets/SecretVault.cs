@@ -321,6 +321,9 @@ public sealed class SecretVault
             }))
             {
                 created = true;
+                // UnixCreateMode is filtered by the process umask. Keep vault items readable and
+                // writable by their owner even then, using the file we just created.
+                File.SetUnixFileMode(stream.SafeFileHandle, PrivateFile);
                 stream.Write(output);
                 stream.Flush(flushToDisk: true);
             }
