@@ -41,8 +41,12 @@ internal static class BackgroundTray
             try
             {
                 using var tray = await StatusNotifier.RegisterAsync(quit => instance.Request(new(AskToQuit: quit)));
+
+                // What each status message left behind is given back once they stop coming for a while.
+                using var memory = new QuietMemory();
                 void Refresh(object? sender, EventArgs e)
                 {
+                    memory.Touch();
                     tray.Update(Describe(service), Badge(service));
                     if (service.State is { } state)
                         DesktopNotices.Current.Update(state, SessionDesktop.NotifyAsync, SessionDesktop.NotifyAsync);
