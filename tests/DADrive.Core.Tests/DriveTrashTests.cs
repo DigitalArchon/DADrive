@@ -13,24 +13,19 @@ internal static class TrashListing
     public static async Task<string> PlaceAsync(DADriveService service, DriveItemInfo item, CancellationToken cancellationToken) =>
         string.Join('/', (await service.DrivePathAsync(item.ParentId, cancellationToken)).Folders.Select(f => f.Name));
 
-    public static async Task<IReadOnlyList<DriveItemInfo>> ReadAsync(DADriveService service, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<DriveItemInfo>> ReadAsync(DADriveService service, CancellationToken cancellationToken, string? expectedProblem = null)
     {
         var listing = service.StartTrashListing();
         var items = new List<DriveItemInfo>();
         while (true)
         {
-            var page = service.ListingPage(listing, items.Count);
+            var page = await service.ListingPageAsync(listing, items.Count, cancellationToken);
             items.AddRange(page.Items);
             if (page.Done)
             {
-                Assert.Null(page.Problem);
+                Assert.Equal(expectedProblem, page.Problem);
 
                 return items;
-            }
-
-            if (page.Items.Count == 0)
-            {
-                await Task.Delay(20, cancellationToken);
             }
         }
     }
@@ -381,7 +376,7 @@ public sealed class DriveTrashTests : IDisposable
 
         _drive.Proton.Drive.TrashPageSize = 3;
         _drive.Proton.Drive.TrashNeverPages = neverPages;
-        var trash = await TrashListing.ReadAsync(service, Ct);
+        var trash = await TrashListing.ReadAsync(service, Ct, neverPages ? ProtonDriveTrash.NotWholeText : null);
 
         // Paged: all seven, each once. Never paged: the first page, once, and then it ends.
         Assert.Equal(trash.Count, trash.Select(i => i.Id).Distinct().Count());
@@ -405,28 +400,7 @@ public sealed class DriveTrashTests : IDisposable
 
         _drive.Proton.Drive.TrashNeverPages = true;
         _drive.Proton.Drive.TrashSaidTimes = Backend.ProtonAccount.ProtonDriveTrash.TrashPageSize + 1;
-        var listing = service.StartTrashListing();
-        var items = new List<DriveItemInfo>();
-        string? problem;
-        while (true)
-        {
-            var page = service.ListingPage(listing, items.Count);
-            items.AddRange(page.Items);
-            if (page.Done)
-            {
-                problem = page.Problem;
-
-                break;
-            }
-
-            if (page.Items.Count == 0)
-            {
-                await Task.Delay(20, Ct);
-            }
-        }
-
-        Assert.Single(items);
-        Assert.Equal(Backend.ProtonAccount.ProtonDriveTrash.NotWholeText, problem);
+        Assert.Single(await TrashListing.ReadAsync(service, Ct, ProtonDriveTrash.NotWholeText));
         Assert.Empty(_drive.Proton.Unexpected);
     }
 

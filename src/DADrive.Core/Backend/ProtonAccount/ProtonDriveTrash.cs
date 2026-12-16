@@ -75,6 +75,7 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             // Of this account's Drive only, whatever the list says.
             if (!NodeUid.TryParse($"{volumeId}~{id}", out var parsed) || parsed is not { } uid || IdOf(uid) != id)
             {
+                cut.Value = true;
                 continue;
             }
 
@@ -97,10 +98,8 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             yield return node;
         }
 
-        // A page held more than was asked for: what it held beyond that was not taken, and the pages after it would
-        // not follow on from where it was cut. What was taken is listed, and the user is told that it is not all: the
-        // rest of the page was dropped without a word, and the trash shown as if it were whole (second review of 10
-        // December).
+        // Flush even a short final batch before reporting the incomplete listing. The Drive page can show
+        // what was read, but a recovery or an "Empty the trash" request needs the entire list.
         if (cut.Value)
         {
             throw new DADrive.Ipc.ServiceException(NotWholeText);
@@ -108,11 +107,11 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     }
 
     /// <summary>
-    /// What the user is told when Proton lists more of the trash in one answer than was asked for: on the Drive page,
+    /// What the user is told when the trash listing is incomplete: on the Drive page,
     /// under what was read of the trash; and where the whole trash must be known (putting a folder back), in place of
     /// going on with part of it.
     /// </summary>
-    internal const string NotWholeText = "Proton listed more of the trash at once than DA Drive asked for, so not all of it could be read. Proton's own app or website shows the whole trash.";
+    internal const string NotWholeText = "DA Drive could not read the whole trash from Proton. Try again or check the trash in Proton's web app.";
 
     /// <summary>How many items one page of the trash's listing is asked for: the page size Proton's API uses elsewhere.</summary>
     internal const int TrashPageSize = 150;
@@ -123,7 +122,7 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     /// ends at an empty page, as Proton's own client does, and also at a page that brings nothing new: a server that
     /// does not page (or says the same again and again) ends the listing, and does not keep it going for ever.
     /// </summary>
-    /// <param name="cut">Set if a page held more than was asked for: the listing ends with that page, and is not whole.</param>
+    /// <param name="cut">Set if paging failed, an ID was unreadable or a limit cut the list short.</param>
     private async IAsyncEnumerable<string> EnumerateIdsAsync(StrongBox<bool> cut, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
@@ -162,7 +161,11 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                     break;
                 }
 
-                if (link.ValueKind == JsonValueKind.String && link.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
+                if (link.ValueKind != JsonValueKind.String || link.GetString() is not { Length: > 0 and <= LongestId } id)
+                {
+                    cut.Value = true;
+                }
+                else if (seen.Add(id))
                 {
                     fresh.Add(id);
                 }
@@ -170,6 +173,9 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
 
             if (fresh.Count == 0)
             {
+                // Only an empty page proves that the list ended. A repeated first page used to
+                // look like a complete trash, even with other recoverable files still unseen.
+                if (taken != 0) cut.Value = true;
                 yield break;
             }
 
@@ -183,6 +189,8 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                 yield break;
             }
         }
+
+        cut.Value = true;
     }
 
     public Task<IReadOnlyList<(string Id, Exception Error)>> RestoreAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
