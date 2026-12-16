@@ -264,6 +264,27 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal(0, new FileInfo(Path.Combine(store, "unread.txt")).Length);
     }
 
+    /// <summary>
+    /// The budget for downloads is kept by the service's maintenance pass, once something changed in a store (review of
+    /// 16 December: nothing showed it end to end once the pass took it over). From a file read to its download freed,
+    /// with nobody asking; read again, it is downloaded again.
+    /// </summary>
+    [Fact]
+    public async Task Over_the_budget_a_folders_downloads_are_freed_by_themselves_once_closed()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        _drive.Options = options => options with { TrimAfterQuiet = TimeSpan.FromMilliseconds(400) };
+        await using var service = await _drive.StartServiceAsync();
+        service.CacheCheckEvery = TimeSpan.Zero;
+        service.CacheBudgetBytes = () => 1;
+        await service.UpdateSettingsAsync(service.GetState().Settings with { CacheGiB = 1 }, Ct);
+        var (shown, id) = await SetUpWithOneFileReadAsync(service);
+        var stored = Path.Combine(_drive.Paths.OnDemandStoreOf(id), "read.txt");
+        await _drive.WaitUntilAsync(() => new FileInfo(stored).Length == 0, "the download freed by itself");
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
     [Fact]
     public async Task A_cache_limit_respects_open_handles_and_the_next_open_downloads_the_original_again()
     {

@@ -15,10 +15,18 @@ public sealed partial class DADriveService
     private long _lastCacheCheck = System.Diagnostics.Stopwatch.GetTimestamp();
     private Task _cacheCheck = Task.CompletedTask;
 
+    /// <summary>How often stores whose downloads changed are looked at by themselves: five minutes; a test sets it shorter.</summary>
+    internal TimeSpan CacheCheckEvery { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>The budget the automatic look keeps to, in bytes: the setting's, unless a test gives a smaller one.</summary>
+    internal Func<long>? CacheBudgetBytes { get; set; }
+
+    private long CacheBudget() => CacheBudgetBytes?.Invoke() ?? (long)_settings.CacheGiB << 30;
+
     private void CheckChangedCaches(CancellationToken token)
     {
         if (_settings.CacheGiB == 0 || !_cacheCheck.IsCompleted ||
-            System.Diagnostics.Stopwatch.GetElapsedTime(_lastCacheCheck) < TimeSpan.FromMinutes(5)) return;
+            System.Diagnostics.Stopwatch.GetElapsedTime(_lastCacheCheck) < CacheCheckEvery) return;
         _lastCacheCheck = System.Diagnostics.Stopwatch.GetTimestamp();
         List<(int Id, OnDemandStore Store)>? changed = null;
         lock (_lock)
@@ -36,7 +44,7 @@ public sealed partial class DADriveService
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var usage = ScanCache(id, () => (long)_settings.CacheGiB << 30, trim: true, inventory: false, token);
+                    var usage = ScanCache(id, CacheBudget, trim: true, inventory: false, token);
                     // Busy, interrupted or still over budget (for example a file is open).
                     if (usage is null || usage.ManagedBytes > usage.TargetBytes) store.CacheChanged();
                     if (usage is { FreedBytes: > 0 })
