@@ -150,6 +150,43 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         await Assert.ThrowsAsync<IOException>(() => RandomAccess.ReadAsync(handle, bytes, Block, Ct).AsTask());
     }
 
+    /// <summary>
+    /// A seek past a read-ahead still on its way stops that request and plays on from the new place. Proton's own code
+    /// has to report the stop as a cancellation for that, or the playback ends: the read-ahead's first test (16 December)
+    /// used a stand-in for it, so the review of that day could not tell.
+    /// </summary>
+    [Fact]
+    public async Task A_seek_past_a_read_ahead_still_on_its_way_stops_it_and_plays_on()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var movie = await MountAsync(service);
+        using var handle = File.OpenHandle(movie.Path);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = 0;
+        try
+        {
+            Drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs/", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref held, 1) == 0 ? never.Task : null;
+            var bytes = new byte[64 * 1024];
+            for (long at = 0; at <= Block / 2; at += bytes.Length)
+            {
+                Assert.Equal(bytes.Length, await RandomAccess.ReadAsync(handle, bytes, at, Ct));
+            }
+            await Drive.WaitUntilAsync(() => Volatile.Read(ref held) == 1, "the read-ahead on its way");
+
+            Assert.Equal(bytes.Length, await RandomAccess.ReadAsync(handle, bytes, 2 * Block + 5, Ct));
+            Assert.Equal(movie.Bytes.AsSpan(2 * Block + 5, bytes.Length).ToArray(), bytes);
+            Assert.Contains(Drive.Proton.StoppedWhileHeld, path => path.StartsWith("/storage/blobs/", StringComparison.Ordinal));
+            Assert.Equal(bytes.Length, await RandomAccess.ReadAsync(handle, bytes, Block + 5, Ct));
+            Assert.Equal(movie.Bytes.AsSpan(Block + 5, bytes.Length).ToArray(), bytes);
+        }
+        finally
+        {
+            Drive.Proton.HoldAnswer = null;
+            never.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task A_sequential_copy_reads_each_blob_once_and_keeping_the_file_makes_a_whole_local_copy()
     {
