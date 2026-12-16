@@ -155,6 +155,25 @@ internal sealed class VideoReader(ProtonDriveClient.VerifiedMedia media, ReadOnl
             if (header.IndexOf("matroska"u8) >= 0 || header.IndexOf("webm"u8) >= 0) return "matroska";
         }
 
-        return bytes.Length > 376 && bytes[0] == 0x47 && bytes[188] == 0x47 && bytes[376] == 0x47 ? "mpegts" : null;
+        return IsTransportStream(bytes) ? "mpegts" : null;
+    }
+
+    internal static bool IsTransportStream(ReadOnlySpan<byte> bytes)
+    {
+        // Check a run of 188-byte packets. In addition to the sync byte, each header
+        // must advertise a payload, an adaptation field or both. Plain text can contain
+        // a 'G' at every packet boundary too.
+        const int packet = 188;
+        const int packets = 5;
+        if (bytes.Length < packet * packets) return false;
+        for (var start = 0; start < packet * packets; start += packet)
+        {
+            if (bytes[start] != 0x47) return false;
+            var control = bytes[start + 3] & 0x30;
+            if (control == 0 || (control == 0x20 && bytes[start + 4] != 183) || (control == 0x30 && bytes[start + 4] > 182))
+                return false;
+        }
+
+        return true;
     }
 }

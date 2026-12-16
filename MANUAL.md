@@ -392,6 +392,9 @@ on this computer, stays the default.
   online-only video of more than 4 MiB to read it (a name ending in .mp4, .m4v,
   .mov, .mkv, .webm or .ts), DA Drive verifies the signed manifest and fetches
   just the blocks the program needs, so a player can start at once and seek.
+  For .ts, DA Drive also checks the first verified block for MPEG transport
+  stream packets. A TypeScript or translation file downloads in full as usual.
+  If verification fails, the open fails.
   DA Drive reads ahead during sequential reads and checks each block before
   handing any bytes of that block to the program. A failed later read gives
   the program an error. It may already have read earlier, verified blocks.

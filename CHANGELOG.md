@@ -110,6 +110,8 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- Files on demand check the contents of .ts files before streaming them.
+  TypeScript and translation files download in full when opened.
 - Recovery from an earlier copy respects folder exclusions. A folder containing
   excluded local items stays in place. The folder card counts local exclusions.
 - Files on demand protect excluded files during moves, cache cleanup and removal

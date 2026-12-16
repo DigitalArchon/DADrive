@@ -146,6 +146,17 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
     }
 
     [Fact]
+    public async Task An_ambiguous_extension_does_not_fall_back_to_download_when_verification_fails()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var item = await MountAsync(service, VideoReaderTests.TransportStream(Block + 188), "broadcast.ts");
+        var blocks = Server.Find(item.Id)!.Active!.Blocks;
+        Server.ReplaceBlob(blocks[1].BlobId, Server.Blob(blocks[2].BlobId));
+        Assert.Throws<IOException>(() => File.OpenHandle(item.Path));
+        Assert.Equal(0, new FileInfo(item.Stored).Length);
+    }
+
+    [Fact]
     public async Task Replaced_block_ends_even_cached_reads()
     {
         await using var service = await Drive.StartServiceAsync();
@@ -214,6 +225,23 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         await Drive.WaitUntilAsync(
             async () => (await service.ItemStatesAsync(Path.GetDirectoryName(archive.Path)!, Ct)).Items["sample.zip"].Availability == "here",
             "the file marked as on this computer");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_ambiguous_extension_streams_only_verified_transport_streams(bool video)
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var data = video ? VideoReaderTests.TransportStream(Block + 188) : new byte[Block + 188];
+        if (!video) "export const message = 'hello';"u8.CopyTo(data);
+        var item = await MountAsync(service, data, video ? "broadcast.TS" : "module.ts");
+        using var handle = File.OpenHandle(item.Path);
+        var bytes = new byte[32];
+        Assert.Equal(bytes.Length, await RandomAccess.ReadAsync(handle, bytes, 0, Ct));
+        Assert.Equal(data[..bytes.Length], bytes);
+        if (video) Assert.Equal(0, new FileInfo(item.Stored).Length);
+        else Assert.Equal(data, await File.ReadAllBytesAsync(item.Stored, Ct));
     }
 
     /// <summary>

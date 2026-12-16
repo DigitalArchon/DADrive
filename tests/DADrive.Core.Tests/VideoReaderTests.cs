@@ -97,8 +97,33 @@ public sealed class VideoReaderTests : HostileServerTestsBase
     {
         Assert.Null(VideoReader.Identify("#EXTM3U\n"u8));
         Assert.Equal("matroska", VideoReader.Identify([0x1a,0x45,0xdf,0xa3,.. "webm"u8]));
-        var ts = new byte[377];
-        ts[0] = ts[188] = ts[376] = 0x47;
+    }
+
+    [Fact]
+    public void Transport_streams_need_consistent_packet_headers()
+    {
+        Assert.False(VideoReader.IsTransportStream("export const value = 42;"u8));
+        Assert.False(VideoReader.IsTransportStream(Enumerable.Repeat((byte)'G', 188 * 5).ToArray()));
+        var ts = TransportStream(188 * 5);
         Assert.Equal("mpegts", VideoReader.Identify(ts));
+        ts[3] = 0x30;
+        ts[4] = 183;
+        Assert.False(VideoReader.IsTransportStream(ts));
+        ts[3] = 0x20;
+        Assert.True(VideoReader.IsTransportStream(ts));
+        ts[188 * 4] = 0;
+        Assert.False(VideoReader.IsTransportStream(ts));
+    }
+
+    internal static byte[] TransportStream(int length)
+    {
+        var bytes = new byte[length];
+        for (var offset = 0; offset + 188 <= length; offset += 188)
+        {
+            // Null packets with a payload.
+            ReadOnlySpan<byte> header = [0x47, 0x1f, 0xff, 0x10];
+            header.CopyTo(bytes.AsSpan(offset));
+        }
+        return bytes;
     }
 }

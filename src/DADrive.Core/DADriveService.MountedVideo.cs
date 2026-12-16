@@ -107,10 +107,14 @@ public sealed partial class DADriveService
             reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, size, token).ConfigureAwait(false);
             if (reader is null) return null;
             var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128, () => _settings.SealedCache && _backend == session) : null;
-            var first = reader.OpenFile(cache, $"{item}/{version}");
-            first = await reader.ReadAsync(0, token).ConfigureAwait(false);
+            reader.OpenFile(cache, $"{item}/{version}");
+            var first = await reader.ReadAsync(0, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (first.Size != size || !Current()) throw new IOException();
+
+            // .ts also names TypeScript and translation files. Only a format mismatch falls
+            // back to a normal download. An error verifying the first block still fails the open.
+            if (open.Path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase) && !VideoReader.IsTransportStream(first.Bytes)) return null;
 
             var video = new MountedVideo(open, reader, first, Current, Release, StreamLimit);
             handedOver = true;
