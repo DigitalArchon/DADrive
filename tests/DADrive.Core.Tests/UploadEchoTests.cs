@@ -15,6 +15,7 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public sealed class UploadEchoTests : IDisposable
 {
+    private const string FirstEdit = "second, longer";
     private readonly ProtonDriveHarness _drive = new();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -24,51 +25,119 @@ public sealed class UploadEchoTests : IDisposable
     [Fact]
     public async Task The_Drive_reporting_an_upload_back_before_answering_it_is_not_taken_for_an_edit_made_elsewhere()
     {
-        await using var service = await _drive.StartServiceAsync();
-        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
-        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
-        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "a.txt"), "first");
-        await service.AddFolderAsync(local, remote, "Sync", Ct);
-        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
-
-        // The answer to the new version's upload is held until the Drive has reported the new version and the engine
-        // has had its turn at the report: taken it in (as it did) or held it.
-        var reported = Reported();
-        var processed = Processed();
-        var commits = Commits();
-        var released = 0;
-        _drive.Proton.HoldAnswer = request =>
-            request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal)
-                && request.RequestUri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal)
-                ? HoldAsync()
-                : null;
-        async Task HoldAsync()
+        string remote;
+        string path;
+        await using (var service = await _drive.StartServiceAsync())
         {
-            if (Volatile.Read(ref released) == 0)
-            {
-                await _drive.WaitUntilAsync(() => Reported() > reported && (EchoTaken() || HeldForUpload()), "the engine's turn at the Drive's report of the upload");
-                Volatile.Write(ref released, 1);
-            }
+            (remote, path) = await SyncFileAsync(service);
+            var commits = Commits();
+            await EditWithEarlyReportAsync(path);
+
+            await _drive.WaitUntilAsync(
+                async () => service.GetState().Status == OverallStatus.UpToDate
+                    && (await service.ListDriveAsync(remote, Ct)).Single().Size == FirstEdit.Length,
+                () => $"the edit synced (diverged {Diverged()} times, echo taken: {EchoTaken()})");
+            Assert.False(EchoTaken());
+            Assert.Equal(0, Diverged());
+            Assert.Equal(commits + 1, Commits());
+            Assert.Equal(FirstEdit, await File.ReadAllTextAsync(path, Ct));
         }
 
-        // Up to date once the engine has taken in the Drive's report (it showed up to date for a moment before, even when
-        // it took the report for an edit made elsewhere).
-        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "a.txt"), "second, longer");
+        // The stuck state survived a restart. Reopen the same sync folder so the next save exercises its
+        // persisted state without waiting out the engine's one-minute limit between revisions in one session.
+        await using var resumed = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => resumed.GetState().Status == OverallStatus.UpToDate, "up to date after restart");
+        const string later = "third, after restarting";
+        var original = Assert.Single(await resumed.ListDriveAsync(remote, Ct));
+        await ProtonDriveHarness.WriteOldAsync(path, later);
         await _drive.WaitUntilAsync(
-            async () => Volatile.Read(ref released) == 1 && Processed() > processed && service.GetState().Status == OverallStatus.UpToDate
-                && (await service.ListDriveAsync(remote, Ct)).Single().Size == 14,
-            () => $"the edit synced (diverged {Diverged()} times, echo taken: {EchoTaken()})");
-        _drive.Proton.HoldAnswer = null;
-        Assert.False(EchoTaken());
-        Assert.Equal(0, Diverged());
-        Assert.True(HeldForUpload());
-        Assert.Equal(commits + 1, Commits());
-        Assert.Equal("second, longer", await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct));
+            async () => resumed.GetState().Status == OverallStatus.UpToDate
+                && (await resumed.ListDriveAsync(remote, Ct)).Single().Size == later.Length,
+            "the later save uploaded");
 
-        // Nothing is left waiting that would keep the file's later edits here (as the "edit" taken from the report did).
-        // A later edit is not tried here: Proton's engine makes a second version of a file within a minute wait out
-        // the minute (its MaxFileRevisionCreationInterval, a setting of Proton's app, not of the service).
+        await using var other = await _drive.SignInAsync();
+        var file = Assert.Single(await other.Browser.ListAsync(remote, Ct));
+        Assert.Equal(original.Id, file.Id);
+        var copy = _drive.Folder.Combine("read-back.txt");
+        await other.Browser.DownloadAsync(file.Id, copy, null, Ct);
+        Assert.Equal(later, await File.ReadAllTextAsync(copy, Ct));
+        Assert.Equal(0, Diverged());
         Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task An_edit_made_elsewhere_while_the_upload_is_being_answered_is_still_synced_here()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var (remote, path) = await SyncFileAsync(service);
+        await using var other = await _drive.SignInAsync();
+        var file = Assert.Single(await other.Browser.ListAsync(remote, Ct));
+        const string elsewhere = "third, from another computer";
+        var source = _drive.Folder.Combine("elsewhere.txt");
+        await File.WriteAllTextAsync(source, elsewhere, Ct);
+        var commits = Commits();
+
+        await EditWithEarlyReportAsync(path, async () =>
+        {
+            var revision = await other.Browser.UploadNewVersionAsync(file.Id, source, null, Ct);
+            Assert.NotNull(revision);
+            await _drive.WaitUntilAsync(
+                () => _drive.Log.Lines.Any(l => l.Contains("Event received", StringComparison.Ordinal)
+                    && l.Contains($"Revision={revision}", StringComparison.Ordinal)),
+                "the Drive also reporting the other computer's edit");
+        });
+
+        await _drive.WaitUntilAsync(
+            async () => service.GetState().Status == OverallStatus.UpToDate && File.Exists(path)
+                && await File.ReadAllTextAsync(path, Ct) == elsewhere,
+            "the later revision downloaded");
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!)));
+        Assert.Equal(commits + 2, Commits());
+        Assert.Equal(0, Diverged());
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    private async Task<(string Remote, string Path)> SyncFileAsync(DADriveService service)
+    {
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        var path = Path.Combine(local, "a.txt");
+        await ProtonDriveHarness.WriteOldAsync(path, "first");
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        return (remote, path);
+    }
+
+    private async Task EditWithEarlyReportAsync(string path, Func<Task>? whileHeld = null)
+    {
+        var reported = Reported();
+        var processed = Processed();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request => IsCommit(request.Method, request.RequestUri!) ? release.Task : null;
+        try
+        {
+            await ProtonDriveHarness.WriteOldAsync(path, FirstEdit);
+            await _drive.WaitUntilAsync(
+                () => Reported() > reported && (EchoTaken() || HeldForUpload()),
+                "the engine's turn at the Drive's report of the upload");
+            Assert.False(EchoTaken());
+            Assert.True(HeldForUpload());
+
+            if (whileHeld is not null)
+            {
+                // Allow the other client to finish its upload while the first answer is still held.
+                _drive.Proton.HoldAnswer = null;
+                await whileHeld();
+            }
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+        }
+
+        // The engine can briefly show up to date before processing the report.
+        await _drive.WaitUntilAsync(() => Processed() > processed, "the held report processed");
     }
 
     // The Drive's reports of a.txt at a revision (those of this computer's own changes have none).
@@ -87,6 +156,9 @@ public sealed class UploadEchoTests : IDisposable
 
     private int Diverged() => _drive.Log.Lines.Count(l => l.Contains("ContentVersionDiverged", StringComparison.Ordinal));
 
-    private int Commits() => _drive.Proton.Requests.Count(r => r.Method == HttpMethod.Put && r.Uri.AbsolutePath.Contains("/files/", StringComparison.Ordinal)
-        && r.Uri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal));
+    private static bool IsCommit(HttpMethod method, Uri uri) => method == HttpMethod.Put
+        && uri.AbsolutePath.Contains("/files/", StringComparison.Ordinal)
+        && uri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal);
+
+    private int Commits() => _drive.Proton.Requests.Count(r => IsCommit(r.Method, r.Uri));
 }
