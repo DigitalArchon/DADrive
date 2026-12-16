@@ -94,6 +94,26 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
     }
 
     [Fact]
+    public async Task A_literal_deleted_suffix_is_a_live_name_for_saves_moves_and_links()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, Rules);
+        var folder = Directory.CreateDirectory(Path.Combine(shown.Top, "drafts (deleted)")).FullName;
+        var temporary = Path.Combine(folder, ".save.tmp");
+        var saved = Path.Combine(folder, "note (deleted)");
+        await File.WriteAllTextAsync(temporary, "edited", Ct);
+        File.Move(temporary, saved, overwrite: true);
+        var second = Path.Combine(shown.Top, "second.txt");
+        DADrive.Sync.Linux.Tests.TestFolder.HardLink(saved, second);
+        Assert.Equal("edited", await File.ReadAllTextAsync(second, Ct));
+
+        var online = Path.Combine(shown.Top, "file.txt");
+        Assert.Throws<UnauthorizedAccessException>(() => File.Move(online, Path.Combine(folder, "file.log"), overwrite: true));
+        File.Move(online, Path.Combine(folder, "file.txt"), overwrite: true);
+        Assert.Equal(0, new FileInfo(Path.Combine(shown.Store, "drafts (deleted)", "file.txt")).Length);
+    }
+
+    [Fact]
     public async Task A_folder_leaves_sync_only_with_all_of_it_here()
     {
         await using var service = await Drive.StartServiceAsync();

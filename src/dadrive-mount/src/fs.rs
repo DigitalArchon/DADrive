@@ -649,22 +649,29 @@ impl Store {
 
     /// The path of an item below the store's top, for the service: None if it is not there any more.
     fn relative_path(&self, fd: RawFd) -> Option<String> {
-        let path = sys::path_of(fd).ok()?;
-        if path.ends_with(b" (deleted)") {
-            return None;
-        }
-        let rest = path.strip_prefix(self.root_path.as_slice())?.strip_prefix(b"/")?;
-        String::from_utf8(rest.to_vec()).ok()
+        self.sync_path(fd).ok().flatten()
     }
 
     /// The path of an item below the store's top, as sync knows it, for a move's check: none if a name on the way is
     /// not valid text, which sync never holds. An error if it cannot be told: it is not there any more.
     fn sync_path(&self, fd: RawFd) -> Result<Option<String>, Errno> {
         let path = sys::path_of(fd).map_err(|_| Errno::ENOENT)?;
-        if path.ends_with(b" (deleted)") {
-            return Err(Errno::ENOENT);
-        }
         let rest = path.strip_prefix(self.root_path.as_slice()).and_then(|rest| rest.strip_prefix(b"/")).ok_or(Errno::ENOENT)?;
+        // procfs appends this to a removed name, but it can also be the literal end of a live
+        // name. Check the name against the descriptor. A link count alone cannot tell which
+        // name was removed from a file with several hard links.
+        if rest.ends_with(b" (deleted)") {
+            let held = sys::stat_fd(fd).map_err(errno)?;
+            let mut here = self.root.clone();
+            for part in rest.split(|byte| *byte == b'/') {
+                let name = sys::cstr(OsStr::from_bytes(part)).map_err(errno)?;
+                here = Arc::new(sys::open_at(here.as_raw_fd(), &name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?);
+            }
+            let named = sys::stat_fd(here.as_raw_fd()).map_err(errno)?;
+            if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) {
+                return Err(Errno::ENOENT);
+            }
+        }
         Ok(String::from_utf8(rest.to_vec()).ok())
     }
 
@@ -1193,7 +1200,10 @@ impl Filesystem for Mount {
             }
             let cname = sys::cstr(name).map_err(errno)?;
             let cnew = sys::cstr(newname).map_err(errno)?;
-            if std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
+            // An ordinary save within one directory cannot cross a sync boundary without
+            // rules. Keep it independent of the length or spelling of the parent path.
+            let same_scope = parent == newparent && name.to_str().is_some() && newname.to_str().is_some() && !checks_by_rules();
+            if !same_scope && std::env::var_os("DADRIVE_CHECK_MOVES").is_some() {
                 let old = store.child_path(parent, from.as_raw_fd(), name)?;
                 let new = store.child_path(newparent, to.as_raw_fd(), newname)?;
                 store.check_rename(from.as_raw_fd(), &cname, old.as_deref(), new.as_deref())?;
