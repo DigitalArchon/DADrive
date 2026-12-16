@@ -305,8 +305,23 @@ public sealed record SettingsInfo(
 /// opens wait for the user to allow or block it (<see cref="ProgramAnswerRequest"/>).
 /// </summary>
 /// <param name="Program">Its name, as the system keeps it (15 characters at most).</param>
-/// <param name="Folder">Where the user sees the folder it opened files of.</param>
-public sealed record HeldProgramInfo(string Program, string Folder, int Opened, DateTime SinceUtc);
+/// <param name="Folder">Where the user sees the (first) folder it opened files of.</param>
+/// <param name="Key">What it is held as, for the answer; null from a service of an earlier version (answer by the name).</param>
+/// <param name="Executable">Its program file, in full; null where the system does not say.</param>
+/// <param name="CanRemember">
+/// Whether DA Drive can remember an answer for it, by its program file: not for a program whose file is not known or
+/// runs other programs (an interpreter, such as Python's or a shell), whose answer is for that run only.
+/// </param>
+/// <param name="Folders">Every folder it opened files of, as <paramref name="Folder"/>; null from an earlier version.</param>
+public sealed record HeldProgramInfo(
+    string Program,
+    string Folder,
+    int Opened,
+    DateTime SinceUtc,
+    string? Key = null,
+    string? Executable = null,
+    bool CanRemember = false,
+    IReadOnlyList<string>? Folders = null);
 
 /// <summary>A file of a folder with files on demand that could not be opened: where it is shown, why, and when.</summary>
 public sealed record OpenFailureInfo(string Path, string Why, DateTime AtUtc);
@@ -324,8 +339,15 @@ public sealed record RefusedMoveInfo(string Path, string Why, bool Link, DateTim
 /// </summary>
 public sealed record RefusedDeletionInfo(int Items, string Why, DateTime AtUtc);
 
-/// <summary>The user's answer for a program held: allowed (its opens go on, and it is never held again) or blocked.</summary>
-public sealed record ProgramAnswerRequest(string Program, bool Allow);
+/// <summary>
+/// The user's answer for a program held (by its <see cref="HeldProgramInfo.Key"/>, or its name): allowed (its opens go
+/// on) or blocked (refused). Remembered (an app of an earlier version always asked so), by its program file, where it
+/// can be: it is then never held again. Else for this run of it only.
+/// </summary>
+public sealed record ProgramAnswerRequest(string Program, bool Allow, bool Remember = true);
+
+/// <summary>Forgets a program's remembered answer (an entry of <see cref="SettingsInfo.AllowedPrograms"/> or <see cref="SettingsInfo.BlockedPrograms"/>): it is asked about again.</summary>
+public sealed record ForgetProgramRequest(string Program);
 
 /// <summary>
 /// "Keep on this computer" (<c>keep</c>), "Free up space" (<c>free</c>) or neither (<c>auto</c>) for items of folders with
@@ -763,6 +785,9 @@ public static class Methods
 
     /// <summary>Allows or blocks a program held by the brake (<see cref="ProgramAnswerRequest"/>).</summary>
     public const string AnswerProgram = "answerProgram";
+
+    /// <summary>Forgets a program's remembered answer (<see cref="ForgetProgramRequest"/>).</summary>
+    public const string ForgetProgram = "forgetProgram";
     public const string SetFolderPaused = "setFolderPaused";
     public const string SyncNow = "syncNow";
     public const string ConfirmFolderRemoval = "confirmFolderRemoval";

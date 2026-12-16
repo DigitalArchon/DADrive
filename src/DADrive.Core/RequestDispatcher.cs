@@ -116,9 +116,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.AnswerProgram:
             {
                 var request = Params<ProgramAnswerRequest>();
-                await service.AnswerProgramAsync(request.Program, request.Allow, ct);
+                await service.AnswerProgramAsync(request.Program, request.Allow, request.Remember, ct);
                 return null;
             }
+
+            case Methods.ForgetProgram:
+                await service.ForgetProgramAsync(Params<ForgetProgramRequest>().Program, ct);
+                return null;
 
             case Methods.SetFolderPaused:
             {

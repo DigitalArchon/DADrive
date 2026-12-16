@@ -481,11 +481,21 @@ on this computer, stays the default.
   folder of such pictures in it opens many of them, to make its own thumbnails, and DA Drive
   asks you about it as about any program that does (below).
 - **A program that opens many such files at once** (more than 20 within a minute: a backup or
-  search program DA Drive does not know, most likely) waits for your answer: DA Drive asks
-  whether to allow it (it is not asked about again) or block it (its opens of files not here are
-  refused from then on). Until you answer, the program waits; after ten minutes its opens are
-  refused, and the question stays for you to answer when you are back: until then the program
-  is given no more files that are on the Drive only. Settings keeps both lists.
+  search program DA Drive does not know, most likely) waits for your answer, which names every
+  folder it opened files of. **Allow this time** lets that run of it through, with the programs
+  it starts, until it ends: its next run is asked about again. **Always allow** and **Always
+  block** are kept for the program's file (such as `/usr/bin/restic`), so that another program of
+  the same name is not taken for it; a blocked program's opens of files not here are refused
+  from then on. A script's program file is its interpreter's (Python's, a shell's: the same for
+  every script it runs), so a script is answered for that run only (**Allow this time** or
+  **Block this time**), as is a program whose file the system does not say. Until you answer,
+  the program waits; after ten minutes its opens are refused, and the question stays for you to
+  answer when you are back: until then the program is given no more files that are on the Drive
+  only. An answer that cannot be kept (a hundred programs are kept already, or the settings
+  cannot be saved) is not taken: DA Drive says why, and the program goes on waiting. Settings
+  lists the programs kept (Files on demand, **Programs remembered**), each with **Forget**, after
+  which it is asked about again. Answers kept by an earlier version, by the program's name,
+  still hold for any program of that name, and are listed as such.
 - **Without a connection, or while the folder is paused**, it is shown all the same, also when
   DA Drive was started that way: everything in it is listed, and what was downloaded (or kept
   on this computer) opens. A file that is on the Drive only does not open then: the program is
@@ -1372,6 +1382,9 @@ Each asks the running DA Drive and gives up after a few seconds if it does not a
   641 MiB. Cached blocks still require a current verified revision. Turning
   the setting off stops reuse and requests removal of the cache. Private
   albums and pinned files are separate.
+- **Programs remembered**: the programs you allowed or blocked for good when they opened many
+  files that are on your Drive only, each with **Forget** (see
+  [Folders with files on demand](#folders-with-files-on-demand)).
 
 - **Marks and a DA Drive menu in Nemo**, **in Dolphin** and **in Files**: see
   [marks in your file manager](#marks-in-your-file-manager).

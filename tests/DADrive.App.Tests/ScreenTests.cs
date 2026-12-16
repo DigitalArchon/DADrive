@@ -304,6 +304,71 @@ public sealed class ScreenTests
     });
 
     /// <summary>
+    /// Review of 16 December, B1: a program held was allowed or blocked for good, by its name, and its banner named one
+    /// folder. It is allowed this time first (until it ends), or for good by its program file where DA Drive can tell it
+    /// by that; a script, whose program file is its interpreter's, is answered for that run only. Every folder is named.
+    /// </summary>
+    [Fact]
+    public Task A_held_program_is_allowed_this_time_or_for_good_by_its_file_and_a_script_for_its_run_only() => Headless.RunAsync(async () =>
+    {
+        var at = new DateTime(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc);
+        var tool = new HeldProgramInfo("sync-tool", "/home/u/Drive", 21, at, "/usr/bin/sync-tool", "/usr/bin/sync-tool", true, ["/home/u/Drive", "/home/u/Work"]);
+        var script = new HeldProgramInfo("duplicity", "/home/u/Drive", 22, at.AddSeconds(1), "duplicity (/usr/bin/python3.12)", "/usr/bin/python3.12", false, ["/home/u/Drive"]);
+        var service = new FakeService { State = FakeService.Busy() with { HeldPrograms = [tool, script] } };
+        var (window, model) = Headless.Open(service);
+
+        Assert.Equal(2, model.Banners.Count);
+        var first = model.Banners[0];
+        Assert.Equal("\"sync-tool\" is opening many files that are on your Drive only (21 so far).", first.Message);
+        Assert.Contains("downloaded into \"Drive\" and \"Work\".", first.Detail, StringComparison.Ordinal);
+        Assert.Contains("\"Always\" is kept for its program file, /usr/bin/sync-tool, and", first.Detail, StringComparison.Ordinal);
+        Assert.Equal(("Allow this time", "Always allow", "Always block"), (first.ActionLabel, first.OtherActionLabel, first.ThirdActionLabel));
+        var second = model.Banners[1];
+        Assert.Equal(("Allow this time", "Block this time", false), (second.ActionLabel, second.OtherActionLabel, second.HasThirdAction));
+        Assert.Contains("It runs as python3.12, as other programs do", second.Detail, StringComparison.Ordinal);
+        Headless.Screenshot(window, "04d-held-programs");
+
+        await first.Action.ExecuteAsync(null);
+        Assert.Equal(Methods.AnswerProgram, service.Calls[^1].Method);
+        Assert.Equal(new ProgramAnswerRequest("/usr/bin/sync-tool", true, false), service.Calls[^1].Parameters);
+        await first.OtherAction.ExecuteAsync(null);
+        Assert.Equal(new ProgramAnswerRequest("/usr/bin/sync-tool", true, true), service.Calls[^1].Parameters);
+        await first.ThirdAction.ExecuteAsync(null);
+        Assert.Equal(new ProgramAnswerRequest("/usr/bin/sync-tool", false, true), service.Calls[^1].Parameters);
+        await second.OtherAction.ExecuteAsync(null);
+        Assert.Equal(new ProgramAnswerRequest("duplicity (/usr/bin/python3.12)", false, false), service.Calls[^1].Parameters);
+    });
+
+    /// <summary>
+    /// Once a program had been allowed or blocked, the settings page took itself for changed for good ("You have changes
+    /// that are not saved", whatever was done), and so followed the service no more: the lists were never sent with the
+    /// rest, nor shown. They are listed, each to be forgotten, and count for nothing else.
+    /// </summary>
+    [Fact]
+    public Task Programs_remembered_are_listed_to_be_forgotten_and_do_not_leave_the_settings_changed() => Headless.RunAsync(async () =>
+    {
+        var busy = FakeService.Busy();
+        var service = new FakeService { State = busy with { Settings = busy.Settings with { AllowedPrograms = ["/usr/bin/restic", "rsync"], BlockedPrograms = ["/usr/bin/tracker-miner"] } } };
+        var (window, model) = Headless.Open(service);
+        var settings = model.Settings;
+
+        Assert.False(settings.IsChanged);
+        Assert.Equal(
+            [("restic", "Allowed: /usr/bin/restic"), ("rsync", "Allowed, by its name alone: any program of that name"), ("tracker-miner", "Blocked: /usr/bin/tracker-miner")],
+            settings.RememberedPrograms.Select(p => (p.Name, p.Detail)).ToArray());
+
+        // A setting changed elsewhere is followed.
+        service.Set(service.State! with { Settings = service.State!.Settings with { DamageCheckDays = 7 } });
+        Headless.Settle();
+        Assert.Equal(7m, settings.DamageCheckDays);
+        Assert.False(settings.IsChanged);
+
+        await settings.ForgetProgramCommand.ExecuteAsync(settings.RememberedPrograms[0]);
+        Assert.Equal((Methods.ForgetProgram, (object?)new ForgetProgramRequest("/usr/bin/restic")), service.Calls[^1]);
+        await Task.CompletedTask;
+    });
+
+    /// <summary>
     /// A request to delete for good that DA Drive refused stays across the top of the window until the user has seen it
     /// there: the desktop's notification of it passes, and may not have been taken (review of 15 December).
     /// </summary>

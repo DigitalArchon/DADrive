@@ -176,7 +176,7 @@ public sealed partial class DADriveService
 
         var held = brake.Snapshot(ServiceState.ListedAtMost);
 
-        return held.Count == 0 ? null : [.. held.Select(h => new HeldProgramInfo(h.Program, h.Folder, h.Opened, h.SinceUtc))];
+        return held.Count == 0 ? null : [.. held.Select(h => new HeldProgramInfo(h.Program, h.Folders[0], h.Opened, h.SinceUtc, h.Key, h.Executable, h.CanRemember, h.Folders))];
     }
 
     /// <summary>
@@ -531,24 +531,48 @@ public sealed partial class DADriveService
         })).ConfigureAwait(false);
     }
 
-    /// <summary>The user's answer for a program the brake holds.</summary>
-    public async Task AnswerProgramAsync(string program, bool allow, CancellationToken cancellationToken)
+    /// <summary>
+    /// The user's answer for a program the brake holds (by its key, or its name): for this run of it, or remembered by
+    /// its program file where it can be (see <see cref="ProgramBrake"/>). A remembered answer is written to the settings
+    /// first, and the program is answered only once it is: an answer that cannot be kept (the list is full, or the
+    /// settings file cannot be written) is refused, and the program goes on waiting for one.
+    /// </summary>
+    public async Task AnswerProgramAsync(string program, bool allow, bool remember, CancellationToken cancellationToken)
     {
         var brake = _brake;
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (brake is null || _brake != brake || !brake.Answer(program, allow))
+            if (brake is null || _brake != brake || brake.Find(program) is not { } held)
             {
                 throw new ServiceException("That program is not held.");
             }
 
-            var settings = allow
-                ? _settings with { AllowedPrograms = [.. _settings.AllowedPrograms, program], BlockedPrograms = [.. _settings.BlockedPrograms.Where(p => p != program)] }
-                : _settings with { BlockedPrograms = [.. _settings.BlockedPrograms, program], AllowedPrograms = [.. _settings.AllowedPrograms.Where(p => p != program)] };
-            settings = settings.Validated();
-            JsonFile.Write(_paths.SettingsFile, settings);
-            _settings = settings;
+            remember &= held.CanRemember;
+            if (remember)
+            {
+                var file = held.Executable!;
+                var (into, outOf) = allow ? (_settings.AllowedPrograms, _settings.BlockedPrograms) : (_settings.BlockedPrograms, _settings.AllowedPrograms);
+                if (!into.Contains(file, StringComparer.Ordinal) && into.Count >= AppSettings.MostPrograms)
+                {
+                    throw new ServiceException(
+                        $"DA Drive already remembers {AppSettings.MostPrograms} programs it {(allow ? "allows" : "blocks")}, as many as it keeps. " +
+                        $"Forget some in Settings, or {(allow ? "allow" : "block")} \"{held.Program}\" this time only. It is still waiting for your answer.");
+                }
+
+                into = [.. into.Where(p => p != file), file];
+                outOf = [.. outOf.Where(p => p != file)];
+                var settings = (allow ? _settings with { AllowedPrograms = into, BlockedPrograms = outOf } : _settings with { BlockedPrograms = into, AllowedPrograms = outOf }).Validated();
+                if (!(allow ? settings.AllowedPrograms : settings.BlockedPrograms).Contains(file, StringComparer.Ordinal))
+                {
+                    throw new ServiceException($"DA Drive cannot remember \"{held.Program}\" by its program file. Answer for this time only: it is still waiting.");
+                }
+
+                WriteSettings(settings, $"\"{held.Program}\" is still waiting for your answer.");
+            }
+
+            // Gone meanwhile (it ended, or its folder was unmounted): what was remembered stays, for its next run.
+            brake.Answer(held.Key, allow, remember);
         }
         finally
         {
@@ -556,6 +580,46 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>Forgets a program's remembered answer, allowed or blocked: it is asked about again.</summary>
+    public async Task ForgetProgramAsync(string program, CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_settings.AllowedPrograms.Contains(program, StringComparer.Ordinal) && !_settings.BlockedPrograms.Contains(program, StringComparer.Ordinal))
+            {
+                throw new ServiceException("DA Drive does not remember an answer for that program.");
+            }
+
+            WriteSettings(
+                _settings with { AllowedPrograms = [.. _settings.AllowedPrograms.Where(p => p != program)], BlockedPrograms = [.. _settings.BlockedPrograms.Where(p => p != program)] },
+                "It is still remembered.");
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>Writes the settings and keeps them; if they cannot be written, says so (and what that leaves) and keeps the old ones. Under <see cref="_changes"/>.</summary>
+    private void WriteSettings(AppSettings settings, string unchanged)
+    {
+        try
+        {
+            JsonFile.Write(_paths.SettingsFile, settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The settings could not be written: {ExceptionType}", ex.GetType().Name);
+
+            throw new ServiceException($"DA Drive could not save your settings ({ex.Message}). {unchanged}");
+        }
+
+        _settings = settings;
     }
 
     // ---- Where items are shown ---------------------------------------------------------------------------------------

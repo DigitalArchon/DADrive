@@ -28,6 +28,7 @@ public sealed partial class BannerViewModel : ObservableObject
         Key = key;
         Action = new AsyncRelayCommand(() => StartAsync(Primary));
         OtherAction = new AsyncRelayCommand(() => StartAsync(Secondary));
+        ThirdAction = new AsyncRelayCommand(() => StartAsync(Third));
         Confirm = new AsyncRelayCommand(ConfirmAsync);
         Cancel = new RelayCommand(() => Ask(null));
     }
@@ -48,9 +49,13 @@ public sealed partial class BannerViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(OtherActionLabel), nameof(HasOtherAction))]
     public partial BannerAction? Secondary { get; set; }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ThirdActionLabel), nameof(HasThirdAction))]
+    public partial BannerAction? Third { get; set; }
+
     /// <summary>The question open for an action clicked, as it was when clicked; null when none is.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsAsking), nameof(HasAction), nameof(HasOtherAction))]
+    [NotifyPropertyChangedFor(nameof(IsAsking), nameof(HasAction), nameof(HasOtherAction), nameof(HasThirdAction))]
     public partial string? Question { get; set; }
 
     [ObservableProperty]
@@ -60,15 +65,21 @@ public sealed partial class BannerViewModel : ObservableObject
 
     public string? OtherActionLabel => Secondary?.Label;
 
+    public string? ThirdActionLabel => Third?.Label;
+
     public bool HasAction => Primary is not null && !IsAsking;
 
     public bool HasOtherAction => Secondary is not null && !IsAsking;
+
+    public bool HasThirdAction => Third is not null && !IsAsking;
 
     public bool IsAsking => Question is not null;
 
     public IAsyncRelayCommand Action { get; }
 
     public IAsyncRelayCommand OtherAction { get; }
+
+    public IAsyncRelayCommand ThirdAction { get; }
 
     public IAsyncRelayCommand Confirm { get; }
 
@@ -575,6 +586,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private void UpdateBanners(ServiceState state)
     {
         var wanted = new List<(string Key, string Message, string Detail, BannerAction? Primary, BannerAction? Secondary)>();
+        var thirds = new Dictionary<string, BannerAction>(StringComparer.Ordinal);
 
         // First of all: until DA Drive is updated, nothing else that syncing would do matters much.
         if (state.ProtonChange is { SyncAnyway: false } change)
@@ -702,19 +714,23 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 null));
         }
 
-        // A program held by the brake of folders with files on demand: its opens wait for the answer.
+        // A program held by the brake of folders with files on demand: its opens wait for the answer. For this run of
+        // it first; for good where DA Drive can remember it, by its program file.
         foreach (var held in state.HeldPrograms ?? [])
         {
-            wanted.Add((
-                "program:" + held.Program,
-                $"\"{held.Program}\" is opening many files that are on your Drive only ({held.Opened} so far).",
-                $"Each would be downloaded into \"{Path.GetFileName(held.Folder)}\". It waits until you answer. A program you are using to open or copy these files can be allowed; one you did not start yourself, such as a backup or search program, is better blocked. Settings has both lists.",
-                new BannerAction(
-                    "Allow it",
-                    () => ConfirmAsync(Methods.AnswerProgram, new ProgramAnswerRequest(held.Program, true))),
-                new BannerAction(
-                    "Block it",
-                    () => ConfirmAsync(Methods.AnswerProgram, new ProgramAnswerRequest(held.Program, false)))));
+            var key = "program:" + (held.Key ?? held.Program);
+            var (message, detail) = HeldProgramWords(held);
+            BannerAction Answer(string label, bool allow, bool remember) =>
+                new(label, () => ConfirmAsync(Methods.AnswerProgram, new ProgramAnswerRequest(held.Key ?? held.Program, allow, remember)));
+            if (held.CanRemember)
+            {
+                wanted.Add((key, message, detail, Answer("Allow this time", true, false), Answer("Always allow", true, true)));
+                thirds[key] = Answer("Always block", false, true);
+            }
+            else
+            {
+                wanted.Add((key, message, detail, Answer("Allow this time", true, false), Answer("Block this time", false, false)));
+            }
         }
 
         // One banner each for the first few damaged files; the rest are counted in one more, so that they cannot fill the window.
@@ -814,7 +830,25 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             banner.Detail = detail;
             banner.Primary = primary;
             banner.Secondary = secondary;
+            banner.Third = thirds.GetValueOrDefault(key);
         }
+    }
+
+    /// <summary>What the banner of a program held by the brake says: what it is doing, where, and what each answer is for.</summary>
+    internal static (string Message, string Detail) HeldProgramWords(HeldProgramInfo held)
+    {
+        var folders = (held.Folders is { Count: > 0 } all ? all : [held.Folder]).Select(f => $"\"{Path.GetFileName(f)}\"").ToList();
+        var into = folders.Count == 1 ? folders[0] : string.Join(", ", folders.SkipLast(1)) + " and " + folders[^1];
+        var answers = held switch
+        {
+            { CanRemember: true } => $"\"This time\" lasts until it ends. \"Always\" is kept for its program file, {held.Executable}, and can be forgotten in Settings.",
+            { Executable: { } file } => $"It runs as {Path.GetFileName(file)}, as other programs do, so DA Drive cannot tell it from them by its program file: your answer is for this run of it, until it ends.",
+            _ => "The system does not say which program file it is, so your answer is for this run of it, until it ends.",
+        };
+
+        return (
+            $"\"{held.Program}\" is opening many files that are on your Drive only ({held.Opened} so far).",
+            $"Each would be downloaded into {into}. It waits until you answer. A program you are using to open or copy these files can be allowed; one you did not start yourself, such as a backup or search program, is better blocked. {answers}");
     }
 
     private async Task CallAsync(string method)

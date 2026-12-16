@@ -456,7 +456,7 @@ internal sealed class DesktopNotices
         List<(HeldProgramInfo Program, Offering Offering)> fresh;
         lock (_gate)
         {
-            var now = (held ?? []).Select(h => h.Program).ToHashSet(StringComparer.Ordinal);
+            var now = (held ?? []).Select(h => h.Key ?? h.Program).ToHashSet(StringComparer.Ordinal);
             _heldProgramsSaid.IntersectWith(now);
             foreach (var gone in _heldProgramOffers.Keys.Where(program => !now.Contains(program)).ToList())
             {
@@ -464,11 +464,11 @@ internal sealed class DesktopNotices
             }
 
             fresh = [];
-            foreach (var program in (held ?? []).Where(h => !_heldProgramsSaid.Contains(h.Program)))
+            foreach (var program in (held ?? []).Where(h => !_heldProgramsSaid.Contains(h.Key ?? h.Program)))
             {
-                if (!_heldProgramOffers.TryGetValue(program.Program, out var offering))
+                if (!_heldProgramOffers.TryGetValue(program.Key ?? program.Program, out var offering))
                 {
-                    _heldProgramOffers[program.Program] = offering = new Offering();
+                    _heldProgramOffers[program.Key ?? program.Program] = offering = new Offering();
                 }
 
                 if (MayOffer(offering))
@@ -486,7 +486,7 @@ internal sealed class DesktopNotices
             var saying = say is not null
                 ? Answered(say, Title, opening + " Click here to allow or block it in DA Drive.")
                 : Send(notify, Title, opening + " Open DA Drive to allow or block it.");
-            Offer(offering, saying, () => _heldProgramsSaid.Add(program.Program));
+            Offer(offering, saying, () => _heldProgramsSaid.Add(program.Key ?? program.Program));
         }
 
         static Task<bool> Answered(Func<string, string, Task<bool>> say, string summary, string body)

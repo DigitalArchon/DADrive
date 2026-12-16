@@ -110,6 +110,21 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **A program opening many files that are on your Drive only was always answered for good, and by its name.** In a
+  folder with files on demand, a program that has many such files downloaded within a minute waits for your answer.
+  Allowing or blocking it was for good, and kept by the program's name, which the system cuts to 15 characters and
+  which unrelated programs share: allowing one allowed every program of that name. **Allow this time** is now the first
+  answer, for that run of the program (and what it starts) until it ends; **Always allow** and **Always block** are kept
+  for the program's file (such as `/usr/bin/restic`). A script, whose program file is its interpreter's (Python's, a
+  shell's), is answered for that run only. The question names every folder the program opened files of. Answers kept
+  before still hold, by name.
+- **An answer for a program that could not be kept was taken all the same.** With a hundred programs already allowed
+  (or blocked), a new one was let through and then quietly left out of the list; when the settings could not be saved,
+  the program had been let through before that failed. The answer is now kept first: one that cannot be kept is
+  refused, DA Drive says why, and the program goes on waiting.
+- **Settings said "You have changes that are not saved" for good once a program had been allowed or blocked**, and
+  then no longer showed settings changed elsewhere. Settings now lists the programs DA Drive keeps an answer for
+  (Files on demand, **Programs remembered**), each with **Forget**, and they count for nothing else.
 - **`dadrive pause` and `dadrive resume` said nothing of the folders done when one failed.** A folder that could not
   be paused stopped the command with its error alone, so what became of the folders before it was not said; and a
   pause that took the sync engine more than five seconds to carry out was "not answered in time" though it was made.

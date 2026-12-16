@@ -688,7 +688,21 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     [ObservableProperty]
     public partial bool IsConfirmingWipe { get; set; }
 
-    public bool IsChanged => _saved is not null && Current() != _saved;
+    /// <summary>
+    /// Whether a setting differs from what the service has. The programs remembered are not edited here, only forgotten
+    /// (each at once): they never count (once one was remembered, the page was changed for good, and followed the
+    /// service no more).
+    /// </summary>
+    public bool IsChanged => _saved is not null && Current() != _saved with { AllowedPrograms = null, BlockedPrograms = null };
+
+    /// <summary>The programs DA Drive remembers an answer for, of folders with files on demand: allowed first.</summary>
+    public System.Collections.ObjectModel.ObservableCollection<RememberedProgram> RememberedPrograms { get; } = [];
+
+    public bool HasRememberedPrograms => RememberedPrograms.Count > 0;
+
+    [RelayCommand]
+    private Task ForgetProgramAsync(RememberedProgram program) =>
+        TryAsync(() => Service.CallAsync(Methods.ForgetProgram, new ForgetProgramRequest(program.Entry)));
 
     public override void Update(ServiceState state)
     {
@@ -696,6 +710,12 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var previous = _saved;
         _saved = state.Settings;
         DetailedLogPath = state.Settings.DetailedLogPath;
+        ListSync.Update(
+            RememberedPrograms,
+            [.. (state.Settings.AllowedPrograms ?? []).Select(p => new RememberedProgram(p, true)), .. (state.Settings.BlockedPrograms ?? []).Select(p => new RememberedProgram(p, false))],
+            r => r,
+            r => r);
+        OnPropertyChanged(nameof(HasRememberedPrograms));
 
         // What the user is still editing is left alone; only what they have not touched follows the service.
         if (!wasChanged || previous is null)
@@ -770,4 +790,12 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         CheckEditorRoles,
         InvitationNotices,
         CacheGiB: (int)CacheGiB, SealedCache: SealedCache, UploadKiB: (int)UploadKiB, DownloadKiB: (int)DownloadKiB);
+}
+
+/// <summary>A program DA Drive remembers an answer for: by its program file, or (as answers were once kept) by its name.</summary>
+public sealed record RememberedProgram(string Entry, bool Allowed)
+{
+    public string Name => Entry.StartsWith('/') ? Path.GetFileName(Entry) : Entry;
+
+    public string Detail => (Allowed ? "Allowed" : "Blocked") + (Entry.StartsWith('/') ? $": {Entry}" : ", by its name alone: any program of that name");
 }

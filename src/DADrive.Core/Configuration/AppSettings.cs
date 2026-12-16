@@ -39,10 +39,13 @@ public sealed record AppSettings
     /// <summary>Whether the app says on the desktop when something is shared with the user. On unless the user turns it off.</summary>
     public bool InvitationNotices { get; init; } = true;
 
-    /// <summary>Programs that may open many files of folders with files on demand without being held (the user said so).</summary>
+    /// <summary>
+    /// Programs that may open many files of folders with files on demand without being held (the user said so): each by
+    /// its program file, in full, or (as answers were kept before 16 December 2026) by its name.
+    /// </summary>
     public IReadOnlyList<string> AllowedPrograms { get; init; } = [];
 
-    /// <summary>Programs whose opens of files not here are refused (the user said so): nothing is downloaded for them.</summary>
+    /// <summary>Programs whose opens of files not here are refused (the user said so): nothing is downloaded for them. As <see cref="AllowedPrograms"/>.</summary>
     public IReadOnlyList<string> BlockedPrograms { get; init; } = [];
 
     public AppSettings Validated() => this with
@@ -61,9 +64,13 @@ public sealed record AppSettings
     /// <summary>The most programs either list keeps.</summary>
     public const int MostPrograms = 100;
 
-    /// <summary>A list of program names as kept: names the system could give (1 to 15 bytes, no control characters), once each.</summary>
+    /// <summary>
+    /// A list of programs as kept, once each: program files (a full path, of at most 4096 bytes) and names the system
+    /// could give (1 to 15 bytes, without a slash); neither with control characters.
+    /// </summary>
     public static IReadOnlyList<string> ProgramNames(IReadOnlyList<string>? names) =>
-        [.. (names ?? []).Where(n => n is { Length: > 0 } && System.Text.Encoding.UTF8.GetByteCount(n) <= 15 && !n.Any(char.IsControl) && !n.Contains('/'))
+        [.. (names ?? []).Where(n => n is { Length: > 0 } && !n.Any(char.IsControl)
+                && (n.StartsWith('/') ? System.Text.Encoding.UTF8.GetByteCount(n) <= 4096 : System.Text.Encoding.UTF8.GetByteCount(n) <= 15 && !n.Contains('/')))
             .Distinct(StringComparer.Ordinal).Take(MostPrograms)];
 }
 

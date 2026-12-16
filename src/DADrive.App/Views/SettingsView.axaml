@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:DADrive.App.ViewModels"
+             xmlns:services="using:DADrive.App.Services"
              x:Class="DADrive.App.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
   <DockPanel>
@@ -130,6 +131,23 @@
             <TextBlock Classes="h3" Text="Download cache per folder (GiB)" />
             <NumericUpDown Value="{Binding CacheGiB}" Minimum="0" Maximum="65536" Increment="1" FormatString="0" Width="150" HorizontalAlignment="Left" />
             <TextBlock Classes="desc" Text="Zero keeps downloads until you free them. With a limit, DA Drive can free older downloads made while this setting is on. To keep a file offline, choose Keep on this computer. Open files and local changes stay here. The limit is a target, checked while the folder is up to date." />
+            <TextBlock Classes="h3" Text="Programs remembered" Margin="0,8,0,0" />
+            <TextBlock Classes="desc" Text="A program that has more than 20 files that are on your Drive only downloaded within a minute waits for your answer. What you answered for good is kept here, by the program's file. Forgotten, the program is asked about again." />
+            <TextBlock Classes="small muted wrap" Text="None yet." IsVisible="{Binding !HasRememberedPrograms}" />
+            <ItemsControl ItemsSource="{Binding RememberedPrograms}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:RememberedProgram">
+                  <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" Classes="wrap" />
+                      <TextBlock Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" Classes="small muted wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="Forget" VerticalAlignment="Center" Margin="12,0,0,0"
+                            Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).ForgetProgramCommand}" CommandParameter="{Binding}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </StackPanel>
         </Border>
 

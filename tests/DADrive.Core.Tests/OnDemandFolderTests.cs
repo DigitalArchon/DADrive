@@ -247,6 +247,85 @@ public sealed class OnDemandFolderTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 16 December, A6 and B1: the answer for a program held was given before it was written down, so a list
+    /// full already (a hundred programs) dropped it without a word, and a settings file that could not be written lost
+    /// it once the program had been let through. It is kept first, and the program answered only then: else the
+    /// program goes on waiting, and the user is told why. "Allow this time" lets that run through and keeps nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_program_is_answered_only_once_its_answer_is_kept_and_this_time_keeps_nothing()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        var grep = new[] { "/usr/bin/grep", "/bin/grep" }.FirstOrDefault(File.Exists);
+        Assert.SkipWhen(grep is null, "Needs grep");
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        var count = ProgramBrake.MostPerMinute + 1;
+        for (var i = 0; i < count; i++)
+        {
+            var source = Path.Combine(sources, $"f{i:00}.txt");
+            await ProtonDriveHarness.WriteOldAsync(source, $"line {i}");
+            service.StartUpload(source, remote);
+        }
+
+        // The Drive's own list: the service lists the last twenty transfers done.
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == count, "the uploads");
+        var full = Enumerable.Range(0, AppSettings.MostPrograms).Select(i => $"/opt/tool{i}/bin/tool").ToList();
+        await service.UpdateSettingsAsync(service.GetState().Settings with { AllowedPrograms = full }, Ct);
+
+        var shown = _drive.Folder.Combine("Drive");
+        await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var files = Enumerable.Range(0, count).Select(i => Path.Combine(shown, $"f{i:00}.txt")).ToList();
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && files.All(File.Exists),
+            "the folder mounted, with the Drive's files");
+
+        // One program opens every file, one after the other: the last waits for the answer.
+        using var reader = Programs.Start(new System.Diagnostics.ProcessStartInfo(grep!, ["-c", "line", .. files]) { RedirectStandardOutput = true });
+        try
+        {
+            HeldProgramInfo? held = null;
+            await _drive.WaitUntilAsync(() => (held = service.GetState().HeldPrograms?.SingleOrDefault()) is not null, "grep held");
+            Assert.Equal(("grep", true), (held!.Program, held.CanRemember));
+            Assert.Equal([shown], held.Folders);
+            Assert.EndsWith("/grep", held.Executable, StringComparison.Ordinal);
+
+            // The list is full: refused, nothing kept, and the program still waits.
+            var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.AnswerProgramAsync(held.Key!, allow: true, remember: true, Ct));
+            Assert.Contains("already remembers 100 programs it allows", refusal.Message, StringComparison.Ordinal);
+            Assert.Equal(full, service.GetState().Settings.AllowedPrograms);
+            Assert.Single(service.GetState().HeldPrograms ?? []);
+            Assert.False(reader.HasExited);
+
+            // The settings cannot be written: refused, nothing kept, and the program still waits.
+            Directory.CreateDirectory(_drive.Paths.SettingsFile + ".new");
+            refusal = await Assert.ThrowsAsync<ServiceException>(() => service.AnswerProgramAsync(held.Key!, allow: false, remember: true, Ct));
+            Assert.Contains("could not save your settings", refusal.Message, StringComparison.Ordinal);
+            Assert.Empty(service.GetState().Settings.BlockedPrograms ?? []);
+            Assert.Single(service.GetState().HeldPrograms ?? []);
+            Assert.False(reader.HasExited);
+            Directory.Delete(_drive.Paths.SettingsFile + ".new");
+
+            // This time: the run goes on to the end, and nothing is kept.
+            await service.AnswerProgramAsync(held.Key!, allow: true, remember: false, Ct);
+            await reader.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+            Assert.Equal(count, (await reader.StandardOutput.ReadToEndAsync(Ct)).Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+            Assert.Equal(0, reader.ExitCode);
+            Assert.Empty(service.GetState().HeldPrograms ?? []);
+            Assert.Equal(full, service.GetState().Settings.AllowedPrograms);
+            Assert.Empty(service.GetState().Settings.BlockedPrograms ?? []);
+        }
+        finally
+        {
+            if (!reader.HasExited)
+            {
+                reader.Kill();
+            }
+        }
+    }
+
+    /// <summary>
     /// Review of 16 December, A2: a file marked "Keep on this computer" was said to be kept (the arrow down in the file
     /// managers) from the moment it was marked, also while its download had not come, or had failed, and then it did not
     /// open without a connection. It is on the Drive only until it has arrived, and marked to be kept meanwhile.
