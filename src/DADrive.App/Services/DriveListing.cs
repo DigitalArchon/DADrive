@@ -10,8 +10,13 @@ namespace DADrive.App.Services;
 /// </summary>
 public static class DriveListing
 {
-    /// <summary>How long to wait before asking again when nothing new had come.</summary>
-    private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(300);
+    /// <summary>
+    /// How long the page waits before asking again after a page with nothing in it. The service holds a request until
+    /// items come (a second at most), so an empty page means the Drive is slow and the asking can go on at once; this
+    /// only keeps a service that answers at once from being asked in a tight loop. (It was 300 ms, and the service
+    /// answered at once: a folder showed up to that much after the service had it.)
+    /// </summary>
+    private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(20);
 
     /// <param name="onItems">Given each batch of items as it comes, on the caller's thread.</param>
     /// <returns>Why the reading stopped short, or null if the whole folder was read.</returns>

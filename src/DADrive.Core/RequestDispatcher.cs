@@ -47,7 +47,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.ListingPage:
             {
                 var request = Params<ListingPageRequest>();
-                return Protocol.ToNode(service.ListingPage(request.ListingId, request.From));
+                return Protocol.ToNode(await service.ListingPageAsync(request.ListingId, request.From, ct));
             }
 
             case Methods.StopListing:

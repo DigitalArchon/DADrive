@@ -35,6 +35,14 @@ public sealed partial class DADriveService
     /// <summary>A listing the app has not asked about for this long is stopped and forgotten (the page was left).</summary>
     private static readonly TimeSpan ListingUnwantedAfter = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// How long a request for a page waits for items when none have come yet: it is answered as soon as some come, or the
+    /// reading ends. It was answered at once, empty, and the app asked again a third of a second later, so that a folder
+    /// was shown up to that much after the service had it, and marked whole up to that much later again: on every
+    /// folder opened, a fast one most of all (review of 16 December). A test sets it shorter.
+    /// </summary>
+    internal TimeSpan ListingPageWait { get; set; } = TimeSpan.FromSeconds(1);
+
     /// <summary>How often a reading that is far enough ahead looks whether the app has fetched more.</summary>
     private static readonly TimeSpan ListingWaitStep = TimeSpan.FromMilliseconds(200);
 
@@ -109,8 +117,39 @@ public sealed partial class DADriveService
         item.Held || Backend.ProtonAccount.ProtonPhotos.Owns(item.Id) ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder), item.SharedEditor, item.Favourite,
         !inTrash && item.IsFolder && IsLockedOnDrive(item.Id), item.NameInPlain, item.PhotoMatch);
 
-    public ListingPage ListingPage(int listingId, int from)
+    /// <summary>
+    /// The page from <paramref name="from"/> on; with nothing to give yet, as soon as there is, or the reading ends, or
+    /// <see cref="ListingPageWait"/> has passed (then empty).
+    /// </summary>
+    public async Task<ListingPage> ListingPageAsync(int listingId, int from, CancellationToken cancellationToken)
     {
+        var page = ListingPage(listingId, from, out var news);
+        if (news is null)
+        {
+            return page;
+        }
+
+        try
+        {
+            await news.WaitAsync(ListingPageWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Nothing yet: an empty page, and the app asks again.
+        }
+
+        return ListingPage(listingId, from);
+    }
+
+    public ListingPage ListingPage(int listingId, int from) => ListingPage(listingId, from, out _);
+
+    /// <param name="news">
+    /// For a page with nothing in it, of a reading not ended: what completes when items come or it ends. Taken under the
+    /// listing's lock, as what is told of them is, so that none can come between the look and the wait unseen.
+    /// </param>
+    private ListingPage ListingPage(int listingId, int from, out Task? news)
+    {
+        news = null;
         Listing listing;
         lock (_lock)
         {
@@ -137,6 +176,10 @@ public sealed partial class DADriveService
 
             listing.Fetched = Math.Max(listing.Fetched, start + count);
             var done = listing.Finished && start + count == listing.Items.Count;
+            if (count == 0 && !done)
+            {
+                news = listing.News();
+            }
 
             return new ListingPage(listing.Items.GetRange(start, count), done, done ? listing.Problem : null);
         }
@@ -223,8 +266,11 @@ public sealed partial class DADriveService
     private async Task ReadListingAsync(IDriveBrowser browser, Func<CancellationToken, IAsyncEnumerable<DriveItem>> read, bool atTop, bool inTrash, Listing listing)
     {
         string? problem = null;
-        using var reading = CancellationTokenSource.CreateLinkedTokenSource(listing.Cancel.Token, _stopping.Token);
+        // Released when the reading ends; one given up on the network keeps it until that read ends too, so that a stop
+        // or the service's end still reaches it (review of 16 December: released at once, they no longer did).
+        var reading = CancellationTokenSource.CreateLinkedTokenSource(listing.Cancel.Token, _stopping.Token);
         var token = reading.Token;
+        Task<bool>? next = null;
         var what = inTrash ? "the trash's" : "this folder's";
 
         DriveItemInfo ToInfo(DriveItem item) => InfoOf(item, inTrash);
@@ -241,7 +287,8 @@ public sealed partial class DADriveService
                 bool more;
                 try
                 {
-                    more = await enumerator.MoveNextAsync().AsTask().WaitAsync(ListingStallLimit, token).ConfigureAwait(false);
+                    next = enumerator.MoveNextAsync().AsTask();
+                    more = await next.WaitAsync(ListingStallLimit, token).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -314,6 +361,8 @@ public sealed partial class DADriveService
                     count = listing.Items.Count;
                 }
 
+                listing.Tell();
+
                 if (count >= ListingMostItems)
                 {
                     problem = inTrash
@@ -382,6 +431,8 @@ public sealed partial class DADriveService
                         listing.Items.Add(ToInfo(item));
                     }
                 }
+
+                listing.Tell();
             }
         }
         finally
@@ -391,6 +442,8 @@ public sealed partial class DADriveService
                 listing.Finished = true;
                 listing.Problem = problem;
             }
+
+            listing.Tell();
 
             // A read stuck on the network is let go of, not waited for.
             if (!stuck)
@@ -402,6 +455,14 @@ public sealed partial class DADriveService
                 catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
                 {
                 }
+                finally
+                {
+                    reading.Dispose();
+                }
+            }
+            else
+            {
+                _ = (next ?? Task.FromResult(false)).ContinueWith(_ => reading.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
         }
     }
@@ -425,5 +486,24 @@ public sealed partial class DADriveService
 
         /// <summary>How many items the app has fetched, from the start.</summary>
         public int Fetched { get; set; }
+
+        /// <summary>What a request for a page waits on, while one does; none otherwise (nothing is made for each item).</summary>
+        private TaskCompletionSource? _news;
+
+        /// <summary>Completes when items come or the reading ends. Called holding <see cref="Gate"/>.</summary>
+        public Task News() => (_news ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        /// <summary>Items came, or the reading ended: a request waiting for a page is answered.</summary>
+        public void Tell()
+        {
+            TaskCompletionSource? waiting;
+            lock (Gate)
+            {
+                waiting = _news;
+                _news = null;
+            }
+
+            waiting?.TrySetResult();
+        }
     }
 }
