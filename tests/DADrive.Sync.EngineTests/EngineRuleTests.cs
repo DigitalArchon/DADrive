@@ -31,10 +31,13 @@ public sealed class EngineRuleTests
     {
         var filterType = Type.GetType("Proton.Drive.Sdk.Sync.Adapter.UpdateDetection.ItemExclusionFilter, Proton.Drive.Sdk.Sync.Adapter", throwOnError: true)!;
         // With no rules of the user's (patch 0039 adds them, and the folder's place for them): the engine's own only.
-        var filter = Activator.CreateInstance(filterType, [(IReadOnlyCollection<string>)[], null])!;
-        var method = filterType.GetMethods().Single(m => m.Name == "ShouldBeIgnored" && m.GetParameters().Length == 5);
+        // Patch 0041 adds what a parent move leaves out (none here) and whether the Drive's side waits for the local move.
+        var filter = Activator.CreateInstance(filterType, [(IReadOnlyCollection<string>)[], null, null, false])!;
+        var method = filterType.GetMethods().Single(m => m.Name == "ShouldBeIgnored" && m.GetParameters().Length == 6);
         var placeholderState = Enum.ToObject(method.GetParameters()[2].ParameterType, 0);
-        var engine = (bool)method.Invoke(filter, [name, isFolder ? FileAttributes.Directory : FileAttributes.Normal, placeholderState, false, null])!;
+        object?[] arguments = [name, isFolder ? FileAttributes.Directory : FileAttributes.Normal, placeholderState, false, (Func<string>)(() => string.Empty), null];
+        var engine = (bool)method.Invoke(filter, arguments)!;
+        Assert.Null(arguments[5]);
 
         Assert.Equal(engine, NeverSynced.IsLeftOutByTheEngine(name, isFolder));
     }
