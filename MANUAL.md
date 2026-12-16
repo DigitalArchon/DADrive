@@ -2608,8 +2608,9 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 13 | Folder structure visible to the server | Fails | Cannot be fixed by a client |
 
 "Proton's Windows client" means the sync client DA Drive is built on, as DA Drive found it at
-Proton's version 3.1.0. The study scored Proton's clients as they were in 2024; this column
-is from reading the current code, not from the study.
+Proton's version 3.1.0. The study did not look at Proton (its five providers are others):
+this column is DA Drive's own reading of that code, by the study's 13 kinds of attack, not a
+result of the study.
 
 The table assumes the server does not have your password. A server that has it can sign as
 you, and rows 1, 7, 9 and 10 then fall back to what DA Drive enforces on its own side. With
