@@ -465,6 +465,32 @@ public sealed class OnDemandStore
     /// <summary>For tests: called with a file's ID once its fetched content is checked, before its state says it is here.</summary>
     internal Action<long>? BeforeFetchEnds { get; set; }
 
+    /// <summary>The most files remembered as not holding what was recorded; past it, all are forgotten and read again.</summary>
+    private const int NotAsRecordedKeptAtMost = 10_000;
+
+    /// <summary>
+    /// Files read whole before their content was let go of and found not to hold what was recorded as synced, with
+    /// their change time and their record then. The engine tries again at every pass of its upkeep (ten seconds):
+    /// read whole every time, a large edited file was read without end. It is read again once it changed (its change
+    /// time moves with any write) or its record did (confirmed against the Drive, say).
+    /// </summary>
+    private readonly ConcurrentDictionary<long, ((long Seconds, uint Nanoseconds) Changed, long? Recorded)> _notAsRecorded = new();
+
+    internal bool KnownNotAsRecorded(long id, (long Seconds, uint Nanoseconds) changed, long? recorded) =>
+        _notAsRecorded.TryGetValue(id, out var was) && was == (changed, recorded);
+
+    internal void NotAsRecorded(long id, (long Seconds, uint Nanoseconds) changed, long? recorded)
+    {
+        if (_notAsRecorded.Count >= NotAsRecordedKeptAtMost)
+        {
+            _notAsRecorded.Clear();
+        }
+
+        _notAsRecorded[id] = (changed, recorded);
+    }
+
+    internal void AsRecorded(long id) => _notAsRecorded.TryRemove(id, out _);
+
     // ---- What the watcher does not pass on --------------------------------------------------------------------------
 
     /// <summary>

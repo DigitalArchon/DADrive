@@ -294,12 +294,20 @@ internal sealed partial class LinuxFileSystemClient
         // version (see SyncedContent). Read before the locks, so that a program opening it meanwhile does not wait
         // behind a large file; any change since is told by its change time, asked again under them.
         var read = SyncedContent.ChangeTime(file);
-        if (!SyncedContent.IsAsRecorded(_onDemand.ContentWitness ?? _contentWitness, file, first, cancellationToken))
+        var witness = _onDemand.ContentWitness ?? _contentWitness;
+        var recorded = witness?.RecordedContent(id, first.Size, first.LastWriteTimeUtc)?.RecordedTicks;
+
+        // Found not as recorded at an earlier try, and neither the file nor its record changed since: not read again.
+        if (_onDemand.KnownNotAsRecorded(id, read, recorded) || !SyncedContent.IsAsRecorded(witness, file, first, cancellationToken))
         {
+            _onDemand.NotAsRecorded(id, read, recorded);
+
             // The engine reports a sharing violation as a completed operation with a warning. A missing
             // proof of upload must keep this item visibly held until the user can resolve it.
             throw DADrive.Sync.Safety.Refusal.Of(OnDemandStore.NotAsSyncedRefusal, FileSystemErrorCode.UnauthorizedAccess, id);
         }
+
+        _onDemand.AsRecorded(id);
 
         if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
         {
