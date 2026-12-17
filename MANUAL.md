@@ -219,6 +219,13 @@ desktop notification. Items that the rules now include start syncing.
 For example, with `/old/drafts/` and `/new/cache/` excluded, renaming `old` to
 `new` starts syncing `drafts` and leaves both copies of `cache` in place.
 
+**A known issue:** if one folder is renamed one way here and another way on your Drive
+before DA Drive syncs either (while syncing is paused, say), and a rule leaves a file in it
+out under the name given here, the Drive's name wins, and that file's Drive copy can go to
+your Drive's trash and be uploaded again as a new file, without its earlier versions. Its
+content is kept, here and in the trash. Until it is fixed, rename a folder
+with rules in it on one side only.
+
 Moving a synced item **itself** to an excluded name can remove its old copy
 from the other side. Keep separate backups.
 

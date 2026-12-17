@@ -125,6 +125,49 @@ public sealed class MovedExclusionTests : HostileServerTestsBase
         Assert.Empty(await TrashListing.ReadAsync(service, Ct));
     }
 
+    /// <summary>
+    /// A folder renamed one way here and another on the Drive while syncing waited, with a rule that leaves a file in it
+    /// out under one of the two names: the Drive's name wins, and the file is kept on both sides, its Drive copy with
+    /// its history (showstopper review of 17 December: the engine was thought to send it to the Drive's trash).
+    /// </summary>
+    [Theory]
+    [InlineData("C", Skip = "Known issue (showstopper review of 17 December, confirmed): the Drive's rename wins, the local side has already taken the file for removed under its own name, and DADrive.Sync.Safety's guard sees only the Drive path, which no rule leaves out. The Drive copy goes to the trash and the file is uploaded again. A fix needs the local side to wait for the folder's move to be agreed, as patch 0041 has the Drive side wait with files on demand; see the manual's known issue.")]
+    [InlineData("B")]
+    public async Task A_folder_renamed_differently_on_each_side_into_a_rule_keeps_its_files(string ruled)
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync")).FullName;
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var parent = await service.CreateDriveFolderAsync(remote, "A", Ct);
+        await UploadAsync(service, parent, "notes.txt", "original");
+        var original = Assert.Single(await service.ListDriveAsync(parent, Ct));
+        var folder = await service.AddFolderAsync(local, remote, "Sync", Ct, exclusions: $"/{ruled}/notes.txt");
+        bool Idle() => service.GetState().Status == OverallStatus.UpToDate;
+        await Drive.WaitUntilAsync(() => Idle() && File.Exists(Path.Combine(local, "A", "notes.txt")), "initial sync");
+
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        Directory.Move(Path.Combine(local, "A"), Path.Combine(local, "C"));
+        await service.RenameDriveItemAsync(parent, "B", Ct);
+        await service.SetFolderPausedAsync(folder.Id, false, Ct);
+
+        string? named = null;
+        await Drive.WaitUntilAsync(async () =>
+        {
+            named = (await service.ListDriveAsync(remote, Ct)).SingleOrDefault(i => i.Id == parent)?.Name;
+            return Idle() && named is not null && Directory.Exists(Path.Combine(local, named))
+                && Directory.GetDirectories(local).Length == 1;
+        }, "the renames settled");
+
+        var here = Directory.GetFiles(local, "*", SearchOption.AllDirectories)
+            .Select(f => $"{Path.GetRelativePath(local, f)}={File.ReadAllText(f)}").ToList();
+        var onDrive = await service.ListDriveAsync(parent, Ct);
+        var trash = await TrashListing.ReadAsync(service, Ct);
+        var said = $"Drive folder {named}, here [{string.Join(", ", here)}], on the Drive [{string.Join(", ", onDrive.Select(i => $"{i.Name}{(i.Id == original.Id ? " (original)" : string.Empty)}"))}], trash [{string.Join(", ", trash.Select(t => t.Name))}]";
+        Assert.True(trash.Count == 0, said);
+        Assert.True(onDrive.Any(i => i.Id == original.Id && i.Name == "notes.txt"), said);
+        Assert.True(here.Any(h => h.EndsWith("notes.txt=original", StringComparison.Ordinal)), said);
+    }
+
     private async Task UploadAsync(DADriveService service, string folder, string name, string text)
     {
         var source = Drive.Folder.Combine(name);
