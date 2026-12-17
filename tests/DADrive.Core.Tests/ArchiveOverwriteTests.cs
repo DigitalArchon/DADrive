@@ -6,21 +6,48 @@ using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
 
+// In four classes, which run side by side: in one, its cases one after another made the class the longest of the suite
+// (over ten minutes on the lab's VMs), and the suite ran into the runner's limit on Fedora.
+
 /// <summary>Does the archive still contain the right bytes after a rename over an existing entry?</summary>
 public sealed class ArchiveOverwriteTests : ArchiveOverwriteTestsBase
 {
     [Theory]
     [InlineData(ArchiveEncryption.None, Checksums.Deleted, "two", false)]
-    [InlineData(ArchiveEncryption.DriveCode, Checksums.Deleted, "two", false)]
     [InlineData(ArchiveEncryption.None, Checksums.Earlier, "two", false)]
-    [InlineData(ArchiveEncryption.DriveCode, Checksums.Earlier, "two", false)]
     [InlineData(ArchiveEncryption.None, Checksums.Current, "two", false)]
-    [InlineData(ArchiveEncryption.None, Checksums.Deleted, "xyz", false)]
-    [InlineData(ArchiveEncryption.None, Checksums.Deleted, "two", true)]
-    [InlineData(ArchiveEncryption.None, Checksums.Deleted, "two", false, true)]
-    [InlineData(ArchiveEncryption.DriveCode, Checksums.Earlier, "two", false, true)]
     public Task The_first_and_second_restores_match_the_source(ArchiveEncryption mode, Checksums records, string replacement, bool changeTime, bool swap = false) =>
         CheckOverwriteAsync(mode, records, replacement, changeTime, swap, moveParent: false);
+}
+
+/// <inheritdoc cref="ArchiveOverwriteTests"/>
+public sealed class ArchiveOverwriteEditTests : ArchiveOverwriteTestsBase
+{
+    [Theory]
+    [InlineData(ArchiveEncryption.None, Checksums.Deleted, "xyz", false)]
+    [InlineData(ArchiveEncryption.None, Checksums.Deleted, "two", true)]
+    public Task The_first_and_second_restores_match_the_source(ArchiveEncryption mode, Checksums records, string replacement, bool changeTime) =>
+        CheckOverwriteAsync(mode, records, replacement, changeTime, swap: false, moveParent: false);
+}
+
+/// <inheritdoc cref="ArchiveOverwriteTests"/>
+public sealed class ArchiveOverwriteEncryptedTests : ArchiveOverwriteTestsBase
+{
+    [Theory]
+    [InlineData(ArchiveEncryption.DriveCode, Checksums.Deleted)]
+    [InlineData(ArchiveEncryption.DriveCode, Checksums.Earlier)]
+    public Task The_first_and_second_restores_match_the_source(ArchiveEncryption mode, Checksums records) =>
+        CheckOverwriteAsync(mode, records, "two", changeTime: false, swap: false, moveParent: false);
+}
+
+/// <summary>Two files swapped and edited back to each other's bytes: the archive holds each at its own path.</summary>
+public sealed class ArchiveSwapOverwriteTests : ArchiveOverwriteTestsBase
+{
+    [Theory]
+    [InlineData(ArchiveEncryption.None, Checksums.Deleted)]
+    [InlineData(ArchiveEncryption.DriveCode, Checksums.Earlier)]
+    public Task The_first_and_second_restores_match_the_source(ArchiveEncryption mode, Checksums records) =>
+        CheckOverwriteAsync(mode, records, "two", changeTime: false, swap: true, moveParent: false);
 }
 
 /// <summary>Moving a directory preserves the name and immediate parent ID of every file in it.</summary>
