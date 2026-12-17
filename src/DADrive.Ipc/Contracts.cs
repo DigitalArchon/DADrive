@@ -132,7 +132,8 @@ public sealed record FolderInfo(
     ArchiveInfo? Archive = null,
     bool ComparingWithDrive = false,
     string? Exclusions = null,
-    MovedExclusionInfo? MovedExclusion = null)
+    MovedExclusionInfo? MovedExclusion = null,
+    int WaitingForWriters = 0)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -796,6 +797,12 @@ public static class Methods
 
     /// <summary>Forgets a program's remembered answer (<see cref="ForgetProgramRequest"/>).</summary>
     public const string ForgetProgram = "forgetProgram";
+
+    /// <summary>
+    /// "Upload now" (<see cref="FolderIdRequest"/>): the files of a folder with files on demand whose upload waits for the
+    /// program writing them (<see cref="FolderInfo.WaitingForWriters"/>) go up as they are, until the program closes them.
+    /// </summary>
+    public const string UploadWhileOpen = "uploadWhileOpen";
     public const string SetFolderPaused = "setFolderPaused";
     public const string SyncNow = "syncNow";
     public const string ConfirmFolderRemoval = "confirmFolderRemoval";

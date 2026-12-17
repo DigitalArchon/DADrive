@@ -206,6 +206,33 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     [ObservableProperty]
     public partial bool IsConfirmingRemove { get; set; }
 
+    /// <summary>
+    /// Files of the folder wait for the program writing them to close them, long enough to be named (in
+    /// <see cref="NotSynced"/>): "Upload now" is offered, which sends them as they are, after a question.
+    /// </summary>
+    public bool CanUploadWhileOpen => Info.WaitingForWriters > 0;
+
+    [ObservableProperty]
+    public partial bool IsConfirmingUploadNow { get; set; }
+
+    public string UploadNowQuestion => Info.WaitingForWriters == 1
+        ? "Upload it as it is now, while the program still has it open? What the program has not saved yet is not in it, and a file it is part way through writing (a database, say) may not open from your Drive. It goes up again each time it changes, until the program closes it."
+        : "Upload them as they are now, while programs still have them open? What the programs have not saved yet is not in them, and a file a program is part way through writing (a database, say) may not open from your Drive. Each goes up again each time it changes, until it is closed.";
+
+    [RelayCommand]
+    private void AskUploadNow() => IsConfirmingUploadNow = true;
+
+    [RelayCommand]
+    private void CancelUploadNow() => IsConfirmingUploadNow = false;
+
+    [RelayCommand]
+    private Task UploadNowAsync()
+    {
+        IsConfirmingUploadNow = false;
+
+        return owner.UploadWhileOpenAsync(Info.Id);
+    }
+
     [RelayCommand]
     private void Open() => Desktop.Open(Info.LocalPath);
 
@@ -808,6 +835,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         var confirming = Folders.Where(f => f.IsConfirmingRemove)
             .ToDictionary(f => (f.Info.Id, f.Info.LocalPath, f.Info.RemoteFolderId), f => f.KeepFetched);
         var forgetting = Folders.Where(f => f.PendingForget is not null).ToDictionary(f => f.Info.Id, f => f.PendingForget);
+        var askingUploadNow = Folders.Where(f => f.IsConfirmingUploadNow).Select(f => f.Info.Id).ToHashSet();
 
         // A card that has not changed stays: its buttons are not replaced under the pointer. How much a folder has
         // left to sync is not part of that: it is set on the card afterwards.
@@ -822,6 +850,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             }
 
             card.KeepForget(forgetting.GetValueOrDefault(folder.Id));
+            card.IsConfirmingUploadNow = askingUploadNow.Contains(folder.Id) && folder.WaitingForWriters > 0;
 
             return card;
         });
@@ -884,6 +913,8 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal Task CheckForDamageNowAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CheckForDamageNow, new FolderIdRequest(id)));
 
     internal Task CompareWithDriveAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CompareWithDrive, new FolderIdRequest(id)));
+
+    internal Task UploadWhileOpenAsync(int id) => TryAsync(() => Service.CallAsync(Methods.UploadWhileOpen, new FolderIdRequest(id)));
 
     internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
 

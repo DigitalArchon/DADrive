@@ -225,6 +225,16 @@
                     </StackPanel>
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
+                    <StackPanel Spacing="6" IsVisible="{Binding CanUploadWhileOpen}">
+                      <Button HorizontalAlignment="Left" Content="Upload now" Command="{Binding AskUploadNowCommand}" IsVisible="{Binding !IsConfirmingUploadNow}" />
+                      <StackPanel Spacing="6" IsVisible="{Binding IsConfirmingUploadNow}">
+                        <TextBlock Classes="wrap small" Text="{Binding UploadNowQuestion}" />
+                        <WrapPanel>
+                          <Button Margin="0,0,8,0" Content="Cancel" Command="{Binding CancelUploadNowCommand}" />
+                          <Button Classes="accent" Content="Upload as it is now" Command="{Binding UploadNowCommand}" />
+                        </WrapPanel>
+                      </StackPanel>
+                    </StackPanel>
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
                     <Expander Header="{Binding KeptCopiesHeader}" IsVisible="{Binding HasKeptCopies}">
                       <StackPanel Spacing="6">

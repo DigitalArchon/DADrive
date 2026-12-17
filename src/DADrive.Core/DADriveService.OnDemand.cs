@@ -151,12 +151,36 @@ public sealed partial class DADriveService
         _ = Task.Delay(WritingNamedAfter + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(
             _ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
 
+    /// <summary>How many files of a folder wait for the program writing them, long enough to be named. Under <see cref="_lock"/>.</summary>
+    private int WaitingForWritersCount(int folderId) => _stores.TryGetValue(folderId, out var store) ? store.WaitingForWriters().Count : 0;
+
+    /// <summary>
+    /// "Upload now": the files of a folder with files on demand whose upload waits for the program writing them go up as
+    /// they are, and again whenever they change, until the program closes them (see <see cref="OnDemandStore.UploadWhileOpen"/>).
+    /// </summary>
+    public void UploadWhileOpen(int folderId)
+    {
+        OnDemandStore? store;
+        lock (_lock)
+        {
+            _stores.TryGetValue(folderId, out store);
+        }
+
+        if (store is null || store.UploadWhileOpen() == 0)
+        {
+            throw new ServiceException("No file of this folder waits for a program to close it now.");
+        }
+
+        _logger.LogInformation("Files a program has open for writing are uploaded as they are, on the user's word");
+        OnChanged();
+    }
+
     /// <summary>What the folder says of files whose upload waits for the program that writes them; null if none has waited long. Under <see cref="_lock"/>.</summary>
     private string? WaitingForWritersIn(int folderId) =>
         _stores.TryGetValue(folderId, out var store) && store.WaitingForWriters() is { Count: > 0 } waiting
             ? waiting.Count == 1
-                ? $"A file here is not synced yet: {waiting[0]} is open for writing in a program, and goes up once the program closes it."
-                : $"{(waiting.Count >= 100 ? "100 or more" : waiting.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))} files here are not synced yet, {waiting[0]} among them: programs have them open for writing, and each goes up once closed."
+                ? $"A file here is not synced yet: {waiting[0]} is open for writing in a program, and goes up once the program closes it, or now with Upload now."
+                : $"{(waiting.Count >= 100 ? "100 or more" : waiting.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))} files here are not synced yet, {waiting[0]} among them: programs have them open for writing, and each goes up once closed, or now with Upload now."
             : null;
 
     private OnDemandInfo? OnDemandInfoOf(SyncFolder folder)

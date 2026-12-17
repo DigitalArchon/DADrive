@@ -477,7 +477,10 @@ on this computer, stays the default.
   open for writing goes up once the program has closed it, however long that takes, so that it
   never goes up half written. After two minutes its folder's card names it as not synced yet,
   waiting for the program: one that keeps a file open for good (a log, a database) holds its
-  upload until the program ends. A newer version from the Drive, or a removal on the Drive,
+  upload until the program ends. **Upload now** on the card sends it as it is, and again
+  whenever it changes, until the program closes it. It asks first: what the program has not
+  saved yet is not in it, and a file it is part way through writing (a database) may not open
+  from your Drive. A newer version from the Drive, or a removal on the Drive,
   waits until it is closed (see [Keeping your files safe](#keeping-your-files-safe)).
 - **Move to Trash** is not offered there: your file manager (Files, Nemo, Dolphin) says the item
   cannot be moved to the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the

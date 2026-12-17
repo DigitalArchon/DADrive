@@ -279,7 +279,7 @@ public sealed class OnDemandFolderTests : IDisposable
             await writer.WriteAsync("second line\n"u8.ToArray(), Ct);
             await writer.FlushAsync(Ct);
             await _drive.WaitUntilAsync(
-                () => service.GetState().Folders.Single().NotSynced?.Contains("A file here is not synced yet: log.txt is open for writing in a program, and goes up once the program closes it.", StringComparison.Ordinal) == true,
+                () => service.GetState().Folders.Single().NotSynced?.Contains("A file here is not synced yet: log.txt is open for writing in a program, and goes up once the program closes it, or now with Upload now.", StringComparison.Ordinal) == true,
                 () => $"the file named as waiting for its program (the folder says: {service.GetState().Folders.Single().NotSynced})");
             var folder = service.GetState().Folders.Single();
             Assert.DoesNotContain("does not allow", folder.NotSynced, StringComparison.Ordinal);
@@ -293,6 +293,54 @@ public sealed class OnDemandFolderTests : IDisposable
 
         await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Single().Size == "first line\nsecond line\n".Length, "the file up, once closed");
         await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is null, "nothing more said of it");
+    }
+
+    /// <summary>
+    /// B2 of the review of 16 December, "Upload now": a file a program keeps open for good (a log) waits for its close,
+    /// and the folder names it; said to, it goes up as it is, while still open, and again whenever it changes, until it
+    /// is closed.
+    /// </summary>
+    [Fact]
+    public async Task Upload_now_sends_a_file_kept_open_for_writing_as_it_is_and_as_it_changes()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var service = await _drive.StartServiceAsync();
+        service.WritingNamedAfter = TimeSpan.FromSeconds(1);
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "log.txt"), "first line\n");
+        service.StartUpload(Path.Combine(sources, "log.txt"), remote);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1, "the upload");
+
+        var shown = _drive.Folder.Combine("Drive");
+        var folder = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var log = Path.Combine(shown, "log.txt");
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(log),
+            "the folder mounted, with the Drive's file");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        async Task<long?> OnTheDrive() => (await service.ListDriveAsync(remote, Ct)).Single().Size;
+
+        var writer = new FileStream(log, FileMode.Append, FileAccess.Write);
+        try
+        {
+            await writer.WriteAsync("second line\n"u8.ToArray(), Ct);
+            await writer.FlushAsync(Ct);
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().WaitingForWriters == 1, "the file named as waiting for its program");
+            Assert.Equal("first line\n".Length, await OnTheDrive());
+
+            service.UploadWhileOpen(folder.Id);
+            await _drive.WaitUntilAsync(async () => await OnTheDrive() == "first line\nsecond line\n".Length, "the file up while open");
+            Assert.Equal(0, service.GetState().Folders.Single().WaitingForWriters);
+
+            await writer.WriteAsync("third line\n"u8.ToArray(), Ct);
+            await writer.FlushAsync(Ct);
+            await _drive.WaitUntilAsync(async () => await OnTheDrive() == "first line\nsecond line\nthird line\n".Length, "its change up while open");
+        }
+        finally
+        {
+            await writer.DisposeAsync();
+        }
     }
 
     /// <summary>

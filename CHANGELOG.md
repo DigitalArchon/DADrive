@@ -16,6 +16,10 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Added
 
+- **Upload now, for a file a program keeps open.** In a folder with files on demand, a file a program has open for
+  writing waits until the program closes it, and after two minutes its folder's card names it. The card now offers
+  **Upload now**: the file goes up as it is, and again whenever it changes, until the program closes it. It asks
+  first, as what the program has not saved yet is not in it.
 - **The copies the sync engine keeps are listed.** When two versions of an item meet (two of one name, a removal on
   one side and a change on the other, an edit here while the Drive had a newer one), the engine keeps both, one
   under a new name. Each folder's card on the Folders page now lists those copies, with why and when, known from what

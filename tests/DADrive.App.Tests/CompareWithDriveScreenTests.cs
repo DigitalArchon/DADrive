@@ -14,6 +14,46 @@ namespace DADrive.App.Tests;
 public sealed class CompareWithDriveScreenTests
 {
     /// <summary>
+    /// B2 of the review of 16 December: a file held while a program keeps it open for writing is named on its folder's
+    /// card, which offers "Upload now"; it asks first (what the program has not saved is not in it), and only then
+    /// asks the service.
+    /// </summary>
+    [Fact]
+    public Task A_folders_card_offers_to_upload_a_file_kept_open_and_asks_first() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var folder = service.State!.Folders[0] with
+        {
+            Status = FolderStatus.Incomplete,
+            NotSynced = "A file here is not synced yet: logs/app.log is open for writing in a program, and goes up once the program closes it, or now with Upload now.",
+            WaitingForWriters = 1,
+        };
+        service.Set(service.State! with { Folders = [folder, .. service.State!.Folders.Skip(1)] });
+        model.SelectedPage = model.Folders;
+        Headless.Settle();
+
+        var card = model.Folders.Folders[0];
+        Assert.True(card.CanUploadWhileOpen);
+        Assert.All(model.Folders.Folders.Skip(1), other => Assert.False(other.CanUploadWhileOpen));
+        card.AskUploadNowCommand.Execute(null);
+        Assert.True(card.IsConfirmingUploadNow);
+        Assert.StartsWith("Upload it as it is now, while the program still has it open?", card.UploadNowQuestion, StringComparison.Ordinal);
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.UploadWhileOpen);
+
+        // The state comes again meanwhile (it does, several times a second): the question stays open.
+        service.Set(service.State! with { Folders = [folder with { ItemsLeft = 1 }, .. service.State!.Folders.Skip(1)] });
+        Headless.Settle();
+        card = model.Folders.Folders[0];
+        Assert.True(card.IsConfirmingUploadNow);
+        Headless.Screenshot(window, "08f-folders-upload-now");
+
+        await card.UploadNowCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.UploadWhileOpen, (object?)new FolderIdRequest(folder.Id)), service.Calls[^1]);
+        Assert.False(card.IsConfirmingUploadNow);
+    });
+
+    /// <summary>
     /// Review of 16 December, B4: the copies the sync engine kept under new names (a name clash, a delete conflict, an
     /// edit conflict) were said nowhere: they are listed on their folder's card, with why and when, and nothing else
     /// is done with them.

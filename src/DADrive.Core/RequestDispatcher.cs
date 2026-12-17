@@ -124,6 +124,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.ForgetProgramAsync(Params<ForgetProgramRequest>().Program, ct);
                 return null;
 
+            case Methods.UploadWhileOpen:
+                service.UploadWhileOpen(Params<FolderIdRequest>().FolderId);
+                return null;
+
             case Methods.SetFolderPaused:
             {
                 var request = Params<FolderPausedRequest>();

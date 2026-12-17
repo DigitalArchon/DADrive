@@ -94,4 +94,38 @@ public sealed class OnDemandWritingTests
         Assert.False(store.IsBeingWritten(5));
         Assert.Empty(store.WaitingForWriters());
     }
+
+    /// <summary>
+    /// "Upload now" (B2 of the review of 16 December): a file the folder names as waiting for its program goes up as it
+    /// is, and whenever it changes, until it is closed; one not named yet is not touched by it, and once closed and
+    /// opened again it waits as any file does.
+    /// </summary>
+    [Fact]
+    public void Upload_now_lets_a_named_file_go_up_while_open_until_it_is_closed()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var store = new OnDemandStore(folder.Path, NullLogger.Instance) { Time = clock };
+        var asked = 0;
+        store.WritingEnded += () => asked++;
+
+        store.NoteWriting(5, open: true);
+        Assert.True(store.HoldsUpload(5, "db/data.db"));
+        Assert.Equal(0, store.UploadWhileOpen());
+        Assert.Equal(0, asked);
+
+        clock.Pass(OnDemandStore.UsualWritingNamedAfter);
+        Assert.Equal(["db/data.db"], store.WaitingForWriters());
+        Assert.Equal(1, store.UploadWhileOpen());
+        Assert.Equal(1, asked);
+        Assert.False(store.HoldsUpload(5, "db/data.db"));
+        Assert.False(store.HoldsUpload(5, "db/data.db"));
+        Assert.Empty(store.WaitingForWriters());
+        Assert.True(store.IsBeingWritten(5));
+
+        // Closed, and opened again: it waits again.
+        store.NoteWriting(5, open: false);
+        store.NoteWriting(5, open: true);
+        Assert.True(store.HoldsUpload(5, "db/data.db"));
+    }
 }

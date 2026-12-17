@@ -892,7 +892,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     Archive: ArchiveInfoOf(f),
                     ComparingWithDrive: _engines.GetValueOrDefault(f.Id)?.IsComparingWithDrive == true,
                     Exclusions: f.Exclusions,
-                    MovedExclusion: _engines.GetValueOrDefault(f.Id)?.MovedExclusion))
+                    MovedExclusion: _engines.GetValueOrDefault(f.Id)?.MovedExclusion,
+                    WaitingForWriters: f.OnDemand ? WaitingForWritersCount(f.Id) : 0))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,

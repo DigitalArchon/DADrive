@@ -261,15 +261,16 @@ public sealed class OnDemandStore
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// Files open for writing through the mount, by inode: since when (a timestamp of <see cref="Time"/>), and, once an
-    /// upload of it was held, where it is in the folder.
+    /// Files open for writing through the mount, by inode: since when (a timestamp of <see cref="Time"/>), once an upload
+    /// of it was held, where it is in the folder, and whether the user said to upload it while open (<see cref="UploadWhileOpen"/>).
     /// </summary>
-    private readonly Dictionary<ulong, (long Since, string? Held)> _writing = [];
+    private readonly Dictionary<ulong, (long Since, string? Held, bool Allowed)> _writing = [];
 
     /// <summary>
-    /// Told when a file whose upload was held while a program wrote it is no longer open for writing: the upload is to
-    /// be tried again now (the engine tries a refused one again only when asked). Not told of a file nothing was held
-    /// for: its close is a change the watcher reports, and it goes up as any changed file does.
+    /// Told when a file whose upload was held while a program wrote it is no longer open for writing, or is to go up all
+    /// the same (<see cref="UploadWhileOpen"/>): the upload is to be tried again now (the engine tries a refused one again
+    /// only when asked). Not told of a file nothing was held for: its close is a change the watcher reports, and it goes
+    /// up as any changed file does.
     /// </summary>
     public event Action? WritingEnded;
 
@@ -284,7 +285,7 @@ public sealed class OnDemandStore
         {
             if (open)
             {
-                _writing.TryAdd(inode, (Time.GetTimestamp(), null));
+                _writing.TryAdd(inode, (Time.GetTimestamp(), null, false));
 
                 return;
             }
@@ -334,7 +335,8 @@ public sealed class OnDemandStore
         lock (_writing)
         {
             var inode = InodeOf(id);
-            if (!_writing.TryGetValue(inode, out var writing))
+            // Not one the user said to upload while open: it goes up as it is, whenever it changes, until it is closed.
+            if (!_writing.TryGetValue(inode, out var writing) || writing.Allowed)
             {
                 return false;
             }
@@ -361,11 +363,43 @@ public sealed class OnDemandStore
         lock (_writing)
         {
             return [.. _writing.Values
-                .Where(w => w.Held is not null && Time.GetElapsedTime(w.Since) >= WritingNamedAfter)
+                .Where(w => w.Held is not null && !w.Allowed && Time.GetElapsedTime(w.Since) >= WritingNamedAfter)
                 .OrderBy(w => w.Since)
                 .Select(w => w.Held!)
                 .Take(most)];
         }
+    }
+
+    /// <summary>
+    /// "Upload now", for the files whose upload waits for the program writing them and that the folder names
+    /// (<see cref="WaitingForWriters"/>): each goes up as it is now, and again whenever it changes, until the program
+    /// closes it. What the program has not written yet is not in it, and a file it is part way through writing (a
+    /// database) may not open from the Drive: the user is told so before. The engine is asked to try them again now
+    /// (<see cref="WritingEnded"/>). The live-readiness review of 16 December left this to the user, for a program
+    /// that keeps a file open for good.
+    /// </summary>
+    /// <returns>How many files it was said of.</returns>
+    public int UploadWhileOpen()
+    {
+        var allowed = 0;
+        lock (_writing)
+        {
+            foreach (var (inode, writing) in _writing.ToList())
+            {
+                if (writing.Held is not null && !writing.Allowed && Time.GetElapsedTime(writing.Since) >= WritingNamedAfter)
+                {
+                    _writing[inode] = writing with { Allowed = true };
+                    allowed++;
+                }
+            }
+        }
+
+        if (allowed > 0)
+        {
+            WritingEnded?.Invoke();
+        }
+
+        return allowed;
     }
 
     /// <summary>
