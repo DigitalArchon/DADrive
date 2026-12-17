@@ -179,6 +179,44 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.Equal(2, Volatile.Read(ref reads));
     }
 
+    /// <summary>
+    /// Full lab run of 17 December (LateSeedingTests on p330-cachyos): the watcher's word that a copy had written the
+    /// rest of a file, and given it its time, was still queued when the file's moment came; judged by the last word
+    /// passed on (its making), the file was compared before the copy was done, and passed on with the size and time it
+    /// had been made with. The time given a moment later made it a changed file, kept twice. What decides is the file's
+    /// own change time, which every write and every time given moves: the file is passed on once that has been left
+    /// alone for a moment, with its size and time as they are then.
+    /// </summary>
+    [Fact]
+    public async Task A_file_whose_later_writes_the_watcher_has_not_told_of_yet_is_judged_once_it_is_left_alone()
+    {
+        var content = RandomNumberGenerator.GetBytes(40_000);
+        var path = _folder.Combine("copy.bin");
+        await File.WriteAllBytesAsync(path, content[..10_000], Ct);
+        var watcher = new Watcher();
+        var (late, _, told, _) = SetupWith(watcher, null, null, null, ("copy.bin", content, "r1", "rev1"));
+        using var _ = late;
+
+        // Made, told of; the rest written and, a moment later (within the moment it is to be left alone for), given its
+        // time: neither told. Judged by the word passed on, it was judged before the time was given, with the size it was
+        // made with.
+        watcher.Tell(Created("copy.bin"));
+        await File.WriteAllBytesAsync(path, content, Ct);
+        await Task.Delay(LateAdoption.SettleFor * 0.6, Ct);
+        var time = DateTime.UtcNow.AddHours(-5);
+        Assert.False(Told(told, "copy.bin"), "passed on while the copy was writing it");
+        File.SetLastWriteTimeUtc(path, time);
+
+        await WaitAsync(() => Told(told, "copy.bin"), "passed on");
+        EventLogEntry<long> entry;
+        lock (told)
+        {
+            entry = told.Single(e => e.Name == "copy.bin");
+        }
+
+        Assert.Equal((Adoption.VersionOf("r1", "rev1"), (long?)content.Length, time), (entry.ContentVersionHint, entry.Size, entry.LastWriteTimeUtc));
+    }
+
     /// <summary>Review of 2026-12-05: a folder whose name begins with two dots ("..archive") is inside the sync folder.</summary>
     [Fact]
     public async Task A_file_in_a_folder_whose_name_begins_with_two_dots_is_judged_and_one_outside_the_sync_folder_is_not()

@@ -183,6 +183,28 @@ internal sealed class LateAdoption : IDisposable
     }
 
     /// <summary>
+    /// A file here as it is now, if it is still the file <paramref name="id"/>, and whether its status changed in the last
+    /// <see cref="SettleFor"/>; null if it is gone, another file is in its place, or it cannot be looked at. One look at
+    /// this computer's own disk (sync folders are never on a network share).
+    /// </summary>
+    private (NodeStat Stat, bool ChangedJustNow)? AsItIs(string relativePath, long id)
+    {
+        try
+        {
+            using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relativePath));
+            var stat = LinuxFs.Describe(fd);
+
+            return stat.Id != id || stat.Kind != NodeKind.File
+                ? null
+                : (stat, LinuxFs.StatusChangedUtc(fd) is { } changed && UtcNow() - changed < SettleFor);
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Waits until a file here has been left alone for <see cref="SettleFor"/> (at most <see cref="SettleInListingAtMost"/>),
     /// and says how it is then; null if it is gone, or another file is in its place.
     /// </summary>
@@ -1625,6 +1647,16 @@ internal sealed class LateAdoption : IDisposable
                         }
 
                         var (finding, version) = judging.IsCompletedSuccessfully ? judging.Result : (Finding.None, 0L);
+
+                        // Found the same, but changed since it was compared (the watcher's word of it still to come):
+                        // compared again once it is left alone, as it is then.
+                        if (finding == Finding.Same && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
+                            && (after.ChangedJustNow || after.Stat.Size != held.Entry.Size || after.Stat.LastWriteTimeUtc != held.Entry.LastWriteTimeUtc))
+                        {
+                            held.Written = System.Diagnostics.Stopwatch.GetTimestamp();
+                            continue;
+                        }
+
                         if (finding == Finding.Shorter && quiet < QuietFor)
                         {
                             continue;
@@ -1652,6 +1684,20 @@ internal sealed class LateAdoption : IDisposable
 
                     if (quiet >= SettleFor && System.Diagnostics.Stopwatch.GetTimestamp() >= held.NotBefore)
                     {
+                        // The watcher's word comes through a queue, which a busy machine keeps waiting: by it, a copy still
+                        // writing the file, or about to give it its time, had been quiet since the file was made, and it was
+                        // compared with the size it was made with (full lab run of 17 December). What decides is the file's
+                        // own change time, which every write and every time given moves; and it is compared as it is.
+                        if (_owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } now)
+                        {
+                            if (now.ChangedJustNow)
+                            {
+                                continue;
+                            }
+
+                            held.Entry = held.Entry with { Size = now.Stat.Size, LastWriteTimeUtc = now.Stat.LastWriteTimeUtc };
+                        }
+
                         held.NotBefore = 0;
                         held.JudgedAt = held.Written;
                         toJudge.Add((id, held, held.Entry, held.Written));

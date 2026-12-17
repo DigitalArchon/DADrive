@@ -126,6 +126,12 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   Drive by its size and time alone; a program that puts the time back after an edit (`touch -r`, `cp -p`, `rsync -t`,
   an archive unpacked) made its edit look synced, and the only copy was emptied or deleted. The content is now read and
   compared with the version on your Drive first, and kept if it differs. (Trimming the download cache already did so.)
+- **A file copied into a sync folder could be kept twice on a busy computer.** A file copied in that is the same as
+  the Drive's file of its name is recognised as that file once the copy has left it alone. That moment was judged by
+  the last word of the folder's watcher, which comes through a queue; on a busy computer the word of the copy's last
+  writes was still in it, so the file was compared before the copy was done (and with the size it was made with), and
+  the time the copy gave it a moment later made it a changed file, kept beside the Drive's under a "Name clash" name.
+  The file's own change time now decides, and it is compared as it is.
 - **An edit with its time put back, made while a folder was paused or DA Drive was not running, stayed unsynced
   unsaid**, until the damage check's next monthly pass: sync goes by size and time, and the check heard only of writes
   it saw. When a folder starts syncing, the check now looks at each file whose change time moved since it was last
