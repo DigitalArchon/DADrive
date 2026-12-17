@@ -6,7 +6,7 @@
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
 
-> **Status: public beta (1.2.0-beta.1).** It runs, its tests pass on six Linux machines, and
+> **Status: public beta (1.3.0-beta.1).** It runs, its tests pass on six Linux machines, and
 > it has synced two real Proton accounts on three of them, but it has no track record yet.
 > Use it with files you also keep elsewhere, and not yet with an account that holds data you
 > cannot afford to lose.
@@ -20,7 +20,7 @@ be on ext4 or btrfs. In the folder holding both files, run the following in a te
 only if the checksum command prints `OK`.
 
 ```sh
-image=DADrive-1.2.0-beta.1-x86_64.AppImage
+image=DADrive-1.3.0-beta.1-x86_64.AppImage
 sha256sum --check "$image.sha256" &&
     chmod +x "$image" &&
     DADRIVE_BACKEND=test "./$image"
@@ -171,9 +171,16 @@ two-way sync, the Drive browser, held removals, conflicts, sign-in and sign-out,
 corruption check with Restore and Keep, the protections listed above except where the manual
 says otherwise.
 
-New in 1.2, and tried less than the rest: archives (a folder copied to the Drive, plain or
-encrypted with a code of its own, updated when you say, and found on your other computers),
-and **Compare with the Drive**, which has a sync folder listed again to find what it missed.
+New in 1.3, and tried less than the rest: hardening against ransomware (nothing is deleted
+for good until it has been in the Drive's trash for three days, and an encrypted folder's
+header is always put back), **A copy as it was…** of a Drive folder at a time you choose,
+videos played straight from the Drive, a Photos timeline and gallery with private albums,
+Proton Computers, rules for what a sync folder leaves out, and transfers that can be paused.
+**Every computer signed in to the same account moves to 1.3 at the same time, and none goes
+back**: the [changelog](CHANGELOG.md) says why.
+New in 1.2: archives (a folder copied to the Drive, plain or encrypted with a code of its
+own, updated when you say, and found on your other computers), and **Compare with the
+Drive**, which has a sync folder listed again to find what it missed.
 New in 1.1: folders with files on demand (listed in full, downloaded when opened), Proton
 Photos, Proton Docs written as Markdown, and downloads from a public link someone gave you.
 Not there yet: long runs on real accounts. The
@@ -225,7 +232,7 @@ records how to port these patches across Proton releases and verify the resultin
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>` in the form Proton gives:
-1.2.0-beta.1 sends `external-drive-dadrive@1.2.0-beta+1`, and a stable release
+1.3.0-beta.1 sends `external-drive-dadrive@1.3.0-beta+1`, and a stable release
 `external-drive-dadrive@<version>-stable`. Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.

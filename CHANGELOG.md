@@ -8,11 +8,20 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.3.0-beta.1] - 2026-12-17
+
 Hardening against ransomware and other harmful programs running as you: what cannot be undone is made to
 wait, and an encrypted folder's header is kept on the Drive. The manual has a section of its own on it,
 **Ransomware and other harmful programs**, which also says what no sync client can do, and what to do if it
 happens. And videos played straight from the Drive, a Photos timeline and gallery, private albums, Proton
-Computers, what a sync folder leaves out, and transfers that can be paused.
+Computers, what a sync folder leaves out, and transfers that can be paused. Proton is told
+`external-drive-dadrive@1.3.0-beta+1`.
+
+**Every computer signed in to the same account moves to 1.3.0-beta.1 at the same time, and none goes back.**
+DA Drive does not check this. Going back to 1.2.0-beta.1 on a computer that has run 1.3 has it check every file
+again (in an encrypted folder, by comparing each with the Drive, which takes a long time), stops folders with rules
+about what they leave out and folders of a Proton Computer from syncing, and leaves its login entry pointing at
+the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 
 ### Added
 
