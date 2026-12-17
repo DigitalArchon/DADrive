@@ -291,6 +291,28 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
     }
 
     /// <summary>
+    /// A name in the sync engine's own pattern for a download under way (".~name-Temp-abcdef.tmp") is never given to a
+    /// file of the user's on the mount: renamed to it, or given it as a second name, the file would leave sync as any
+    /// temporary file's name does, while the download cache and a folder stopped without its downloads take such a name
+    /// for the engine's own and could let go of its content as synced (showstopper review of 17 December, from reading:
+    /// so it is refused, and stays so).
+    /// </summary>
+    [Fact]
+    public async Task A_file_is_never_given_the_engines_own_temporary_name_on_the_mount()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var named = Path.Combine(shown.Top, ".~file.txt-Temp-abcdef.tmp");
+
+        await DownloadAsync(path, "data");
+        Assert.Throws<IOException>(() => File.Move(path, named, overwrite: true));
+        Assert.Throws<IOException>(() => DADrive.Sync.Linux.Tests.TestFolder.HardLink(path, named));
+        Assert.False(File.Exists(Path.Combine(shown.Store, ".~file.txt-Temp-abcdef.tmp")));
+        Assert.Equal("data", await File.ReadAllTextAsync(path, Ct));
+    }
+
+    /// <summary>
     /// Live-readiness review of 16 December, finding 1: an edit made while the folder was paused, whose size and time a
     /// program then put back, was taken for the synced version when the folder stopped without its downloads, and
     /// deleted: the only copy. Each download is read before it is deleted; one that is not the Drive's version is kept.
