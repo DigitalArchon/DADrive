@@ -315,7 +315,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded, StringComparison.Ordinal)
             ? "it stays on this computer because your rules exclude it from sync"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.FileRefusal, StringComparison.Ordinal)
-            ? "DA Drive cannot confirm that this file has no local edits. It kept the file here. Make a separate copy and check for damage"
+            ? "DA Drive cannot confirm that this file has no local edits. It kept the file here. Choose Check for damage now: an edit is then reported, with Restore and Keep. If nothing is found, move the file out of the sync folder to let the Drive's change through"
         : message.Contains(DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandStore.NotAsSyncedRefusal, StringComparison.Ordinal)
             ? "DA Drive cannot confirm that these contents are on Drive. It kept the local file. Copy it somewhere safe before replacing it"
         : message.Contains(DADrive.Sync.Linux.FileSystem.Writers.Refusal, StringComparison.Ordinal)
