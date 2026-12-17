@@ -156,7 +156,10 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// an item only through the share it is in, and what is known here of a Computer's items is its sync folders' tops
     /// and what the Drive page or a path has shown since the start: an item deeper in, held by its folder's engine, was
     /// read again (or passed on, once accepted) through My files' share, answered "not there", and never synced. So,
-    /// where there is a Computer it may be in, Proton is asked which share the item is in, as Proton's SDK asks.
+    /// where there is a Computer it may be in, Proton is asked which share the item is in, as Proton's SDK asks. Only an
+    /// answer naming a share known here, or Proton's "not found", is taken; any other (an error, no share named) throws
+    /// <see cref="ShareNotKnownException"/>: the item was not asked about. Read through My files' share on such an answer,
+    /// an accepted change in a Computer was answered "not there" and dropped for good (review of 18dedea, finding 3).
     /// </summary>
     private async Task<string> ShareForAsync(string id, CancellationToken cancellationToken)
     {
@@ -177,25 +180,41 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         // As Proton's own requests are marked: the session is filled in further down the chain.
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            // Not there, or not asked: My files' share, as before, where the item is read for its own answer.
-            return ShareId;
-        }
-
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var limited = new LimitedMemoryStream(64 * 1024, () => new InvalidDataException("The answer for an item's share is larger than any real one"));
         await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
-        using var json = JsonDocument.Parse(limited.ToArray());
-        var share = json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("ContextShareID", out var named) && named.ValueKind == JsonValueKind.String
+        JsonElement answer;
+        try
+        {
+            using var json = JsonDocument.Parse(limited.ToArray());
+            answer = json.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            throw new ShareNotKnownException((int)response.StatusCode);
+        }
+
+        if (answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty("Code", out var code) && code.ValueKind == JsonValueKind.Number
+            && code.TryGetInt32(out var number) && number == (int)ResponseCode.DoesNotExist)
+        {
+            // Not on the Drive at all: read through My files' share for its own answer, which says so.
+            return ShareId;
+        }
+
+        var share = response.IsSuccessStatusCode && answer.ValueKind == JsonValueKind.Object
+            && answer.TryGetProperty("ContextShareID", out var named) && named.ValueKind == JsonValueKind.String
             ? named.GetString()
             : null;
-
-        // Only a share known here: My files', or a Computer's that a sync folder is in. The engine that held the item is
-        // one of those; any other answer is not taken, and the item is read through My files' share, as before.
-        if (share is null || share == ShareId || !browser.IsComputerShare(share))
+        if (share == ShareId)
         {
             return ShareId;
+        }
+
+        // Only a share known here: My files', or a Computer's that a sync folder is in. The engine that held the item is
+        // one of those. Any other answer, or none, says nothing of where the item is: it is asked about again later.
+        if (share is null || !browser.IsComputerShare(share))
+        {
+            throw new ShareNotKnownException((int)response.StatusCode);
         }
 
         try
@@ -739,3 +758,6 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
     }
 }
+
+/// <summary>Proton's answer said nothing of which share an item is in: the item was not asked about (it is again later).</summary>
+internal sealed class ShareNotKnownException(int status) : IOException($"Which share an item is in could not be learnt (HTTP {status})");
