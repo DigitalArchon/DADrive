@@ -215,8 +215,15 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// As synced: recorded with this size and time, by a transfer or a damage check, or by an earlier version. Asked
+    /// only before a folder removed on the Drive goes to the Trash here, where a file saved since would go unsynced;
+    /// the Trash keeps what goes there. What lets go of a file's only copy here asks <see cref="RecordedContent"/>,
+    /// which takes only what a transfer or the Drive confirmed. Asked for that proof, every file synced before the
+    /// upgrade to this version kept the folders removed on the Drive here, for good, said to hold a changed file.
+    /// </summary>
     public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
-        RecordedContent(fileId, size, lastWriteTimeUtc) is not null;
+        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc;
 
     public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
         TryGet(fileId, out var record) && record.Verified && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
