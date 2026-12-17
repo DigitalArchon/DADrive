@@ -1043,7 +1043,11 @@ public sealed partial class DADriveService
         }
 
         var heldSince = DateTime.UtcNow - HeldChangeGrace;
-        return records.HasPendingRelease(folderId) || records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
+
+        // A change of older state, which says no folder, is a sync folder's: counted for an archive too, it kept the
+        // archive's update from ending, Syncing for good with nothing said (review of ec1169c).
+        var archive = _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.Archive is not null;
+        return records.HasPendingRelease(folderId, includeUnowned: !archive) || records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
     }
 
     private void OnRecordsReleaseWanted(object? sender, EventArgs e)
@@ -1846,15 +1850,21 @@ public sealed partial class DADriveService
         // every go's time from the rest.
         IReadOnlyList<(string Id, bool Removed)> pending;
         bool everyEngineRuns;
+        HashSet<int> running;
         lock (_lock)
         {
             pending = [.. records.Releases(includeWaitingForListing: false).OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.LastAsked : 0)];
 
-            // Older records lack the owning folder. While any folder's engine is not running (paused, not in
-            // place, starting), an item of that folder may be passed on and taken by no engine, and is not to be given
-            // up for it. Its folder takes it once it runs again.
-            everyEngineRuns = _folders.Folders.All(f => FolderStatusOf(f) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete);
+            // While the engine of an item's folder is not running (paused, not in place, starting), the item may be passed
+            // on and taken by no engine, and is not to be given up for it: its folder takes it once it runs again. Older
+            // records lack the owning folder: any sync folder may be its. Archives are not among them: a finished one is
+            // paused for good, and counted, it kept every change from ever being given up, its folder Syncing for good
+            // with nothing said (review of ec1169c).
+            running = [.. _folders.Folders.Where(f => FolderStatusOf(f) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete).Select(f => f.Id)];
+            everyEngineRuns = _folders.Folders.Where(f => f.Archive is null).All(f => running.Contains(f.Id));
         }
+
+        bool OwnerRuns(string id) => records.FolderOfRelease(id) is { } owner && (owner == 0 ? everyEngineRuns : running.Contains(owner));
 
         var result = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
         lock (_lock)
@@ -1880,7 +1890,7 @@ public sealed partial class DADriveService
 
             // Only what the Drive answered for counts as tried: an item the Drive could not be asked about was not; nor
             // anything while an engine that may be the item's is not running.
-            foreach (var id in everyEngineRuns ? result.Tried : [])
+            foreach (var id in result.Tried.Where(OwnerRuns))
             {
                 var (answered, since, lastAsked) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, 0L, now);
                 if (answered++ == 0)

@@ -1984,7 +1984,9 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   Drive again, a file with no record is compared with its Drive copy when DA Drive next
   starts: one edited with its old size and time put back goes up, and one the Drive changed
   meanwhile is kept here with a notice rather than replaced, as DA Drive cannot tell that it
-  holds no edit of its own.
+  holds no edit of its own. One it cannot read then (its permissions, a bad block) is named on
+  the folder's card as not synced until it can be, and then goes up, even if unchanged: the
+  Drive keeps the version it replaces.
 - **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
   folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
   file it cannot read is passed over, and records are kept: they are only dropped after a

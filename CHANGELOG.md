@@ -155,12 +155,18 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   Drive file belongs to the local file ID and sends the edited contents with the move.
 - **Renaming or swapping folders could leave older files in a completed archive or a synced folder.**
   DA Drive now follows each file's original Drive link through a folder move. This also covers a local
-  edit made while another computer renamed the file or its folder, including a file whose Drive version has
-  no checksum, and a file that cannot be read no longer stops the rest of its folder.
+  edit made while another computer renamed the file or its folder, or renamed it as you did here, including a
+  file whose Drive version has no checksum, which is fetched to be compared.
+- **A file that could not be read could hide an edit or stop its folder after Delete checksums.** A synced file
+  this computer did not let DA Drive read (its permissions, a bad block) while it was moved, here or on another
+  computer, was either called up to date with an edit still only here, or stopped the folder's other files from
+  syncing. It is now named as not synced until it can be read, and its contents then go up; the Drive keeps the
+  version they replace. A record the damage check makes from a file here alone no longer counts as synced.
 - **Files moved while DA Drive was not running could be sent up again after Delete checksums.** A file moved on
   another computer looked like one renamed here, and a file renamed here was sent up whatever it held; the other
   computers then fetched it again. DA Drive now checks where the file was when it last synced, and compares a file
-  renamed here with the Drive file that moves with it: only other contents go up.
+  renamed here with the Drive file that moves with it, fetching it when it has no checksum: only other contents
+  go up.
 - **An edit with its old size and time put back could stay off the Drive after Delete checksums.** Made while DA
   Drive was not running, it was found to differ from the Drive at the next start, but the folder said it was up to
   date until the file next changed. It now goes up, as long as the Drive still has the version last synced; the
@@ -170,6 +176,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 - **A comparison could clear a warning for another folder or a newer accepted change.** A comparison
   now covers only changes already waiting when it began. If an older record lacks the folder ID, DA Drive
   keeps the warning until it finds the item or every sync folder has been compared (archives do not count).
+- **An archive could keep accepted changes from ever being given up, or stay open itself.** A finished archive,
+  which is paused, counted as a folder not running, so a change no sync folder took up was tried for good with its
+  folder saying Syncing and nothing else; and a change from an older version kept an unrelated archive's update
+  from ending. Archives no longer count for either.
 - **A removal or replacement on the Drive could take a local edit to the desktop Trash.** DA Drive keeps
   the file in place if its contents cannot be confirmed or a damage warning is pending. This includes
   edits made while a newer version downloads, even when the file's size and write time stay the same.

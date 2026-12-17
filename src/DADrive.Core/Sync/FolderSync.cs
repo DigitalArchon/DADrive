@@ -557,8 +557,11 @@ public sealed class FolderSync : IAsyncDisposable
                 () => guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _folder.ComputerShare ?? _backend.ShareId)),
                 _folder.RemoteFolderId,
                 _folder.LocalPath,
+                // Known by a record a transfer or the Drive made, or one from before 1.3 in a folder synced in full. One the
+                // damage check made from the bytes here alone vouches for nothing: after Delete checksums it recorded an
+                // edit the Drive never had, and the file was taken for synced from then on (review of ec1169c).
                 (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record)
-                    && (!watching.ReadOnly || record.Verified) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
+                    && (record.Verified || (record.Earlier && !watching.ReadOnly)) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
                 _contentWitness,
                 _logger,
                 byContent: Encrypted is not null,

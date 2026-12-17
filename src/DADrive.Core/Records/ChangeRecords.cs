@@ -852,11 +852,22 @@ internal sealed class ChangeRecords
     /// A retry can outlast any estimate of when the change feed should have delivered an item. Keep its folder
     /// waiting until the item is accounted for. Older records lack the folder ID, so any folder may be its own.
     /// </summary>
-    public bool HasPendingRelease(int folderId)
+    /// <param name="includeUnowned">Count those of older state, which says no folder (not for an archive: such a change is
+    /// a sync folder's, and counted for an archive it kept the archive's update from ending).</param>
+    public bool HasPendingRelease(int folderId, bool includeUnowned = true)
     {
         lock (_lock)
         {
-            return _releasing.Values.Any(r => r.FolderId == folderId || r.FolderId == 0);
+            return _releasing.Values.Any(r => r.FolderId == folderId || (includeUnowned && r.FolderId == 0));
+        }
+    }
+
+    /// <summary>The sync folder a pending change is for: 0 for one of older state, which says none; null if none is pending.</summary>
+    public int? FolderOfRelease(string id)
+    {
+        lock (_lock)
+        {
+            return _releasing.TryGetValue(IdKey.Of(id), out var release) ? release.FolderId : null;
         }
     }
 

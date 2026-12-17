@@ -474,7 +474,7 @@ public sealed class LateAdoptionTests : IDisposable
     }
 
     [Fact]
-    public async Task A_file_the_disk_cannot_read_under_a_moved_link_is_left_to_the_engine_not_refused_for_good()
+    public async Task A_file_the_disk_cannot_read_under_a_moved_link_goes_to_the_engine_as_changed_not_refused_for_good()
     {
         await File.WriteAllBytesAsync(_folder.Combine("notes.txt"), "two"u8.ToArray(), Ct);
         var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null,
@@ -488,9 +488,13 @@ public sealed class LateAdoptionTests : IDisposable
         late.KnownPlace = (_, _) => Task.FromResult<(string Name, long FolderId)?>(("notes.txt", rootId));
         late.SyncedRevision = (_, _, _, _) => Task.FromResult<(string Id, string Revision)?>(("source", "rev0"));
 
-        // Refused, the engine's listing of the whole folder failed again every minute, for good (review of f7db3f5).
+        // Refused, the engine's listing of the whole folder failed again every minute, for good (review of f7db3f5). Left
+        // as unchanged, an edit in it was called up to date (review of ec1169c): taken for changed, the engine tries to
+        // send it, cannot read it and names it, the same version at every look.
         var listed = Assert.Single(await ListAsync(listing));
-        Assert.Equal(0, listed.ContentVersionHint);
+        Assert.True(listed.ContentVersionHintForKnown);
+        Assert.NotEqual(0, listed.ContentVersionHint);
+        Assert.Equal(listed.ContentVersionHint, Assert.Single(await ListAsync(listing)).ContentVersionHint);
     }
 
     private sealed class Witness : DADrive.Sync.Linux.FileSystem.Client.IContentWitness

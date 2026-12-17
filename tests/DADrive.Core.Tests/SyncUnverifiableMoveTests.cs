@@ -7,9 +7,9 @@ namespace DADrive.Core.Tests;
 
 /// <summary>
 /// After Delete checksums, a file renamed on another computer while DA Drive was stopped is compared with its own Drive
-/// link. When that comparison cannot be made as usual (the Drive's version has no signed digest, or the file here cannot
-/// be read), the rename must still arrive: refused, the engine's listing of the folder failed every minute and nothing
-/// in it synced (review of f7db3f5).
+/// link. When the Drive's version has no signed digest, the rename must still arrive: refused, the engine's listing of
+/// the folder failed every minute and nothing in it synced (review of f7db3f5). (A file that cannot be read here:
+/// SyncUnreadableMoveTests.)
 /// </summary>
 public sealed class SyncUnverifiableMoveTests : HostileServerTestsBase
 {
@@ -19,8 +19,6 @@ public sealed class SyncUnverifiableMoveTests : HostileServerTestsBase
     [InlineData(Kind.NoDigest, false, null)]
     [InlineData(Kind.NoDigest, true, null)]
     [InlineData(Kind.NoDigest, false, "xyz")]
-    [InlineData(Kind.Unreadable, false, null)]
-    [InlineData(Kind.Unreadable, true, null)]
     public async Task A_rename_on_the_Drive_arrives(Kind kind, bool renameParent, string? editedHere)
     {
         if (kind == Kind.Unreadable && Environment.UserName == "root")

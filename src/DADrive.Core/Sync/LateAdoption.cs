@@ -569,7 +569,27 @@ internal sealed class LateAdoption : IDisposable
         /// the Drive's was kept twice (LateSeedingTests, twice on loaded machines, 15 December 2026).
         /// </summary>
         NotTold,
+
+        /// <summary>
+        /// A file synced before, with no record to vouch for it, that cannot be read here (no permission, a bad block):
+        /// nothing tells whether it holds an edit. It is given a version of its own (<see cref="UnreadVersion"/>), so that
+        /// the engine takes it for changed: it tries to send it, cannot read it, and names it as not synced, trying again
+        /// from time to time; once it can be read, its bytes go up and the Drive keeps the version they replace. Left to
+        /// the engine as unchanged, an edit with its size and time put back was called up to date while the Drive kept the
+        /// old bytes, and the damage check's next pass then recorded the edit as the file's own (review of ec1169c).
+        /// Refused, it stopped the listing of its whole folder.
+        /// </summary>
+        Unread,
     }
+
+    /// <summary>
+    /// The version given a file that could not be read (see <see cref="Finding.Unread"/>): the same for as long as its
+    /// size and time stay, so the engine sees one change, not one at each look; in <see cref="ContentVersion"/>'s range,
+    /// which no file's bytes reach but by a chance of one in 2^62.
+    /// </summary>
+    private static long UnreadVersion(long id, long size, DateTime lastWriteTimeUtc) =>
+        long.MinValue | (System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(
+            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"not read\n{id}\n{size}\n{lastWriteTimeUtc.Ticks}"))) & 0x3FFF_FFFF_FFFF_FFFF);
 
     /// <summary>How long a file kept back is left before a comparison that could not be made to the end is made again.</summary>
     internal static readonly TimeSpan TryAgainAfter = TimeSpan.FromSeconds(5);
@@ -628,12 +648,19 @@ internal sealed class LateAdoption : IDisposable
                 }
                 else if (linked is not null || counterpart is not null || VerifyArchive)
                 {
-                    if (linked is not null && await SameAsLinkedAsync(relativePath, id, size, lastWriteTimeUtc, linked).ConfigureAwait(false))
+                    var withLinked = linked is null ? Finding.NotTold : await CompareWithLinkedAsync(relativePath, id, size, lastWriteTimeUtc, linked).ConfigureAwait(false);
+                    if (withLinked == Finding.Same)
                     {
                         return (Finding.None, 0);
                     }
 
-                    var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false);
+                    // Not to be read here: named, not refused, or the listing of the folder stopped at it and what came
+                    // after it in the folder never synced (review of ec1169c).
+                    if (withLinked == Finding.Unread || await TryReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false) is not { } hashes)
+                    {
+                        return (Finding.Unread, UnreadVersion(id, size, lastWriteTimeUtc));
+                    }
+
                     return (Finding.Moved, ContentVersion(hashes));
                 }
             }
@@ -652,10 +679,17 @@ internal sealed class LateAdoption : IDisposable
             // engine's listing of its folder failed every minute, so nothing in that folder synced and a rename made on
             // another computer never arrived (review of f7db3f5).
             var fetch = !_byContent && counterpart.Sha1Digest is not { Length: > 0 };
-            if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory()
-                || (fetch && !checkingMove))
+            if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory())
             {
                 return (checkingMove ? Finding.MoveUnverified : Finding.None, 0);
+            }
+
+            // Moved here and on the Drive alike, so that the names agree again: a move all the same. Without a digest
+            // the content is fetched to tell an edit made here; gone by the agreeing names, it stayed here (review of
+            // ec1169c). One that did not move is not fetched: every file of an old Drive would be.
+            if (fetch && !checkingMove && !(mapped is not null && !VerifyArchive && await MovedHereAsync(relativePath, id, both.Token).ConfigureAwait(false)))
+            {
+                return (Finding.None, 0);
             }
 
             // Compared before, to the end, with this version of the Drive's file: a new version of it is compared anew.
@@ -703,12 +737,19 @@ internal sealed class LateAdoption : IDisposable
                 var compared = await comparing.WaitAsync(both.Token).ConfigureAwait(false);
 
                 // Caught changing as it was read, or the Drive did not answer: that cannot establish that the engine may
-                // safely move the old bytes, and it passes: compared again. A file here that cannot be read at all is
-                // left to the engine, as any unreadable file is (its bytes cannot go up either): held back instead, it
-                // stopped the listing of its whole folder for good (review of f7db3f5).
+                // safely move the old bytes, and it passes: compared again.
                 if (checkingMove && compared.Finding == Finding.NotTold)
                 {
                     return (Finding.MoveUnverified, 0);
+                }
+
+                // A file synced before that cannot be read: named until it can be, then sent (see Finding.Unread). Held
+                // back, it stopped the listing of its whole folder for good (review of f7db3f5); left to the engine as
+                // unchanged, an edit in it was called up to date (review of ec1169c). One the engine does not know is
+                // new to it, and it says so when it cannot read it.
+                if (compared.Finding == Finding.Unread)
+                {
+                    return mapped is not null ? (Finding.Unread, UnreadVersion(id, size, lastWriteTimeUtc)) : (Finding.None, 0);
                 }
 
                 return compared.Finding == Finding.Differs
@@ -795,11 +836,11 @@ internal sealed class LateAdoption : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Not to be opened here (no permission, say): as one the disk cannot read, left to the engine, which says
-                // so. Taken for "not told", it was compared again for good.
+                // Not to be opened here (no permission, say): as one the disk cannot read (see Finding.Unread). Taken for
+                // "not told", it was compared again for good.
                 _logger.LogDebug("A file here could not be read to be compared with the Drive's: {ExceptionType}", ex.GetType().Name);
 
-                return (Finding.None, 0);
+                return (Finding.Unread, 0);
             }
 
             var whole = reading is { Outcome: ReadOutcome.Read, Hashes: not null } && reading.Stat.Id == id && reading.Stat.Size == size;
@@ -843,10 +884,11 @@ internal sealed class LateAdoption : IDisposable
                 return (Finding.Same, version);
             }
 
-            // Compared to the end and not the same; or caught changing as it was read, which says nothing of it. (One the
-            // disk cannot read, or that is no file any more, is left to the engine, which says so.)
+            // Compared to the end and not the same; or caught changing as it was read, which says nothing of it; or one the
+            // disk cannot read (see Finding.Unread). (One that is no file any more is left to the engine.)
             return reading.Outcome == ReadOutcome.Changed || (reading.Outcome == ReadOutcome.Read && !whole) ? (Finding.NotTold, 0)
                 : whole && digest is not null ? (Finding.Differs, 0)
+                : reading.Outcome == ReadOutcome.Unreadable ? (Finding.Unread, 0)
                 : (Finding.None, 0);
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
@@ -1035,20 +1077,37 @@ internal sealed class LateAdoption : IDisposable
 
     /// <summary>
     /// Whether a file moved here holds just what the Drive file the engine moves with it holds (its current version):
-    /// compared as a file is with its counterpart, to the end, and recorded so when it does. Anything that says
-    /// nothing (no digest to compare with, another size, a read caught changing) is "not the same": its bytes go up.
+    /// compared as a file is with its counterpart, to the end, and recorded so when it does (<see cref="Finding.Same"/>);
+    /// <see cref="Finding.Unread"/> for one that cannot be read here. Without a signed digest the Drive's content is
+    /// fetched, its stored size not gone by: refused as "not the same", such a file went up again and came down again on
+    /// the other computers (review of ec1169c). Anything else that says nothing (a read caught changing, a Drive that does
+    /// not answer) is not the same: its bytes go up, which loses nothing.
     /// </summary>
-    private async Task<bool> SameAsLinkedAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> linked)
+    private async Task<Finding> CompareWithLinkedAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> linked)
     {
-        if (linked is not { Id: { Length: > 0 } linkId, RevisionId: { Length: > 0 } revision } || linked.Size != size
-            || (!_byContent && linked.Sha1Digest is not { Length: > 0 }))
+        var fetch = !_byContent && linked.Sha1Digest is not { Length: > 0 };
+        if (linked is not { Id: { Length: > 0 } linkId, RevisionId: { Length: > 0 } revision } || (!fetch && linked.Size != size))
+        {
+            return Finding.Differs;
+        }
+
+        var (finding, _) = await CompareAsync(relativePath, id, size, lastWriteTimeUtc, linked, (id, size, lastWriteTimeUtc.Ticks, linkId, revision), fetch).ConfigureAwait(false);
+
+        return finding;
+    }
+
+    /// <summary>
+    /// Whether the engine last had the file here elsewhere (another name, or another folder): moved here, or here and on
+    /// the Drive alike. False when it cannot tell.
+    /// </summary>
+    private async Task<bool> MovedHereAsync(string relativePath, long id, CancellationToken token)
+    {
+        if (KnownPlace is not { } place || await place(id, token).ConfigureAwait(false) is not { } known)
         {
             return false;
         }
 
-        var (finding, _) = await CompareAsync(relativePath, id, size, lastWriteTimeUtc, linked, (id, size, lastWriteTimeUtc.Ticks, linkId, revision)).ConfigureAwait(false);
-
-        return finding == Finding.Same;
+        return known.Name != Path.GetFileName(relativePath) || known.FolderId != FolderIdOf(Path.GetDirectoryName(relativePath) ?? string.Empty);
     }
 
     /// <summary>The Drive's item of that name in that place, below the sync folder's Drive folder; null if there is none.</summary>
@@ -1244,9 +1303,45 @@ internal sealed class LateAdoption : IDisposable
             return entry;
         }
 
-        var hashes = await ReadVersionAsync(relative, entry.Id, entry.Size, entry.LastWriteTimeUtc, token).ConfigureAwait(false);
+        // One that cannot be read is named as not archived, not refused: refused, the listing of its folder stopped at it.
+        if (await TryReadVersionAsync(relative, entry.Id, entry.Size, entry.LastWriteTimeUtc, token).ConfigureAwait(false) is not { } hashes)
+        {
+            return entry.WithContentVersionHint(UnreadVersion(entry.Id, entry.Size, entry.LastWriteTimeUtc), forKnown: true);
+        }
+
         return record is not null && hashes.Sha256.AsSpan().SequenceEqual(record.Sha256)
             ? entry : entry.WithContentVersionHint(ContentVersion(hashes), forKnown: true);
+    }
+
+    /// <summary>
+    /// <see cref="ReadVersionAsync"/>, but null for a file that cannot be read here (no permission, a bad block), which
+    /// waits for nobody: one caught changing, or gone, still throws, as that passes.
+    /// </summary>
+    private async Task<ContentHashes?> TryReadVersionAsync(string relative, long id, long size, DateTime time, CancellationToken token)
+    {
+        ContentReading reading;
+        try
+        {
+            var path = Path.Combine(_localRoot, relative);
+            reading = await Task.Run(() => Reader(path, token), token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        if (reading.Outcome == ReadOutcome.Unreadable)
+        {
+            return null;
+        }
+
+        if (reading is not { Outcome: ReadOutcome.Read, Hashes: { } hashes }
+            || reading.Stat.Id != id || reading.Stat.Size != size || reading.Stat.LastWriteTimeUtc != time)
+        {
+            throw new FileSystemClientException<long>("The local file could not be verified", FileSystemErrorCode.IntegrityFailure, id);
+        }
+
+        return hashes;
     }
 
     private async Task<ContentHashes> ReadVersionAsync(string relative, long id, long size, DateTime time, CancellationToken token)
@@ -1322,7 +1417,7 @@ internal sealed class LateAdoption : IDisposable
                 yield return finding switch
                 {
                     Finding.Same => now.WithContentVersionHint(version),
-                    Finding.Moved or Finding.ChangedHere => now.WithContentVersionHint(version, forKnown: true),
+                    Finding.Moved or Finding.ChangedHere or Finding.Unread => now.WithContentVersionHint(version, forKnown: true),
                     Finding.MoveUnverified => throw new FileSystemClientException<long>(
                         "The moved file could not be verified", FileSystemErrorCode.IntegrityFailure, now.Id),
                     Finding.Unchanged => now.AsContentUnchanged(),
@@ -1896,7 +1991,7 @@ internal sealed class LateAdoption : IDisposable
 
                         // Found the same, but changed since it was compared (the watcher's word of it still to come):
                         // compared again once it is left alone, as it is then.
-                        if (finding is Finding.Same or Finding.Moved or Finding.ChangedHere && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
+                        if (finding is Finding.Same or Finding.Moved or Finding.ChangedHere or Finding.Unread && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
                             && (after.ChangedJustNow || after.Stat.Size != held.Entry.Size || after.Stat.LastWriteTimeUtc != held.Entry.LastWriteTimeUtc))
                         {
                             held.Written = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1921,7 +2016,7 @@ internal sealed class LateAdoption : IDisposable
                             finding switch
                             {
                                 Finding.Same => held.Entry with { ContentVersionHint = version },
-                                Finding.Moved or Finding.ChangedHere => held.Entry with { ContentVersionHint = version, ContentVersionHintForKnown = true },
+                                Finding.Moved or Finding.ChangedHere or Finding.Unread => held.Entry with { ContentVersionHint = version, ContentVersionHintForKnown = true },
                                 Finding.Unchanged => held.Entry with { ContentUnchanged = true },
                                 _ => held.Entry,
                             },
