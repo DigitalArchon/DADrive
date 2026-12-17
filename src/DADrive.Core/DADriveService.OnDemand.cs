@@ -1538,6 +1538,21 @@ public sealed partial class DADriveService
         var token = limit.Token;
         try
         {
+            if (availability == "free")
+            {
+                using var confirming = CancellationTokenSource.CreateLinkedTokenSource(token);
+                confirming.CancelAfter(ConfirmLimit);
+                try
+                {
+                    await ConfirmBeforeFreeingAsync(targets, confirming.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    // Not all compared (the Drive not answering, say): marked all the same; what is not confirmed stays here.
+                    _logger.LogInformation("Files to free could not all be compared with the Drive: {ExceptionType}", ex.GetType().Name);
+                }
+            }
+
             var beforeChild = BeforeMarkingChild;
             var marked = await Task.Run(() => targets.Sum(target => MarkTarget(StoreFor(target.Folder), target.Path, availability, beforeChild, token)), token)
                 .WaitAsync(token).ConfigureAwait(false);

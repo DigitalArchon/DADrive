@@ -132,7 +132,8 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   an archive unpacked) made its edit look synced, and the only copy was emptied or deleted. The content is now read and
   compared with a verified Drive copy first. A newer Drive version arriving during **Free up space** must pass
   the same check. A local damage check, an unfinished upload or a checksum saved by an older build cannot
-  authorize discarding the file.
+  authorize discarding the file: **Free up space** compares such a file with the checksum your Drive holds for
+  it first.
 - **Conflicting folder renames could separate a file from its Drive history.** If the local name alone
   matched an exclusion for a file inside, DA Drive could send the original to the trash and upload a new
   copy. It now waits for the folder's final path and keeps the original file and its versions together.

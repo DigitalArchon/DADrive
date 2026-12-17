@@ -475,6 +475,10 @@ on this computer, stays the default.
   or you stop syncing and choose to discard downloads. Older checksum records and
   checksums rebuilt locally cannot prove that Drive has the file. DA Drive keeps the
   local copy until a transfer or a comparison with Drive confirms the contents.
+  **Free up space** makes that comparison itself: for a file downloaded by a version
+  before 1.3, it compares the recorded checksum with the one your Drive holds for the
+  file, signed by whoever uploaded it, and frees the space if they match. If they
+  differ, or your Drive cannot be reached, the file stays here.
 - **Download cache per folder (GiB)** in Settings sets an optional target for each folder
   with files on demand. Zero turns it off. To keep a file available offline regardless of
   the target, choose **Keep on this computer**. A file larger than the target may need

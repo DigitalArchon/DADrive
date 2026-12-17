@@ -45,6 +45,46 @@ public sealed class UpgradedRecordsTests : HostileServerTestsBase
         Assert.False(Directory.Exists(sub), $"Left here: {resumed.GetState().Folders.Single().NotSynced}");
     }
 
+    [Fact]
+    public async Task Space_is_freed_for_a_file_downloaded_by_an_earlier_version()
+    {
+        var source = Drive.Folder.Combine("note.txt");
+        await ProtonDriveHarness.WriteOldAsync(source, "data");
+        var shown = Directory.CreateDirectory(Drive.Folder.Combine("Shown")).FullName;
+        var at = Path.Combine(shown, "note.txt");
+        int folderId;
+        string stored;
+        await using (var service = await Drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            var transfer = service.StartUpload(source, remote);
+            await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "file uploaded");
+            folderId = (await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct)).Id;
+            stored = Path.Combine(Drive.Paths.OnDemandStoreOf(folderId), "note.txt");
+            await Drive.WaitUntilAsync(() => File.Exists(stored), "file listed");
+            await service.SetAvailabilityAsync([at], "keep", Ct);
+            await Drive.WaitUntilAsync(() => File.ReadAllText(stored) == "data" && service.ContentRecordsOf(folderId)?.Count == 1
+                && service.GetState().Status == OverallStatus.UpToDate, "downloaded, with its content record");
+        }
+
+        await WriteAsEarlierVersionAsync(folderId);
+
+        await using var resumed = await Drive.StartServiceAsync(signIn: false);
+        await Drive.WaitUntilAsync(() => resumed.GetState().Status == OverallStatus.UpToDate, "up to date after the upgrade");
+        await resumed.SetAvailabilityAsync([at], "free", Ct);
+        await Drive.WaitUntilAsync(
+            () => State(stored).IsPlaceholder || resumed.GetState().Folders.Single().NotSynced is { Length: > 0 },
+            "space freed, or refused");
+        Assert.True(State(stored).IsPlaceholder, $"Kept: {resumed.GetState().Folders.Single().NotSynced}");
+
+        static DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandState State(string path)
+        {
+            using var handle = File.OpenHandle(path);
+            Assert.True(DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandState.TryRead((int)handle.DangerousGetHandle(), out var state));
+            return state;
+        }
+    }
+
     /// <summary>The folder's content records as version 3 wrote them: each entry without its last byte, which says whether it was confirmed.</summary>
     private async Task WriteAsEarlierVersionAsync(int folderId)
     {
