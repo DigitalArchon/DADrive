@@ -151,7 +151,65 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public string ShareId => _account.ShareId;
 
-    private string ShareFor(string id) => ((ProtonDriveBrowser)Browser).ComputerShare(id) ?? ShareId;
+    /// <summary>
+    /// The share an item is read through: a Computer's own for an item in a Computer, My files' for the rest. Proton reads
+    /// an item only through the share it is in, and what is known here of a Computer's items is its sync folders' tops
+    /// and what the Drive page or a path has shown since the start: an item deeper in, held by its folder's engine, was
+    /// read again (or passed on, once accepted) through My files' share, answered "not there", and never synced. So,
+    /// where there is a Computer it may be in, Proton is asked which share the item is in, as Proton's SDK asks.
+    /// </summary>
+    private async Task<string> ShareForAsync(string id, CancellationToken cancellationToken)
+    {
+        var browser = (ProtonDriveBrowser)Browser;
+        if (browser.ComputerShare(id) is { } known)
+        {
+            return known;
+        }
+
+        if (!browser.KnowsComputers)
+        {
+            return ShareId;
+        }
+
+        var http = _api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(Proton.Drive.Sdk.Sync.Client.Configuration.ApiClientConfigurator.DriveHttpClientName);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"volumes/{Uri.EscapeDataString(VolumeId)}/links/{Uri.EscapeDataString(id)}/context");
+
+        // As Proton's own requests are marked: the session is filled in further down the chain.
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer");
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            // Not there, or not asked: My files' share, as before, where the item is read for its own answer.
+            return ShareId;
+        }
+
+        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var limited = new LimitedMemoryStream(64 * 1024, () => new InvalidDataException("The answer for an item's share is larger than any real one"));
+        await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
+        using var json = JsonDocument.Parse(limited.ToArray());
+        var share = json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("ContextShareID", out var named) && named.ValueKind == JsonValueKind.String
+            ? named.GetString()
+            : null;
+
+        // Only a share known here: My files', or a Computer's that a sync folder is in. The engine that held the item is
+        // one of those; any other answer is not taken, and the item is read through My files' share, as before.
+        if (share is null || share == ShareId || !browser.IsComputerShare(share))
+        {
+            return ShareId;
+        }
+
+        try
+        {
+            browser.RememberComputer(id, share);
+        }
+        catch (DADrive.Ipc.ServiceException)
+        {
+            // Known as another Computer's meanwhile: that is the share.
+            return browser.ComputerShare(id) ?? ShareId;
+        }
+
+        return share;
+    }
 
     public string RootFolderId => _account.RootLinkId;
 
@@ -326,7 +384,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 // Read for its code: Proton says "not found" with an error status, which the client otherwise throws as
                 // an exception of its own. That is the server's word alone, and taking the item off the list on it let
                 // a server switch the warning off: it stays, said to be gone, until the feed's removal of it comes.
-                var response = await links.GetLinkAsync(ShareFor(id), id, cancellationToken).Safe().ConfigureAwait(false);
+                var share = await ShareForAsync(id, cancellationToken).ConfigureAwait(false);
+                var response = await links.GetLinkAsync(share, id, cancellationToken).Safe().ConfigureAwait(false);
                 if (response.Code == ResponseCode.DoesNotExist)
                 {
                     _api.HeldItems.SaidGone(id);
@@ -348,7 +407,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                     Type = EventType.UpdateMetadata,
                     CreateTime = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                     Link = link,
-                    ContextShareId = ShareFor(id),
+                    ContextShareId = share,
                 });
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -478,6 +537,9 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         {
             asked.Add(id);
             Link? link = null;
+
+            // A removal is not read: the engine takes it by the item's ID alone.
+            var share = ((ProtonDriveBrowser)Browser).ComputerShare(id) ?? ShareId;
             if (!removed)
             {
                 LinkResponse response;
@@ -485,7 +547,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 {
                     // Read for its code: Proton says "not found" with an error status, which the client otherwise
                     // throws as an exception of its own, and such an item was tried again for ever.
-                    response = await links.GetLinkAsync(ShareFor(id), id, cancellationToken).Safe().ConfigureAwait(false);
+                    share = await ShareForAsync(id, cancellationToken).ConfigureAwait(false);
+                    response = await links.GetLinkAsync(share, id, cancellationToken).Safe().ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -546,7 +609,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 Type = link is null ? EventType.Delete : EventType.UpdateMetadata,
                 CreateTime = now,
                 Link = link ?? new Link { Id = id },
-                ContextShareId = ShareFor(id),
+                ContextShareId = share,
             });
         }
 

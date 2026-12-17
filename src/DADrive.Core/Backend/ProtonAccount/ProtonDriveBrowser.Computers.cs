@@ -20,6 +20,12 @@ internal sealed partial class ProtonDriveBrowser
 
     internal string? ComputerShare(string id) => _routes.GetValueOrDefault(id);
 
+    /// <summary>Whether any Computer is known here (a sync folder's, or one the Drive page has shown): an item may be in one.</summary>
+    internal bool KnowsComputers => !_routes.IsEmpty;
+
+    /// <summary>Whether a share is a Computer's known here (a sync folder saved without its Computer's top still knows its share).</summary>
+    internal bool IsComputerShare(string share) => _roots.ContainsKey(share) || _routes.Values.Contains(share, StringComparer.Ordinal);
+
     internal void RememberComputer(string id, string? share, string? root = null)
     {
         if (share is null) return;

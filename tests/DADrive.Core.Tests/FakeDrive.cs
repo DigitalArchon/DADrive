@@ -244,8 +244,15 @@ internal sealed partial class FakeDrive
         var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
 
         if (parts is ["drive", "devices"]) return Computers(method, json);
+
+        // An item is read through the share it is in, and only that one: a Computer's items through the Computer's
+        // share, the rest through My files'. A share that let any item of its volume be read through it would let
+        // whoever a folder is shared with read the owner's other items; Proton's SDK asks for an item's share first.
+        if (parts is ["drive", "shares", var through and (ShareId or ComputerShare), "links" or "folders" or "files", var item, ..]
+            && _nodes.ContainsKey(item) && InComputer(item) != (through == ComputerShare))
+            return Refuse(2501, "File or folder not found");
         if (parts is ["drive", "shares", ComputerShare, ..] && parts.Length > 3) parts[2] = ShareId;
-        if (parts is ["drive", "volumes", VolumeId, "links", ComputerRoot, "context"])
+        if (parts is ["drive", "volumes", VolumeId, "links", var linked, "context"] && _nodes.ContainsKey(linked) && InComputer(linked))
             return Ok(new JsonObject { ["ContextShareID"] = ComputerShare });
 
         if ((PhotosAnswer(method, parts, query, json) ?? FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json) ?? DocsAnswer(method, parts)) is { } sharing)
@@ -326,7 +333,9 @@ internal sealed partial class FakeDrive
             ["EventType"] = e.Type,
             ["CreateTime"] = (int)Now(),
             ["Link"] = LegacyLink(_nodes.GetValueOrDefault(e.LinkId) ?? _goneForGood[e.LinkId]),
-            ["ContextShareID"] = ShareId,
+
+            // The share the item is in, as Proton names it, through which alone it can be read.
+            ["ContextShareID"] = InComputer(e.LinkId) ? ComputerShare : ShareId,
         })];
     }
 
@@ -472,6 +481,20 @@ internal sealed partial class FakeDrive
 
     private const string ComputerShare = "computer-share";
     private const string ComputerRoot = "computer-root";
+
+    /// <summary>Whether an item is in the Computer, by its folders up to the top.</summary>
+    private bool InComputer(string id)
+    {
+        for (var (at, steps) = (_nodes.GetValueOrDefault(id), 0); at is not null && steps < 10_000; (at, steps) = (at.ParentId is { } up ? _nodes.GetValueOrDefault(up) : null, steps + 1))
+        {
+            if (at.Id == ComputerRoot)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
     private HttpResponseMessage Computers(string method, JsonObject? json)
     {
         if (method == "GET")
