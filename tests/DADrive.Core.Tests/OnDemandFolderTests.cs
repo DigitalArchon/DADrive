@@ -686,9 +686,10 @@ public sealed class OnDemandFolderTests : IDisposable
         }
 
         await query.WaitAsync(TimeSpan.FromSeconds(15), Ct);
-        await _drive.WaitUntilAsync(() => !Directory.Exists(store), "cleanup after the last query");
+
+        // The store is let go of first, then the engine's records are deleted: both waited for.
+        await _drive.WaitUntilAsync(() => !Directory.Exists(store) && !Directory.Exists(records), "cleanup after the last query");
         Assert.Equal("keep this edit", await File.ReadAllTextAsync(Path.Combine(shown, "local.txt"), Ct));
-        Assert.False(Directory.Exists(records));
         Assert.Empty(service.GetState().Folders);
 
         // And no longer said to be still to come, nor to be in DA Drive's own folder.

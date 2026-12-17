@@ -71,7 +71,13 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
         Assert.Equal(movie.Bytes[(Block - 64)..(Block + 64)], bytes);
         Assert.Equal(before + 3, Blobs);
         Assert.Equal(0, new FileInfo(movie.Stored).Length);
-        Assert.Equal("away", (await service.ItemStatesAsync(Path.GetDirectoryName(movie.Path)!, Ct)).Items[Name].Availability);
+
+        // The desktop's marks say nothing while the folder's state is not certain (a scan, a slow answer): asked until they do.
+        string? availability = null;
+        await Drive.WaitUntilAsync(
+            async () => (await service.ItemStatesAsync(Path.GetDirectoryName(movie.Path)!, Ct)).Items.TryGetValue(Name, out var state) && (availability = state.Availability) is not null,
+            "the file's state said");
+        Assert.Equal("away", availability);
         await service.SetFolderPausedAsync(movie.Folder, true, Ct);
         await Assert.ThrowsAsync<IOException>(() => RandomAccess.ReadAsync(handle, bytes, Block, Ct).AsTask());
     }
