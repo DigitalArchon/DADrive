@@ -136,7 +136,10 @@ for, up to a minute. Where there is none, it starts the sync service and stays i
 background without an icon (see **Without a tray**, above). With the AppImage, the entry points at the
 `.AppImage` file: keep it where it is (where an AppImage manager such as Gear Lever keeps
 it). Each time DA Drive starts, an entry that is on is made to start the AppImage it was
-started from, so that the next login does not start an older one you used before. A session reads
+started from, so that the next login does not start an older one you used before. Versions
+before 1.3 do not do this: if you go back to one, turn **Starting at login** off and on again in
+its Settings, or logins go on starting the newer AppImage (and nothing at all once you delete
+it, so nothing syncs). A session reads
 `~/.config/autostart` on GNOME, KDE Plasma, Cinnamon, Xfce, MATE, LXQt and Budgie, and on
 Hyprland or Sway started through uwsm; started without it, start `dadrive --tray` from
 their own configuration.
