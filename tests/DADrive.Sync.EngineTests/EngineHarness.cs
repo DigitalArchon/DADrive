@@ -605,6 +605,18 @@ internal sealed class EngineHarness : IAsyncDisposable
         // What the content was, as the app's records keep it: freeing space and stopping a folder compare with it.
         public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
             _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc) ? (seen.At, seen.Sha256) : null;
+
+        // As synced, for a folder removed on the Drive: what was recorded, and when (a file written since is read again).
+        public (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) =>
+            _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc) ? (seen.Sha256, new DateTime(seen.At, DateTimeKind.Utc)) : null;
+
+        public void Checked(long fileId)
+        {
+            if (_seen.TryGetValue(fileId, out var seen))
+            {
+                _seen[fileId] = seen with { At = DateTime.UtcNow.Ticks };
+            }
+        }
     }
 
     internal sealed class RecordingWitness : IEncryptionWitness

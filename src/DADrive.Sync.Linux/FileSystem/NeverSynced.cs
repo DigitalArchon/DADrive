@@ -30,8 +30,8 @@ internal static class NeverSynced
     /// <param name="folder">The folder, open for listing.</param>
     /// <param name="device">The device of the folder it is in: anything on another is not synced.</param>
     /// <param name="asSynced">
-    /// Whether a file is as it was last synced (by its ID, size and time); null where that cannot be said. One that is
-    /// not was saved here since (sync-failure review of 6 December, items 58 and 46): <see cref="Changed"/>.
+    /// Whether a file is as it was last synced, given the folder it is in, its name and what it is; null where that cannot
+    /// be said. One that is not was saved here since (sync-failure review of 6 December, items 58 and 46): <see cref="Changed"/>.
     /// </param>
     /// <param name="exclude">The folder's own rules (<see cref="WatchingState.Exclude"/>).</param>
     /// <param name="relative">Where <paramref name="folder"/> is, from the sync folder's top: what the rules go by.</param>
@@ -40,7 +40,7 @@ internal static class NeverSynced
     /// synced by what it is (it holds nothing of its own).
     /// </param>
     /// <param name="writing">Told the ID of a file found open for writing (<see cref="Writers.Found"/>).</param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool>? exclude = null, string relative = "", Action<long>? writing = null)
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<SafeFd, string, NodeStat, bool?>? asSynced = null, bool onDemand = false, Func<string, bool, bool>? exclude = null, string relative = "", Action<long>? writing = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -96,7 +96,7 @@ internal static class NeverSynced
                 }
             }
 
-            if (entry.Kind == NodeKind.File && asSynced?.Invoke(entry.Id, entry.Size, entry.LastWriteTimeUtc) == false)
+            if (entry.Kind == NodeKind.File && asSynced?.Invoke(folder, name, entry) == false)
             {
                 return Changed;
             }

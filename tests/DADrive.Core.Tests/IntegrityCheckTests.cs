@@ -467,6 +467,12 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         Assert.Null(saved.RecordedContent(1, 4, time));
         Assert.Null(saved.RecordedContent(2, 4, time));
         Assert.NotNull(saved.RecordedContent(3, 4, time));
+
+        // As synced, for a folder removed on the Drive: what a transfer or an earlier version recorded, not a damage
+        // check's record of the file alone; kept so through saving in this version's format.
+        Assert.NotNull(saved.SyncedRecord(1, 4, time));
+        Assert.Null(saved.SyncedRecord(2, 4, time));
+        Assert.NotNull(saved.SyncedRecord(3, 4, time));
     }
 
     [Fact]

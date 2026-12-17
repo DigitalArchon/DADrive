@@ -512,7 +512,9 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             }
 
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
-            Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
+            Func<SafeFd, string, NodeStat, bool?>? asSynced = _contentWitness is { } witness
+                ? (folderFd, fileName, entry) => AsSynced(witness, folderFd, fileName, entry, cancellationToken)
+                : null;
             if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced,
                 onDemand: _onDemand is not null, exclude: exclude, relative: relative, writing: id => _watchingState?.HeldForWriters(id)), info.Id) is { } found)
             {
@@ -937,5 +939,47 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             file.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Whether a file in a folder removed on the Drive holds what it held when it was last synced, so that it may go to the
+    /// Trash with its folder. Its record must be one a transfer, the Drive or a version before 1.3 made (never one the
+    /// damage check made from the file alone). One written since it was last read, which its change time tells whatever
+    /// its write time says (an edit with the old time put back, one the damage check has found), is read again: only the
+    /// same content goes. Unsynced, such an edit went to the Trash with its folder while DA Drive said it was up to date
+    /// (review of 18dedea, finding 1).
+    /// </summary>
+    private static bool AsSynced(IContentWitness witness, SafeFd folder, string name, NodeStat entry, CancellationToken cancellationToken)
+    {
+        if (witness.SyncedRecord(entry.Id, entry.Size, entry.LastWriteTimeUtc) is not { } record
+            || !LinuxFs.TryChangeTimeAt(folder.Value, name, out var changed))
+        {
+            return false;
+        }
+
+        if (DateTime.UnixEpoch.AddTicks((changed.Seconds * TimeSpan.TicksPerSecond) + (changed.Nanoseconds / 100)) <= record.SeenUtc)
+        {
+            return true;
+        }
+
+        try
+        {
+            using var file = LinuxFs.Open(folder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+            var before = LinuxFs.ChangeTime(file.Value);
+            var hashes = LinuxFileRevision.ComputeHashes(file, entry.Id, cancellationToken);
+            if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256) || LinuxFs.ChangeTime(file.Value) != before)
+            {
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not read: not known to be as synced, and kept.
+            return false;
+        }
+
+        witness.Checked(entry.Id);
+
+        return true;
     }
 }

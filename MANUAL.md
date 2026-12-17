@@ -1482,7 +1482,10 @@ DA Drive's first rule is not to lose your files.
   is, and the app says why. Once those are moved out, it goes to the Trash as usual. Nor
   does it take along a change of yours not yet synced: if a file in it was saved or made here
   since it was last synced (as the folder was being removed on the Drive), the folder stays,
-  and the file goes up to the Drive.
+  and the file goes up to the Drive. A file written since it was last read whose size and
+  time a program put back (which sync cannot see) is read and compared with what was synced
+  first; if it differs, the folder stays too, and the damage check asks about the file
+  (**Keep this version** uploads it).
 - **A file a program has open for writing is left as it is.** While a program has a file open
   to write into it (a database, a log, a disk image, an editor that saves into the file it
   opened), a newer version from the Drive is not put in its place, and a removal on the Drive

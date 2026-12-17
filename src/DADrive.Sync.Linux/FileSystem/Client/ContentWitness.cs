@@ -23,4 +23,15 @@ public interface IContentWitness
     /// saved in it since it was last synced is not, and would go with it unsynced.
     /// </summary>
     bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) => null;
+
+    /// <summary>
+    /// What the file held when it was last synced (its SHA-256), if it is known with this size and time, and when it was
+    /// last read: a file written since then (its change time says so) is read again before it is taken for synced.
+    /// </summary>
+    (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) => null;
+
+    /// <summary>The file was read again and still holds what was recorded.</summary>
+    void Checked(long fileId)
+    {
+    }
 }

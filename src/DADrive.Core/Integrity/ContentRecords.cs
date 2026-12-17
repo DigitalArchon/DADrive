@@ -7,8 +7,12 @@ using Microsoft.Extensions.Logging;
 
 namespace DADrive.Core.Integrity;
 
-/// <summary>What one local file held when DA Drive last saw its whole content, and when that was last checked.</summary>
-public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc, DateTime CheckedUtc, bool Verified);
+/// <summary>
+/// What one local file held when DA Drive last saw its whole content, and when that was last checked. <paramref name="Verified"/>:
+/// a transfer or the Drive confirmed it. <paramref name="Earlier"/>: a version before 1.3 recorded it, and did not say how
+/// (a transfer, mostly; a damage check sometimes). Neither: this version's damage check made it from the file alone.
+/// </summary>
+public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc, DateTime CheckedUtc, bool Verified, bool Earlier = false);
 
 /// <summary>
 /// The content record of one sync folder: for each file (by its file ID, never its name), its size, time and hashes
@@ -215,15 +219,22 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
+    /// <summary>As synced by its record alone (see <see cref="SyncedRecord"/>).</summary>
+    public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) => SyncedRecord(fileId, size, lastWriteTimeUtc) is not null;
+
     /// <summary>
-    /// As synced: recorded with this size and time, by a transfer or a damage check, or by an earlier version. Asked
-    /// only before a folder removed on the Drive goes to the Trash here, where a file saved since would go unsynced;
-    /// the Trash keeps what goes there. What lets go of a file's only copy here asks <see cref="RecordedContent"/>,
-    /// which takes only what a transfer or the Drive confirmed. Asked for that proof, every file synced before the
-    /// upgrade to this version kept the folders removed on the Drive here, for good, said to hold a changed file.
+    /// What a file held when it was last synced, recorded with this size and time by a transfer, the Drive, or a version
+    /// before 1.3 (which recorded what it synced, and did not say how), with when it was last read: asked before a folder
+    /// removed on the Drive takes it to the Trash, which a file saved since must not go to unsynced. Not a record this
+    /// version's damage check made from the file alone: that says what the file held, not that the Drive has it (review
+    /// of 18dedea, finding 1, where such a record took an unsynced edit to the Trash). Every record from before 1.3 asked
+    /// for a transfer's proof, though, kept every folder removed on the Drive here for good after the upgrade. A file
+    /// written since it was last read is read again before it goes (its change time says so, whatever its write time).
     /// </summary>
-    public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
-        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc;
+    public (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) =>
+        TryGet(fileId, out var record) && (record.Verified || record.Earlier) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
+            ? (record.Sha256, record.CheckedUtc > record.RecordedUtc ? record.CheckedUtc : record.RecordedUtc)
+            : null;
 
     public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
         TryGet(fileId, out var record) && record.Verified && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
@@ -290,7 +301,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     }
 
     // Layout: version, pass started (ticks, 0 for none), last pass finished (ticks, 0 for none), count; then per
-    // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20), verified (1). All little-endian.
+    // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20), how it was recorded (1: 0 from the
+    // file alone, 1 confirmed, 2 by an earlier version). All little-endian.
     // Versions 2 and 3 cannot distinguish a local baseline or an unfinished upload from a verified transfer.
     // Keep their hashes for damage detection, but require fresh evidence before letting go of a local copy.
     private static (Dictionary<long, ContentRecord>, DateTime?, DateTime?, DateTime?, int) Parse(byte[] bytes)
@@ -321,7 +333,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
                 entry.Slice(72, 20).ToArray(),
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[24..]), DateTimeKind.Utc),
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc),
-                entrySize == EntrySize && entry[OldEntrySize] == 1);
+                entrySize == EntrySize && entry[OldEntrySize] == 1,
+                entrySize != EntrySize || entry[OldEntrySize] == 2);
         }
 
         // Old records keep every checksum and their schedule. Only the new format tells a complete pass from an
@@ -356,7 +369,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             BinaryPrimitives.WriteInt64LittleEndian(entry[32..], record.CheckedUtc.Ticks);
             record.Sha256.CopyTo(entry.Slice(40, 32));
             record.Sha1.CopyTo(entry.Slice(72, 20));
-            entry[OldEntrySize] = record.Verified ? (byte)1 : (byte)0;
+            entry[OldEntrySize] = record.Verified ? (byte)1 : record.Earlier ? (byte)2 : (byte)0;
             offset += EntrySize;
         }
 
