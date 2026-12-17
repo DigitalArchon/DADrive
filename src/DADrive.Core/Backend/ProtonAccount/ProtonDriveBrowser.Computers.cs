@@ -142,7 +142,21 @@ internal sealed partial class ProtonDriveBrowser
     internal async Task<string> RegisterAsync(string name, CancellationToken token)
     {
         await ReadyAsync(token).ConfigureAwait(false);
-        var device = await Sharing().Client().CreateDeviceAsync(name, DeviceType.Linux, token).ConfigureAwait(false);
+        var sdk = Sharing().Client();
+
+        // One of the same name on the Drive already: perhaps this computer, made by a try whose answer did not come in
+        // time (the window gave up waiting; the Drive had made it), and a second try made a second (showstopper review
+        // of 17 December); or another of the user's. Refused, not taken for this one: another computer's folders are
+        // not this one's to sync into.
+        await foreach (var known in sdk.EnumerateDevicesAsync(token).ConfigureAwait(false))
+        {
+            if (known.Name.TryGetValue(out var existing) && string.Equals(existing.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ServiceException($"A computer named \"{name.Trim()}\" is on your Drive already (it may be this one, if registering it seemed to fail). Open it under Computers, or choose another name.");
+            }
+        }
+
+        var device = await sdk.CreateDeviceAsync(name, DeviceType.Linux, token).ConfigureAwait(false);
         return OfDevice(device).Id;
     }
 

@@ -15,6 +15,10 @@ public sealed class ComputersTests : HostileServerTestsBase
         {
             Assert.Empty(await service.ListDriveAsync(Methods.Computers, Ct));
             device = await service.RegisterComputerAsync("Desk", Ct);
+
+            // Asked again (the first answer late, say): no second computer of the name.
+            var again = await Assert.ThrowsAsync<ServiceException>(() => service.RegisterComputerAsync("DESK", Ct));
+            Assert.Contains("is on your Drive already", again.Message, StringComparison.Ordinal);
             var pc = Assert.Single(await service.ListDriveAsync(Methods.Computers, Ct));
             Assert.Equal("Desk", pc.Name);
             Assert.Equal(device, pc.Id);
