@@ -151,8 +151,10 @@ public sealed class RestoreUploadTests : RestoreVersionBase
             Assert.Contains("a.bin: putting the version up to the Drive made no progress for some minutes, so it was given up. Try again", failed.Details);
             Assert.Equal(active, a.ActiveRevisionId);
 
-            // Some of it had gone up: the first block.
-            Assert.True(Volatile.Read(ref blocks) >= 2);
+            // Some of it had gone up: the first block. (The next may not have been asked for yet: on a loaded machine
+            // making it ready took longer than the test's two seconds, and the upload was given up from the first
+            // block's progress, as it should be; the test counted on the second request (CachyOS, 18 December).)
+            Assert.True(Volatile.Read(ref blocks) >= 1);
             Assert.True(service.UploadsMoved - moved - others > 0);
         }
         finally
