@@ -1965,7 +1965,10 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - A file edited by a tool that restores the old modification time looks like damage. Choose
   Keep for it. Sync cannot see such an edit at all (it goes by size and time), so the check
   looks at a file about half a minute after it was last written to, if its size and time are
-  still as recorded: the banner comes then, not at the next monthly pass. Encrypted containers
+  still as recorded: the banner comes then, not at the next monthly pass. So it does for one
+  changed while the folder was paused, or DA Drive was not running: when the folder starts
+  syncing again, the check looks at each file whose change time (which every write moves, and
+  no program can set) moved since it was last read. Encrypted containers
   (VeraCrypt, by default) are changed this way; better still, turn off "preserve modification
   timestamp of file containers" there, and they sync as ordinary edits.
 - A file changed through a long-lived memory map (some databases and virtual machine disk

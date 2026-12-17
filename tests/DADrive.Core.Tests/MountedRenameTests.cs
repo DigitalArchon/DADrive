@@ -320,6 +320,47 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
     }
 
     /// <summary>
+    /// Live-readiness review of 16 December, finding 1, as it was found: such an edit made while the folder was paused
+    /// was never uploaded (sync goes by size and time) and nothing said so. When the folder resumes, the check finds it
+    /// and holds it as possibly damaged; Keep sends it up.
+    /// </summary>
+    [Fact]
+    public async Task An_edit_made_while_paused_with_its_time_put_back_is_found_on_resume_and_goes_up_when_kept()
+    {
+        Drive.Integrity = new DADrive.Core.Integrity.IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1), WrittenSettle = TimeSpan.FromMilliseconds(300), OnBattery = () => false };
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var stored = Path.Combine(shown.Store, "file.txt");
+        await DownloadAsync(path, "data");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        var folder = service.GetState().Folders.Single();
+        await Drive.WaitUntilAsync(() => service.ContentRecordsOf(folder.Id)?.Count == 1, "the download recorded");
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+
+        var time = File.GetLastWriteTimeUtc(stored);
+        var ticks = (time - DateTime.UnixEpoch).Ticks;
+        var at = $"@{ticks / TimeSpan.TicksPerSecond}.{ticks % TimeSpan.TicksPerSecond * 100:D9}";
+        var edit = await BashAsync($"printf edit > \"$1/file.txt\" && touch -m -d {at} \"$1/file.txt\"", shown.Top);
+        Assert.True(edit.Code == 0, edit.Error);
+        await service.SetFolderPausedAsync(folder.Id, false, Ct);
+
+        await Drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Count == 1, "the edit made while paused, said");
+        await service.KeepDamagedFileAsync(folder.Id, service.GetState().DamagedFiles![0].Path, Ct);
+        await using var web = await Drive.SignInAsync();
+        var readBack = Drive.Folder.Combine("read-back.txt");
+        await Drive.WaitUntilAsync(
+            async () =>
+            {
+                var file = Assert.Single(await service.ListDriveAsync(folder.RemoteFolderId, Ct));
+                File.Delete(readBack);
+                await web.Browser.DownloadAsync(file.Id, readBack, null, Ct);
+                return await File.ReadAllTextAsync(readBack, Ct) == "edit";
+            },
+            "the edit on the Drive");
+    }
+
+    /// <summary>
     /// Review of 16 December: with rules, a rename from a name that is not valid text failed, though sync never held it
     /// and the rules say nothing of it, and DA Drive itself tells the user to make that rename to have it synced; so did
     /// every save in a folder so named, and a folder holding such a name could not be moved at all. They go as they do

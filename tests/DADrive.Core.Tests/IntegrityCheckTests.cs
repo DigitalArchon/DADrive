@@ -115,6 +115,64 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Live-readiness review of 16 December: an edit made while the folder was paused (or DA Drive was not running), by a
+    /// program that put the file's old time back, was seen by nothing: sync goes by size and time, and the check heard
+    /// only of writes the watcher saw, so it waited for the next full pass, a month away. When the check starts, it looks
+    /// at each file whose change time moved since it was last recorded or checked: the edit is found within moments,
+    /// with no full pass and no write reported. A file not touched since is not read.
+    /// </summary>
+    [Fact]
+    public async Task An_edit_made_while_nothing_watched_with_its_time_put_back_is_found_when_the_check_starts()
+    {
+        Files("a", 5);
+        var found = new List<IntegrityFinding>();
+        IntegrityCheck NewCheck() => new(
+            Root,
+            _records,
+            new IntegrityCheckOptions { StartDelay = TimeSpan.FromHours(1), Recheck = TimeSpan.FromHours(1), WrittenSettle = TimeSpan.FromMilliseconds(100), OnBattery = () => false },
+            () => false,
+            finding =>
+            {
+                lock (found)
+                {
+                    found.Add(finding);
+                }
+            },
+            NullLogger.Instance,
+            rootId: TestFolder.IdOf(Root));
+
+        // Recorded by a first pass, and the check stopped (the folder paused).
+        _check = NewCheck();
+        _check.Start();
+        _check.CheckNow();
+        await UntilAsync(() => _records.Count == 5 && _records.LastPassFinishedUtc is not null && !_check.Checking, "the first pass");
+        await _check.DisposeAsync();
+        var untouched = Path.Combine(Root, "a", "file 01.txt");
+        Assert.True(_records.TryGet(TestFolder.IdOf(untouched), out var before));
+
+        // Edited meanwhile, its size and time put back.
+        var victim = Path.Combine(Root, "a", "file 03.txt");
+        var time = File.GetLastWriteTimeUtc(victim);
+        var bytes = await File.ReadAllBytesAsync(victim, Ct);
+        bytes[^1] ^= 0x20;
+        await File.WriteAllBytesAsync(victim, bytes, Ct);
+        File.SetLastWriteTimeUtc(victim, time);
+
+        // Started again: found, without a pass or a write reported; the file not touched is not read.
+        _check = NewCheck();
+        _check.Start();
+        await UntilAsync(() => { lock (found) { return found.Count > 0; } }, "the edit found");
+        lock (found)
+        {
+            var finding = Assert.Single(found);
+            Assert.Equal((IntegrityProblem.ContentChanged, victim), (finding.Problem, finding.Path));
+        }
+
+        Assert.True(_records.TryGet(TestFolder.IdOf(untouched), out var after));
+        Assert.Equal(before.CheckedUtc, after.CheckedUtc);
+    }
+
     private static async Task UntilAsync(Func<bool> condition, string what)
     {
         var start = Stopwatch.StartNew();

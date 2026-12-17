@@ -163,6 +163,53 @@ internal sealed class IntegrityCheck(
     {
         _running = Task.Run(() => RunAsync(_stopping.Token));
         _runningSoon = Task.Run(() => RunSoonAsync(_stopping.Token));
+        _catchingUp = Task.Run(() => CatchUp(_stopping.Token));
+    }
+
+    private Task _catchingUp = Task.CompletedTask;
+
+    /// <summary>
+    /// When the folder starts syncing (DA Drive started, the folder resumed): what was written while nothing watched it.
+    /// A file whose size and time are as recorded, but whose change time (which every write moves, and no program can
+    /// set) is later than when it was last recorded or checked, may have been edited by a program that put the old time
+    /// back: sync never sees such an edit, and the next full pass may be a month away. It is looked at as a written one
+    /// is (<see cref="CheckSoon"/>), within half a minute (live-readiness review of 16 December). A change of its state
+    /// alone (a mark, a rename) moves the change time too: such a file is read once, and its record then says when.
+    /// </summary>
+    private void CatchUp(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (RootDevice() is not { } device)
+            {
+                return;
+            }
+
+            foreach (var (path, stat) in FilesToCheck(device, static () => { }))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!records.TryGet(stat.Id, out var record) || !Same(record, stat)
+                    || !LinuxFs.TryChangeTimeAt(Libc.AT_FDCWD, path, out var changed))
+                {
+                    continue;
+                }
+
+                var seen = record.CheckedUtc > record.RecordedUtc ? record.CheckedUtc : record.RecordedUtc;
+                if (DateTime.UnixEpoch.AddTicks(changed.Seconds * TimeSpan.TicksPerSecond + changed.Nanoseconds / 100) > seen)
+                {
+                    CheckSoon(path);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stopped.
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException)
+        {
+            // Gone, or not to be looked at: the next full pass says what there is to say.
+            logger.LogInformation("Looking for files written while the folder was not watched stopped: {ExceptionType}", ex.GetType().Name);
+        }
     }
 
     /// <summary>The most files waiting to be looked at after a write; more are left to the next full pass.</summary>
@@ -265,7 +312,7 @@ internal sealed class IntegrityCheck(
         await _stopping.CancelAsync().ConfigureAwait(false);
         try
         {
-            await Task.WhenAll(_running, _runningSoon).WaitAsync(StopLimit).ConfigureAwait(false);
+            await Task.WhenAll(_running, _runningSoon, _catchingUp).WaitAsync(StopLimit).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {

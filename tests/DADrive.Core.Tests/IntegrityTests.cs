@@ -196,6 +196,41 @@ public sealed class IntegrityTests : IDisposable
         Assert.Empty(service.GetState().DamagedFiles ?? []);
     }
 
+    /// <summary>
+    /// Live-readiness review of 16 December: the same change made while the folder was paused (or DA Drive was not
+    /// running) was seen by nothing, and stayed unsynced, unsaid, until the next monthly pass. When the folder resumes,
+    /// the check looks at what changed meanwhile: it is said, and Keep sends it up.
+    /// </summary>
+    [Fact]
+    public async Task A_file_written_in_place_with_its_old_time_put_back_while_paused_is_noticed_when_the_folder_resumes()
+    {
+        _drive.Integrity = new IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1), WrittenSettle = TimeSpan.FromMilliseconds(300), OnBattery = () => false };
+        var (service, local, remote) = await SyncedFolderAsync(("container.hc", 400_000), ("Notes.txt", 2_000));
+        await using var _ = service;
+        var container = Path.Combine(local, "container.hc");
+        var versionBefore = DriveFile(remote, "container.hc").ActiveRevisionId;
+        var folderId = service.GetState().Folders.Single().Id;
+        await _drive.WaitUntilAsync(() => service.ContentRecordsOf(folderId)?.Count == 2, "both files recorded");
+
+        await service.SetFolderPausedAsync(folderId, true, Ct);
+        var time = File.GetLastWriteTimeUtc(container);
+        using (var file = File.OpenWrite(container))
+        {
+            file.Position = 100_000;
+            file.Write(new byte[50_000]);
+        }
+
+        File.SetLastWriteTimeUtc(container, time);
+        await service.SetFolderPausedAsync(folderId, false, Ct);
+
+        await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Path == container) == true, "the change made while paused, said");
+        Assert.Single(service.GetState().DamagedFiles!);
+        Assert.Equal(versionBefore, DriveFile(remote, "container.hc").ActiveRevisionId);
+
+        await service.KeepDamagedFileAsync(folderId, container, Ct);
+        await _drive.WaitUntilAsync(() => DriveFile(remote, "container.hc").ActiveRevisionId != versionBefore, "the container's new content on the Drive");
+    }
+
     [Fact]
     public async Task An_ordinary_edit_is_not_reported_and_syncs_as_usual()
     {
