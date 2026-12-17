@@ -7,7 +7,9 @@ namespace DADrive.Core.Tests;
 /// <summary>
 /// A folder removed on the Drive goes to the Trash here only with what was synced in it. A file edited here with its old
 /// size and time put back, whose record a damage check then made from the edit itself, took the edit to the Trash while
-/// DA Drive said it was up to date (review of 18dedea, finding 1, whose test this is).
+/// DA Drive said it was up to date (review of 18dedea, finding 1, whose test this is). Made after Delete checksums, while
+/// the folder was paused, such an edit now goes up when the folder resumes (review of 16484d0): the folder goes to the
+/// Trash with it then, as the Drive has it. Never lost either way, and never said to be synced while it is not.
 /// </summary>
 public sealed class RemovedFolderEditTests : HostileServerTestsBase
 {
@@ -33,28 +35,36 @@ public sealed class RemovedFolderEditTests : HostileServerTestsBase
         File.WriteAllText(path, "edit");
         File.SetLastWriteTimeUtc(path, time);
         await a.SetFolderPausedAsync(folderId, false, Ct);
-        await Drive.WaitUntilAsync(() => a.ContentRecordsOf(folderId) != null && a.GetState().Status == OverallStatus.UpToDate, "resumed");
+        var plain = Drive.Folder.Combine("from-drive");
+        await using var web = await Drive.SignInAsync();
+        async Task<string> OnDriveAsync()
+        {
+            await web.Browser.DownloadAsync(file.Id, plain, null, Ct);
+            return File.ReadAllText(plain);
+        }
+
+        await Drive.WaitUntilAsync(async () => a.ContentRecordsOf(folderId) != null && a.GetState().Status == OverallStatus.UpToDate
+            && await OnDriveAsync() == "edit", "resumed, the edit uploaded");
         if (scan)
         {
             a.CheckForDamageNow(folderId);
             await Drive.WaitUntilAsync(() => a.ContentRecordsOf(folderId)?.LastPassFinishedUtc != null, "local baseline");
+            Assert.Equal(0, a.GetState().DamagedFileCount);
         }
+
+        // Recorded as synced by its upload.
         var records = a.ContentRecordsOf(folderId)!;
         bool? verified = records.TryGet(DADrive.Sync.Linux.Tests.TestFolder.IdOf(path), out var record) ? record.Verified : null;
-        var plain = Drive.Folder.Combine("from-drive");
-        await using var web = await Drive.SignInAsync();
-        await web.Browser.DownloadAsync(file.Id, plain, null, Ct);
-        Assert.Equal("data", File.ReadAllText(plain));
-        Assert.Equal(scan ? false : (bool?)null, verified);
+        Assert.True(verified);
         await a.TrashDriveItemAsync(onDrive.Id, Ct);
         await Drive.WaitUntilAsync(() => !Directory.Exists(sub) || a.GetState().Folders.Single().NotSynced is { Length: > 0 }, "removal taken or held");
         if (!Directory.Exists(sub))
         {
             await Drive.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate || a.GetState().Folders.Single().NotSynced is { Length: > 0 }, "settled after deletion");
         }
-        // The edit may still be recoverable from the desktop Trash. It never reached Drive.
+        // The Drive has the edit (in its trash now, with the folder), and so does the desktop Trash.
         var trash = Directory.Exists(Drive.TrashPath) ? string.Join(",", Directory.GetFiles(Drive.TrashPath, "notes.txt", SearchOption.AllDirectories).Select(File.ReadAllText)) : "absent";
-        Assert.True(File.Exists(path), $"local file gone, local Trash={trash}, Drive={File.ReadAllText(plain)}, verified={verified}, status={a.GetState().Status}, problem={a.GetState().Folders.Single().NotSynced}");
-        Assert.Equal("edit", File.ReadAllText(path));
+        Assert.True(!File.Exists(path) && trash == "edit",
+            $"local={(File.Exists(path) ? File.ReadAllText(path) : "gone")}, local Trash={trash}, status={a.GetState().Status}, problem={a.GetState().Folders.Single().NotSynced}");
     }
 }
