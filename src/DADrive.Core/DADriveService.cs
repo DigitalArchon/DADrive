@@ -4535,7 +4535,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             OnChanged();
         };
         engine.SkippedChanged += (_, _) => OnChanged();
-        engine.ComparingWithDriveChanged += (_, _) => OnChanged();
+        engine.ComparingWithDriveChanged += (_, _) =>
+        {
+            if (engine.IsComparingWithDrive)
+            {
+                NoteWaitingForListing(folder.Id);
+            }
+
+            OnChanged();
+        };
+        engine.ComparedWithDrive += (_, _) => Listed(folder.Id);
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
         engine.ActivityChanged += (_, item) =>
         {
@@ -5874,6 +5883,42 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 return false;
             }
+        }
+    }
+
+    /// <summary>What waits for each sync folder's comparison with the Drive under way, from before it began (see <see cref="ChangeRecords.Listed"/>).</summary>
+    private readonly Dictionary<int, IReadOnlyCollection<UInt128>> _waitingForListing = [];
+
+    /// <summary>
+    /// A folder's comparison with the Drive began: the accepted changes that wait for its listing are noted (those of one
+    /// that did not end, the engine stopped, still wait for the next).
+    /// </summary>
+    private void NoteWaitingForListing(int folderId)
+    {
+        if (_records is not { } records)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            _waitingForListing.TryAdd(folderId, records.WaitingForListing(folderId));
+        }
+    }
+
+    /// <summary>The folder was listed whole: what waited for that is let go of, as the folder's words for it say it will be.</summary>
+    private void Listed(int folderId)
+    {
+        IReadOnlyCollection<UInt128>? listed;
+        lock (_lock)
+        {
+            _waitingForListing.Remove(folderId, out listed);
+        }
+
+        if (listed is { Count: > 0 } && _records is { } records)
+        {
+            records.Listed(listed);
+            OnChanged();
         }
     }
 

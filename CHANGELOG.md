@@ -144,6 +144,16 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - **Renaming a file over another could leave old contents on the Drive.** After a checksum reset or an
   archive upgrade, sync could match the new name to the file it displaced. DA Drive now checks which
   Drive file belongs to the local file ID and sends the edited contents with the move.
+- **Files moved while DA Drive was not running could be sent up again after Delete checksums.** A file moved on
+  another computer looked like one renamed here, and a file renamed here was sent up whatever it held; the other
+  computers then fetched it again. DA Drive now checks where the file was when it last synced, and compares a file
+  renamed here with the Drive file that moves with it: only other contents go up.
+- **An edit with its old size and time put back could stay off the Drive after Delete checksums.** Made while DA
+  Drive was not running, it was found to differ from the Drive at the next start, but the folder said it was up to
+  date until the file next changed. It now goes up, as long as the Drive still has the version last synced; the
+  Drive keeps the version it replaces.
+- **A Computer folder could keep asking for Compare with the Drive.** A change it waited for, whose item had moved
+  elsewhere, was still waited for once the comparison had read the whole folder. It is now let go of then.
 - **A removal or replacement on the Drive could take a local edit to the desktop Trash.** DA Drive keeps
   the file in place if its contents cannot be confirmed or a damage warning is pending. This includes
   edits made while a newer version downloads, even when the file's size and write time stay the same.

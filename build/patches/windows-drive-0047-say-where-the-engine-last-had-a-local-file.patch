@@ -1,0 +1,104 @@
+# DA Drive: say where the engine last had a local item, and which Drive version it holds as the same as a local file.
+#
+# After Delete checksums, DA Drive tells a file renamed here over another (whose own Drive file the engine would move
+# by ID, old content and all) by the Drive file the engine maps it to being elsewhere. A file moved on the Drive by
+# another computer while this one was not running looks the same, and was given a content version: it went up again
+# and came down again on the other computers. Where the engine last had the file here tells the two apart: still
+# there, the file has not moved here.
+#
+# A file edited here in place with its size and time put back, with no content record (after Delete checksums), differs
+# from the Drive's file of its name while the engine holds the two as the same: both adapters' content versions alike.
+# DA Drive asks for that, as GetSyncedRevisionAsync (0037) does, but also while the folder is to be read again after a
+# start, which flags every item and says nothing of its content. Both queries only read; they change nothing.
+#
+# Check EncryptedFolderTests (moves on both computers while one was not running) and SyncOverwriteTests on engine
+# upgrades. Retire this patch when the engine offers queries of its own for both.
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -595,6 +595,38 @@
+     }
+ 
+     /// <summary>
++    /// DA Drive: a file's identity, content version, revision, size and time as this adapter last had them, whatever its
++    /// flags (unlike <see cref="GetSyncedFileAsync"/>), read on its scheduler; null if it is no file this adapter knows.
++    /// </summary>
++    public Task<(LooseCompoundAltIdentity<TAltId> AltId, long Version, string? Revision, long Size, DateTime Time)?> GetFileVersionOrDefaultAsync(
++        TId id,
++        CancellationToken cancellationToken)
++    {
++        return SyncScheduler.Schedule<(LooseCompoundAltIdentity<TAltId>, long, string?, long, DateTime)?>(
++            () => _adapterTreeRepository.NodeById(id) is { } node && node.Type == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.File
++                ? (node.AltId, node.ContentVersion, node.RevisionId, node.Size, node.LastWriteTime)
++                : null,
++            cancellationToken);
++    }
++
++    /// <summary>
++    /// DA Drive: the name of a node and the alternative identity of the folder it is in, as this adapter last had them,
++    /// read on its scheduler; null if it does not know the node, or the node is a root.
++    /// </summary>
++    public Task<(string Name, LooseCompoundAltIdentity<TAltId> ParentAltId)?> GetNodePlaceOrDefaultAsync(
++        LooseCompoundAltIdentity<TAltId> altId,
++        CancellationToken cancellationToken)
++    {
++        return SyncScheduler.Schedule<(string, LooseCompoundAltIdentity<TAltId>)?>(
++            () => _adapterTreeRepository.NodeByAltId(altId) is { } node
++                && !node.ParentId.Equals(node.Id)
++                && _adapterTreeRepository.NodeById(node.ParentId) is { } parent
++                    ? (node.Name, parent.AltId)
++                    : null,
++            cancellationToken);
++    }
++
++    /// <summary>
+     /// DA Drive: the items in a folder as this adapter knows them, up to <paramref name="most"/>, read on its
+     /// scheduler between two of its steps; null if it does not know the folder. Each item says whether it is as the
+     /// engine last synced it, with no change found on it, or below it, that is still to be read. Nothing is changed
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+@@ -312,6 +312,44 @@
+         return (id, revision);
+     }
+ 
++    /// <summary>
++    /// DA Drive: the name a local item had, and the alternative identity of the folder it was in, when the engine last
++    /// read it; null if the engine does not know it. A file found under another name or in another folder has moved here
++    /// since; one found where the engine had it has not, whatever the Drive did with its counterpart meanwhile.
++    /// </summary>
++    public Task<(string Name, LooseCompoundAltIdentity<long> ParentAltId)?> GetLocalPlaceOrDefaultAsync(
++        LooseCompoundAltIdentity<long> localAltId,
++        CancellationToken cancellationToken)
++    {
++        return _localAdapter.GetNodePlaceOrDefaultAsync(localAltId, cancellationToken);
++    }
++
++    /// <summary>
++    /// DA Drive: the Drive file and version the engine holds as the same content as a local file of this size and time:
++    /// both sides' content versions alike, as each adapter last had them. Unlike <see cref="GetSyncedRevisionAsync"/>,
++    /// also while either side is to be read again (as after every start), which says nothing of this file's content: a
++    /// change taken in on either side makes the two versions differ. Null otherwise.
++    /// </summary>
++    public async Task<(string Id, string Revision)?> GetSameContentRevisionAsync(
++        LooseCompoundAltIdentity<long> localAltId,
++        long size,
++        DateTime time,
++        CancellationToken cancellationToken)
++    {
++        if (await _localAdapter.GetNodeIdByAltIdOrDefaultAsync(localAltId, cancellationToken).ConfigureAwait(false) is not { } localId
++            || await _localAdapter.GetFileVersionOrDefaultAsync(localId, cancellationToken).ConfigureAwait(false) is not { } local
++            || !local.AltId.Equals(localAltId) || local.Size != size || local.Time != time
++            || await _syncEngine.GetMappedNodeIdOrDefaultAsync(Replica.Local, localId, cancellationToken).ConfigureAwait(false) is not { } remoteId
++            || await _remoteAdapter.GetFileVersionOrDefaultAsync(remoteId, cancellationToken).ConfigureAwait(false) is not { } remote
++            || remote.Version != local.Version
++            || remote.AltId.ItemId is not { Length: > 0 } id || remote.Revision is not { Length: > 0 } revision)
++        {
++            return null;
++        }
++
++        return (id, revision);
++    }
++
+     public async Task<LooseCompoundAltIdentity<string>?> GetRemoteIdFromLocalIdOrDefaultAsync(
+         LooseCompoundAltIdentity<long> localAltId,
+         CancellationToken cancellationToken)

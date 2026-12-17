@@ -301,6 +301,18 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>The link the engine still knows by file ID, even after Delete checksums.</summary>
     internal Func<long, CancellationToken, Task<string?>>? MappedLink { get; set; }
 
+    /// <summary>
+    /// Where the engine had a file here when it last read it: its name and the ID of its folder; null if it does not know
+    /// the file. Tells a file moved here from one whose Drive file was moved on the Drive (see <see cref="JudgeAsync"/>).
+    /// </summary>
+    internal Func<long, CancellationToken, Task<(string Name, long FolderId)?>>? KnownPlace { get; set; }
+
+    /// <summary>
+    /// The Drive file and version the engine has as synced with a file here of this size and time; null if it has none,
+    /// or either side has changed since by what it knows.
+    /// </summary>
+    internal Func<long, long, DateTime, CancellationToken, Task<(string Id, string Revision)?>>? SyncedRevision { get; set; }
+
     /// <summary>The folder's own rules for what is left out; null if it has none.</summary>
     internal FolderRules? Exclude { get; init; }
 
@@ -526,6 +538,18 @@ internal sealed class LateAdoption : IDisposable
         /// <summary>A possible move that could not safely be given a content version.</summary>
         MoveUnverified,
 
+        /// <summary>
+        /// Read whole and not the same as the Drive's file of its name in its place (a comparison's own answer, turned into
+        /// <see cref="None"/> or <see cref="ChangedHere"/> before it is given out).
+        /// </summary>
+        Differs,
+
+        /// <summary>
+        /// The engine's own synced file, the Drive's version still the one it synced, and the file here not that content any
+        /// more, its size and time as they were: written here with its time put back. Its content must go up.
+        /// </summary>
+        ChangedHere,
+
         /// <summary>The same as the Drive's file: given its content version.</summary>
         Same,
 
@@ -585,15 +609,35 @@ internal sealed class LateAdoption : IDisposable
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var mapped = MappedLink is { } lookup ? await lookup(id, both.Token).ConfigureAwait(false) : null;
+
+            // Still where the engine had it (its name, and its folder, which may have been renamed with it): it has not
+            // moved here. A Drive file elsewhere was moved on the Drive (by another computer while this one was not
+            // running), which the engine takes in as a move; given a content version, it went up again, and came down
+            // again on the other computers (EncryptedFolderTests, moves on both computers).
+            if (mapped is not null && KnownPlace is { } place && await place(id, both.Token).ConfigureAwait(false) is { } known
+                && known.Name == Path.GetFileName(relativePath) && known.FolderId == FolderIdOf(Path.GetDirectoryName(relativePath) ?? string.Empty))
+            {
+                mapped = null;
+            }
+
             checkingMove = mapped is not null;
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
 
             // A rename over an existing entry can even restore that entry's exact bytes. Its link will
             // be displaced. Neither certify a match against it nor let the engine move the old revision
             // by file ID alone. The hash gives this edit a stable version until the transfer succeeds.
+            // Compared with the Drive file the engine moves here instead: the same bytes, it is a move and nothing
+            // more, and nothing goes up again (every file moved here while DA Drive was not running, with no content
+            // record, was sent up again and fetched again by the other computers: review of 16484d0).
             if (mapped is not null && mapped != counterpart?.Id
-                && (counterpart is not null || VerifyArchive || await StillOnDriveAsync(mapped, both.Token).ConfigureAwait(false)))
+                && (await LinkedFileAsync(mapped, both.Token).ConfigureAwait(false) is var linked)
+                && (linked is not null || counterpart is not null || VerifyArchive))
             {
+                if (linked is not null && await SameAsLinkedAsync(relativePath, id, size, lastWriteTimeUtc, linked).ConfigureAwait(false))
+                {
+                    return (Finding.None, 0);
+                }
+
                 var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false);
                 return (Finding.Moved, ContentVersion(hashes));
             }
@@ -612,12 +656,18 @@ internal sealed class LateAdoption : IDisposable
 
             // Compared before, to the end, with this version of the Drive's file: a new version of it is compared anew.
             var key = (id, size, lastWriteTimeUtc.Ticks, remoteId, revision);
+            long? judged = null;
             lock (_lock)
             {
                 if (_judged.TryGetValue(key, out var before))
                 {
-                    return before == 0 ? (Finding.None, 0) : (Finding.Same, before);
+                    judged = before;
                 }
+            }
+
+            if (judged is { } earlier)
+            {
+                return earlier == 0 ? await ChangedHereAsync(relativePath, id, size, lastWriteTimeUtc, remoteId, revision, both.Token).ConfigureAwait(false) : (Finding.Same, earlier);
             }
 
             if (size < counterpart.Size)
@@ -644,7 +694,10 @@ internal sealed class LateAdoption : IDisposable
 
             try
             {
-                return await comparing.WaitAsync(both.Token).ConfigureAwait(false);
+                var compared = await comparing.WaitAsync(both.Token).ConfigureAwait(false);
+                return compared.Finding == Finding.Differs
+                    ? await ChangedHereAsync(relativePath, id, size, lastWriteTimeUtc, remoteId, revision, both.Token).ConfigureAwait(false)
+                    : compared;
             }
             finally
             {
@@ -761,7 +814,9 @@ internal sealed class LateAdoption : IDisposable
 
             // Compared to the end and not the same; or caught changing as it was read, which says nothing of it. (One the
             // disk cannot read, or that is no file any more, is left to the engine, which says so.)
-            return reading.Outcome == ReadOutcome.Changed || (reading.Outcome == ReadOutcome.Read && !whole) ? (Finding.NotTold, 0) : (Finding.None, 0);
+            return reading.Outcome == ReadOutcome.Changed || (reading.Outcome == ReadOutcome.Read && !whole) ? (Finding.NotTold, 0)
+                : whole && digest is not null ? (Finding.Differs, 0)
+                : (Finding.None, 0);
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {
@@ -893,9 +948,41 @@ internal sealed class LateAdoption : IDisposable
         }
     }
 
+    /// <summary>
+    /// A file here read whole and not the same as the Drive's file of its name in its place: an edit made here with its
+    /// size and time put back, when the engine has it as synced with that very version of the Drive's file. Without a
+    /// content record to tell it (after Delete checksums) it stayed off the Drive while the folder said it was up to date,
+    /// until the file next changed (review of 16484d0). Given a content version from its bytes, it goes up as an edit, and
+    /// the Drive keeps the version it replaces. Anything else that differs (a newer version on the Drive, a file the engine
+    /// does not have as synced) is left to the engine, as before. Archives check such files their own way.
+    /// </summary>
+    private async Task<(Finding Finding, long Version)> ChangedHereAsync(
+        string relativePath, long id, long size, DateTime lastWriteTimeUtc, string remoteId, string revision, CancellationToken token)
+    {
+        if (VerifyArchive || SyncedRevision is not { } synced
+            || await synced(id, size, lastWriteTimeUtc, token).ConfigureAwait(false) is not { } was
+            || was.Id != remoteId || was.Revision != revision)
+        {
+            return (Finding.None, 0);
+        }
+
+        var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, token).ConfigureAwait(false);
+        _logger.LogInformation("A synced file here holds other content than the Drive's version it was synced with, with its size and time as they were: it goes up as an edit");
+
+        return (Finding.ChangedHere, ContentVersion(hashes));
+    }
+
+    /// <summary>The ID of a folder below the sync folder (by its path from it), as the file client gives it to the engine.</summary>
+    private long FolderIdOf(string relativeFolder)
+    {
+        using var folder = LinuxFs.OpenDirectoryBelow(_localRoot, Path.Combine(_localRoot, relativeFolder));
+
+        return LinuxFs.Describe(folder).Id;
+    }
+
     // Nothing by that name on Drive can also mean a remote deletion. Do not turn that into a
-    // local edit just because the engine still remembers the link.
-    private async Task<bool> StillOnDriveAsync(string link, CancellationToken token)
+    // local edit just because the engine still remembers the link: null when it is gone (or held, or no file).
+    private async Task<NodeInfo<string>?> LinkedFileAsync(string link, CancellationToken token)
     {
         IFileSystemClient<string> client;
         lock (_lock)
@@ -907,12 +994,30 @@ internal sealed class LateAdoption : IDisposable
         try
         {
             var file = await client.GetInfoAsync(NodeInfo<string>.File().WithId(link), token).ConfigureAwait(false);
-            return !file.IsHeld && !file.IsDirectory();
+            return file.IsHeld || file.IsDirectory() ? null : file;
         }
         catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
         {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether a file moved here holds just what the Drive file the engine moves with it holds (its current version):
+    /// compared as a file is with its counterpart, to the end, and recorded so when it does. Anything that says
+    /// nothing (no digest to compare with, another size, a read caught changing) is "not the same": its bytes go up.
+    /// </summary>
+    private async Task<bool> SameAsLinkedAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> linked)
+    {
+        if (linked is not { Id: { Length: > 0 } linkId, RevisionId: { Length: > 0 } revision } || linked.Size != size
+            || (!_byContent && linked.Sha1Digest is not { Length: > 0 }))
+        {
             return false;
         }
+
+        var (finding, _) = await CompareAsync(relativePath, id, size, lastWriteTimeUtc, linked, (id, size, lastWriteTimeUtc.Ticks, linkId, revision)).ConfigureAwait(false);
+
+        return finding == Finding.Same;
     }
 
     /// <summary>The Drive's item of that name in that place, below the sync folder's Drive folder; null if there is none.</summary>
@@ -1186,7 +1291,7 @@ internal sealed class LateAdoption : IDisposable
                 yield return finding switch
                 {
                     Finding.Same => now.WithContentVersionHint(version),
-                    Finding.Moved => now.WithContentVersionHint(version, forKnown: true),
+                    Finding.Moved or Finding.ChangedHere => now.WithContentVersionHint(version, forKnown: true),
                     Finding.MoveUnverified => throw new FileSystemClientException<long>(
                         "The moved file could not be verified", FileSystemErrorCode.IntegrityFailure, now.Id),
                     Finding.Unchanged => now.AsContentUnchanged(),
@@ -1760,7 +1865,7 @@ internal sealed class LateAdoption : IDisposable
 
                         // Found the same, but changed since it was compared (the watcher's word of it still to come):
                         // compared again once it is left alone, as it is then.
-                        if (finding is Finding.Same or Finding.Moved && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
+                        if (finding is Finding.Same or Finding.Moved or Finding.ChangedHere && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
                             && (after.ChangedJustNow || after.Stat.Size != held.Entry.Size || after.Stat.LastWriteTimeUtc != held.Entry.LastWriteTimeUtc))
                         {
                             held.Written = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1785,7 +1890,7 @@ internal sealed class LateAdoption : IDisposable
                             finding switch
                             {
                                 Finding.Same => held.Entry with { ContentVersionHint = version },
-                                Finding.Moved => held.Entry with { ContentVersionHint = version, ContentVersionHintForKnown = true },
+                                Finding.Moved or Finding.ChangedHere => held.Entry with { ContentVersionHint = version, ContentVersionHintForKnown = true },
                                 Finding.Unchanged => held.Entry with { ContentUnchanged = true },
                                 _ => held.Entry,
                             },

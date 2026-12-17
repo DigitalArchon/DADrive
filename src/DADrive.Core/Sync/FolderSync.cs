@@ -250,6 +250,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Raised when a comparison with the Drive begins or ends (see <see cref="CompareWithDrive"/>).</summary>
     public event EventHandler? ComparingWithDriveChanged;
 
+    /// <summary>A comparison with the Drive has listed the folder whole: not one ended by the engine's stop.</summary>
+    public event EventHandler? ComparedWithDrive;
+
     /// <summary>A file in the folder was written to, as the watcher saw it: its full path.</summary>
     public event EventHandler<string>? FileWritten;
 
@@ -722,17 +725,26 @@ public sealed class FolderSync : IAsyncDisposable
         var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!firstStart && _lateAdoption is { } resumed)
         {
-            resumed.MappedLink = async (id, token) =>
+            // Each asked within a limit, once this run's engine is published.
+            async Task<T> AskAsync<T>(Func<SyncAgent, CancellationToken, Task<T>> query, CancellationToken token)
             {
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
                 limit.CancelAfter(TimeSpan.FromSeconds(10));
                 var bounded = limit.Token;
                 await published.Task.WaitAsync(bounded).ConfigureAwait(false);
-                var mapped = await QueryAsync(agent, a => a.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), bounded))
-                    .WaitAsync(bounded).ConfigureAwait(false);
+                var answer = await QueryAsync(agent, a => query(a, bounded)).WaitAsync(bounded).ConfigureAwait(false);
                 bounded.ThrowIfCancellationRequested();
-                return mapped?.ItemId;
-            };
+                return answer;
+            }
+
+            resumed.MappedLink = async (id, token) =>
+                (await AskAsync((a, t) => a.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), t), token).ConfigureAwait(false))?.ItemId;
+            resumed.KnownPlace = async (id, token) =>
+                await AskAsync((a, t) => a.GetLocalPlaceOrDefaultAsync((LocalVolumeId, id), t), token).ConfigureAwait(false) is { } place
+                    ? (place.Name, place.ParentAltId.ItemId)
+                    : null;
+            resumed.SyncedRevision = (id, size, time, token) =>
+                AskAsync((a, t) => a.GetSameContentRevisionAsync((LocalVolumeId, id), size, time, t), token);
         }
 
         if (!await agent.StartAsync(cancellationToken).ConfigureAwait(false))
@@ -1049,6 +1061,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         Volatile.Write(ref _comparisonTakenIn, false);
         _logger.LogInformation("Sync folder {FolderId}: compared with the Drive in {Elapsed}", _folder.Id, Stopwatch.GetElapsedTime(since));
+        ComparedWithDrive?.Invoke(this, EventArgs.Empty);
         if (Interlocked.Exchange(ref _compareAgain, 0) != 0)
         {
             CompareWithDrive("asked for while the last one was listing");

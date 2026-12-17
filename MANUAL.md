@@ -1202,8 +1202,8 @@ Each archive made on this computer has a card:
   folder. DA Drive reads files whose size and write time still match the previous
   archive to check for edits that preserved both. It also checks moved files after you
   delete the checksums in Settings. If you rename one file over another, DA Drive
-  checks which file on the Drive goes with the one you moved. It may upload the file
-  again even if its contents match the file it replaced. This can take time on a large archive. The source
+  checks which file on the Drive goes with the one you moved, and compares the two: only
+  other contents go up again. This can take time on a large archive. The source
   stays read-only and the date advances only once the archive has finished and stopped.
   If you decline a removal, the update stays open and other files can still go up.
   Choose **Ask again** on the card to review the removal. For an archive whose own key is
@@ -1980,7 +1980,11 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   full speed and on battery too (syncing still comes first), and the card counts the files read
   as it goes. What it finds is shown as below. The card shows the checked file count and last
   completed pass. **Delete checksum records…** in Settings starts a fresh baseline on this
-  computer. Resolve any reported damage first.
+  computer. Resolve any reported damage first. Until the folder has been compared with the
+  Drive again, a file with no record is compared with its Drive copy when DA Drive next
+  starts: one edited with its old size and time put back goes up, and one the Drive changed
+  meanwhile is kept here with a notice rather than replaced, as DA Drive cannot tell that it
+  holds no edit of its own.
 - **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
   folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
   file it cannot read is passed over, and records are kept: they are only dropped after a
@@ -2238,7 +2242,7 @@ The name shown is the one on the Drive, which a server that has your password ca
 If the Drive cannot say which Computer holds a file you accepted, its folder stays **Syncing**
 and DA Drive tries again every five minutes. If the Drive answers but the change repeatedly
 fails to reach the folder, the folder shows a warning. Choose **Compare with the Drive** to
-check the folder again.
+check the folder again: once the comparison has read the whole folder, the warning goes.
 
 **Where they are kept.** In a folder called `DA Drive records` at the top of your Drive, two
 files per computer: all of its records, and the changes since. Each is compressed and locked

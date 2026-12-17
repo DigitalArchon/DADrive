@@ -396,6 +396,56 @@ public sealed class LateAdoptionTests : IDisposable
     }
 
     /// <summary>Records what it is told was seen whole, as the content record does; "known" is what it has, as it is.</summary>
+    /// <summary>
+    /// Review of 16484d0: a file moved here holding just what the Drive file the engine moves with it holds is a move and
+    /// nothing more: no content version, nothing sent up again (each moved while DA Drive was not running, with no content
+    /// record, went up again and came down again on the other computers). One holding other bytes still carries them with
+    /// the move, over the file of its new name too.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_moved_here_is_compared_with_the_Drive_file_that_moves_with_it(bool same)
+    {
+        var bytes = "two"u8.ToArray();
+        await File.WriteAllBytesAsync(_folder.Combine("other.txt"), bytes, Ct);
+        var witness = new Witness();
+        var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null, null, witness,
+            ("other.txt", "displaced"u8.ToArray(), "target", "rev1"), ("elsewhere.txt", same ? bytes : "one"u8.ToArray(), "source", "rev0"));
+        using var lifetime = late;
+        late.UtcNow = () => DateTime.UtcNow + LateAdoption.SettleFor;
+        late.MappedLink = (_, _) => Task.FromResult<string?>("source");
+
+        var moved = Assert.Single(await ListAsync(listing));
+        Assert.Equal(!same, moved.ContentVersionHintForKnown);
+        Assert.Equal(same, witness.Has(moved.Id));
+    }
+
+    /// <summary>
+    /// Review of 16484d0: a file still where the engine had it, whose Drive file was moved on the Drive (by another
+    /// computer while this one was not running), is not taken for one moved here: nothing is given to it, and the engine
+    /// takes the Drive's move in as one. Under another name than the engine had, it was moved here.
+    /// </summary>
+    [Fact]
+    public async Task A_file_still_where_the_engine_had_it_is_not_taken_for_one_moved_here()
+    {
+        await File.WriteAllBytesAsync(_folder.Combine("five.txt"), "five"u8.ToArray(), Ct);
+        var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null, null, new Witness(), ("moved-on-drive.txt", "other"u8.ToArray(), "link", "rev1"));
+        using var lifetime = late;
+        late.UtcNow = () => DateTime.UtcNow + LateAdoption.SettleFor;
+        late.MappedLink = (_, _) => Task.FromResult<string?>("link");
+        using var root = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, _folder.Path);
+        var rootId = LinuxFs.Describe(root).Id;
+
+        late.KnownPlace = (_, _) => Task.FromResult<(string Name, long FolderId)?>(("five.txt", rootId));
+        var listed = Assert.Single(await ListAsync(listing));
+        Assert.False(listed.ContentVersionHintForKnown);
+        Assert.Equal(0, listed.ContentVersionHint);
+
+        late.KnownPlace = (_, _) => Task.FromResult<(string Name, long FolderId)?>(("four.txt", rootId));
+        Assert.True(Assert.Single(await ListAsync(listing)).ContentVersionHintForKnown);
+    }
+
     private sealed class Witness : DADrive.Sync.Linux.FileSystem.Client.IContentWitness
     {
         private readonly ConcurrentDictionary<long, (long Size, DateTime Time)> _seen = new();
@@ -759,6 +809,12 @@ public sealed class LateAdoptionTests : IDisposable
                 yield return child.Copy();
             }
         }
+
+        /// <summary>An item by its ID, as the Drive answers: one it does not have is not found.</summary>
+        public override Task<NodeInfo<TId>> GetInfoAsync(NodeInfo<TId> info, CancellationToken cancellationToken) =>
+            Children.FirstOrDefault(child => EqualityComparer<TId>.Default.Equals(child.Id, info.Id)) is { } found
+                ? Task.FromResult(found.Copy())
+                : throw new FileSystemClientException<TId>("Not found", FileSystemErrorCode.ObjectNotFound, info.Id);
     }
 
     private class NotScripted : DispatchProxy

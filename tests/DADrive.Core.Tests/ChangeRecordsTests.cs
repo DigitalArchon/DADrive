@@ -609,6 +609,45 @@ public sealed class ChangeRecordsTests
         Assert.Empty(records.PendingReleases);
     }
 
+    /// <summary>
+    /// Review of 16484d0: a change no engine took up says its folder must be compared with the Drive. An item moved to
+    /// another sync folder meanwhile is never shown to this folder's engine, and the comparison the folder asked for did
+    /// not let it go. What waited when a comparison began is let go of once it has listed the folder; what came to wait
+    /// during it, and another folder's, wait on.
+    /// </summary>
+    [Fact]
+    public void A_comparison_of_its_folder_lets_go_of_what_waited_for_it()
+    {
+        var records = New();
+        foreach (var (id, folder) in new[] { ("one", 1), ("two", 2), ("late", 1) })
+        {
+            records.Hold(id, folder, Seen(id, "root", id, "v1"), id);
+            records.Accept(IdKey.Of(id));
+        }
+
+        records.WaitForListing("one");
+        records.WaitForListing("two");
+        var waited = records.WaitingForListing(1);
+        Assert.Equal([IdKey.Of("one")], waited);
+
+        records.WaitForListing("late");
+        records.Listed(waited);
+        Assert.Equal([("late", false), ("two", false)], records.PendingReleases.Order());
+        Assert.True(records.NeedsListing(1));
+        Assert.True(records.NeedsListing(2));
+
+        // Only what still waits for a listing: after a restart each is passed on to the engines again, and a comparison
+        // that began before does not let it go.
+        var restarted = New();
+        restarted.Restore(records.Serialize());
+        restarted.Listed([IdKey.Of("two"), IdKey.Of("late")]);
+        Assert.Equal(2, restarted.PendingReleases.Count);
+
+        records.Listed(records.WaitingForListing(2));
+        records.Listed(records.WaitingForListing(1));
+        Assert.Empty(records.PendingReleases);
+    }
+
     [Fact]
     public void A_pending_change_from_format_two_is_retried_without_a_known_folder()
     {

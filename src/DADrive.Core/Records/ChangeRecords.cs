@@ -860,6 +860,46 @@ internal sealed class ChangeRecords
         HeldChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// The accepted changes of a sync folder that no engine took up and that wait for the folder to be read again (see
+    /// <see cref="WaitForListing"/>), with those of older state, which says no folder: taken as the folder's comparison
+    /// with the Drive begins, to be let go of once it has listed the folder whole (<see cref="Listed"/>).
+    /// </summary>
+    public IReadOnlyCollection<UInt128> WaitingForListing(int folderId)
+    {
+        lock (_lock)
+        {
+            return [.. _releasing.Where(r => r.Value.NeedsListing && (r.Value.FolderId == folderId || r.Value.FolderId == 0)).Select(r => r.Key)];
+        }
+    }
+
+    /// <summary>
+    /// A sync folder was listed whole on the Drive (Compare with the Drive), after these changes had come to wait for it:
+    /// an item of them in the folder was shown to its engine as the Drive has it, and one not in it (moved to another
+    /// sync folder, say, whose engine took it) is no change of this folder's. Let go of. Without this the folder said a
+    /// comparison would take it up, and the comparison did not (review of 16484d0).
+    /// </summary>
+    public void Listed(IReadOnlyCollection<UInt128> waited)
+    {
+        var any = false;
+        lock (_lock)
+        {
+            foreach (var item in waited)
+            {
+                if (_releasing.TryGetValue(item, out var release) && release.NeedsListing)
+                {
+                    any |= _releasing.Remove(item);
+                }
+            }
+        }
+
+        if (any)
+        {
+            HeldChanged?.Invoke(this, EventArgs.Empty);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     /// <summary>Drive has confirmed this item is gone.</summary>
     public void ForgetRelease(string id)
     {
