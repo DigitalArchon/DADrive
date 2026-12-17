@@ -595,7 +595,7 @@ internal sealed partial class FakeDrive
                     ["Size"] = active.EncryptedSize,
                     ["SignatureEmail"] = active.SignatureEmail,
                     ["ChecksumVerified"] = active.ChecksumVerified,
-                    ["ManifestSignature"] = active.ManifestSignature,
+                    ["ManifestSignature"] = ListingsWithoutManifestSignature ? null : active.ManifestSignature,
                     ["State"] = (int)active.State,
                     ["Thumbnails"] = new JsonArray([.. active.Thumbnails.Values.Select(t => (JsonNode)new JsonObject
                     {
@@ -788,6 +788,18 @@ internal sealed partial class FakeDrive
     /// </summary>
     public bool ThumbnailsAsBlocks { get; set; }
 
+    /// <summary>
+    /// File listings without their active version's manifest signature, which Proton's API marks optional there (the
+    /// version's own answer still has it). A stream reads it from the listing (showstopper review of 17 December).
+    /// </summary>
+    public bool ListingsWithoutManifestSignature { get; set; }
+
+    /// <summary>Each page of a version's blocks listed last first: Proton's API does not promise their order.</summary>
+    public bool BlocksOutOfOrder { get; set; }
+
+    /// <summary>The most blocks a page of a version may be asked for; more is refused, as a server with a lower limit would. Null: any.</summary>
+    public int? BlockPageRefusedAbove { get; set; }
+
     /// <summary>As a server can: each item of a page of the trash's listing said this many times over, past the page size asked for.</summary>
     public int TrashSaidTimes { get; set; } = 1;
 
@@ -941,7 +953,7 @@ internal sealed partial class FakeDrive
                     ["CreateTime"] = active.CreateTime,
                     ["EncryptedSize"] = active.EncryptedSize,
                     ["ChecksumVerified"] = active.ChecksumVerified,
-                    ["ManifestSignature"] = active.ManifestSignature,
+                    ["ManifestSignature"] = ListingsWithoutManifestSignature ? null : active.ManifestSignature,
                     ["XAttr"] = active.XAttr,
                     ["SignatureEmail"] = active.SignatureEmail,
                     ["ThirdParty"] = false,
@@ -1259,11 +1271,20 @@ internal sealed partial class FakeDrive
 
         var from = int.Parse(query.GetValueOrDefault("FromBlockIndex", "1"), CultureInfo.InvariantCulture);
         var size = int.Parse(query.GetValueOrDefault("PageSize", BlockPageLimit.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+        if (BlockPageRefusedAbove is { } most && size > most)
+        {
+            return Refuse(2001, "Invalid input");
+        }
+
         var thumbnails = revision.Thumbnails.Values.OrderBy(t => t.Type).ToList();
         var listed = ThumbnailsAsBlocks
             ? [.. thumbnails.Select((t, i) => (Index: i + 1, BlobId: t.BlobId!, EncSignature: (string?)null)), .. revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (Index: b.Index + thumbnails.Count, b.BlobId, b.EncSignature))]
             : revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (b.Index, b.BlobId, b.EncSignature)).ToList();
         var blocks = listed.Where(b => b.Index >= from).Take(size);
+        if (BlocksOutOfOrder)
+        {
+            blocks = blocks.Reverse();
+        }
         if (ThumbnailsAsBlocks)
         {
             thumbnails = [];

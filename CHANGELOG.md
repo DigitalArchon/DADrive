@@ -41,7 +41,9 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - Play a video in a folder with files on demand straight from the Drive, in your usual
   player: open it in your file manager and seek without waiting for the whole download.
   Only the blocks the player needs are fetched, each checked first. Other files are
-  downloaded when opened, as before. Choose **Keep on this computer** for offline playback.
+  downloaded when opened, as before. Should the Drive answer a stream's requests in a way
+  DA Drive does not expect, the video is downloaded whole when opened, as any other file,
+  instead of failing to open. Choose **Keep on this computer** for offline playback.
   An optional encrypted cache reuses verified blocks, photo previews and metadata.
 - Choose what a sync folder leaves out when adding it, written as a `.gitignore` file is.
   What is left out is marked as not synced in your file manager, with the rule. Limit upload and

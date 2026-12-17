@@ -424,7 +424,11 @@ on this computer, stays the default.
   just the blocks the program needs, so a player can start at once and seek.
   For .ts, DA Drive also checks the first verified block for MPEG transport
   stream packets. A TypeScript or translation file downloads in full as usual.
-  If verification fails, the open fails.
+  If the signed manifest does not verify, or the first block fails its check, the open
+  fails. A stream asks the Drive for what Proton's own apps do not (the signed block list
+  with the file's listing, the blocks in order, many to a page). If the Drive answers
+  otherwise, the video downloads in full when it is opened, as any other file does, and is
+  checked as every download is.
   DA Drive reads ahead during sequential reads and checks each block before
   handing any bytes of that block to the program. A failed later read gives
   the program an error. It may already have read earlier, verified blocks.

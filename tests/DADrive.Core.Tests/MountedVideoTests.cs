@@ -303,6 +303,53 @@ public sealed class MountedVideoTests : OnDemandAttackTestsBase
     }
 
     /// <summary>
+    /// A stream rests on answers Proton's API does not promise: the signed block list in the file's listing (optional
+    /// there), the blocks in order, 150 to a page. Should the real servers answer otherwise, the video is downloaded
+    /// whole when it is opened, as every file was before there were streams; it failed to open (showstopper review of 17
+    /// December). Proton's own download asks for each part as Proton's apps do, and checks it as always.
+    /// </summary>
+    [Theory]
+    [InlineData("no signature in listings")]
+    [InlineData("blocks out of order")]
+    [InlineData("pages of 20 at most")]
+    public async Task A_video_is_downloaded_when_it_is_opened_if_the_Drive_answers_otherwise_than_a_stream_expects(string answer)
+    {
+        await using var service = await Drive.StartServiceAsync();
+
+        // The first page of blocks comes as Proton's own download asks for it (ten); a stream asks for 150 from the
+        // second on, so a video of eleven blocks is one that asks.
+        byte[]? content = null;
+        if (answer == "pages of 20 at most")
+        {
+            content = RandomNumberGenerator.GetBytes(10 * Block + 77);
+            "\0\0\0\u0018ftypisom"u8.CopyTo(content);
+        }
+
+        var movie = await MountAsync(service, content);
+        switch (answer)
+        {
+            case "no signature in listings":
+                Server.ListingsWithoutManifestSignature = true;
+                break;
+            case "blocks out of order":
+                Server.BlocksOutOfOrder = true;
+                break;
+            default:
+                Server.BlockPageRefusedAbove = 20;
+                break;
+        }
+
+        using (var handle = File.OpenHandle(movie.Path))
+        {
+            var bytes = new byte[128];
+            Assert.Equal(128, await RandomAccess.ReadAsync(handle, bytes, 2 * Block - 64, Ct));
+            Assert.Equal(movie.Bytes[(2 * Block - 64)..(2 * Block + 64)], bytes);
+        }
+
+        Assert.Equal(movie.Bytes, await File.ReadAllBytesAsync(movie.Stored, Ct));
+    }
+
+    /// <summary>
     /// A part that does not come within the stream's limit ends the open, or the read, with an error for the program.
     /// The user is told what the matter is: it said "could not be downloaded", or that a part "could not be read and
     /// verified", which is not so (review of 15 December).

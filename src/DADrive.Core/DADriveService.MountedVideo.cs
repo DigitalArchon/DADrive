@@ -9,6 +9,7 @@ using DADrive.Core.Sync;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.OnDemand;
 using DADrive.Sync.Linux.Interop;
+using Microsoft.Extensions.Logging;
 
 namespace DADrive.Core;
 
@@ -30,6 +31,15 @@ public sealed partial class DADriveService
 
     /// <summary>How long a video on a mount waits for a part of it: <see cref="MountedVideo.Limit"/> unless a test gives another.</summary>
     private TimeSpan StreamLimit => _folderOptions.StreamLimit ?? MountedVideo.Limit;
+
+    /// <summary>
+    /// Whether a stream was refused because the file's manifest came whole and in order, and its signature did not verify
+    /// by Proton's own check (the one every download makes): a download would be refused too, so nothing is fetched. The
+    /// words are those of DA Drive's patch of Proton's SDK (sdk-0015); should they change, the video is downloaded and
+    /// refused by that download's own check, which is slower, not less safe.
+    /// </summary>
+    private static bool IsRefusedManifest(Exception ex) =>
+        ex is Proton.Drive.Sdk.Nodes.Download.DataIntegrityException { Message: "Invalid media manifest" };
 
     /// <summary>Whether a file is a video by its name: the kinds the player takes, and what is streamed on a mount.</summary>
     internal static bool IsVideoName(string path) =>
@@ -104,7 +114,22 @@ public sealed partial class DADriveService
             // No stream free: downloaded like any other file, not refused. (A video editor loading its clips.)
             reserved = _videoSlots.Wait(0, token);
             if (!reserved) return null;
-            reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, size, token).ConfigureAwait(false);
+            try
+            {
+                reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, size, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && !IsRefusedManifest(ex))
+            {
+                // A stream rests on answers Proton's own apps never ask for, and that Proton's API does not promise: the
+                // signed block list in the file's listing (optional there), in order, a page of 150 at a time. Any other
+                // answer (or the file changed meanwhile) leaves the video to be downloaded whole when it is opened, as
+                // every file was before there were streams, and verified as every download is: it failed to open, where
+                // the release had downloaded it (showstopper review of 17 December). Only a manifest that came whole
+                // and in order, and whose signature does not verify, still fails before anything is fetched.
+                _logger.LogWarning("A video on a mount could not be streamed, so it is downloaded whole: {ExceptionType}", ex.GetType().Name);
+                return null;
+            }
+
             if (reader is null) return null;
             var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128, () => _settings.SealedCache && _backend == session) : null;
             reader.OpenFile(cache, $"{item}/{version}");
