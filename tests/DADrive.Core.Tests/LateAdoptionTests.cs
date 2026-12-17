@@ -446,6 +446,31 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.True(Assert.Single(await ListAsync(listing)).ContentVersionHintForKnown);
     }
 
+    [Fact]
+    public async Task A_move_of_the_parent_waits_for_a_failed_read_and_retries_the_edit_against_its_own_link()
+    {
+        await File.WriteAllBytesAsync(_folder.Combine("notes.txt"), "two"u8.ToArray(), Ct);
+        var witness = new Witness();
+        var unreadable = true;
+        var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null,
+            path => unreadable ? new ContentReading(ReadOutcome.Unreadable, default, null) : ContentReader.Read(path, ReadRate.Unlimited, Ct),
+            witness, ("notes.txt", "two"u8.ToArray(), "target", "rev1"), ("elsewhere.txt", "old"u8.ToArray(), "source", "rev0"));
+        using var lifetime = late;
+        late.UtcNow = () => DateTime.UtcNow + LateAdoption.SettleFor;
+        using var root = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, _folder.Path);
+        var rootId = LinuxFs.Describe(root).Id;
+        late.MappedLink = (_, _) => Task.FromResult<string?>("source");
+        late.KnownPlace = (_, _) => Task.FromResult<(string Name, long FolderId)?>(("notes.txt", rootId));
+        late.SyncedRevision = (_, _, _, _) => Task.FromResult<(string Id, string Revision)?>(("source", "rev0"));
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => ListAsync(listing));
+        Assert.Equal(FileSystemErrorCode.IntegrityFailure, refused.ErrorCode);
+        unreadable = false;
+        var moved = Assert.Single(await ListAsync(listing));
+        Assert.True(moved.ContentVersionHintForKnown);
+        Assert.False(witness.Has(moved.Id));
+    }
+
     private sealed class Witness : DADrive.Sync.Linux.FileSystem.Client.IContentWitness
     {
         private readonly ConcurrentDictionary<long, (long Size, DateTime Time)> _seen = new();

@@ -128,7 +128,31 @@ internal sealed class ChangeRecords
     private const byte StateFormat = 3;
     private const int MaxDepth = 256;
 
-    private readonly record struct PendingRelease(string Id, bool Removed, int FolderId, bool NeedsListing = false);
+    // Each acceptance gets its own identity, even for the same item in the same folder.
+    internal sealed class PendingRelease(string id, bool removed, int folderId)
+    {
+        private HashSet<int>? _listed;
+
+        public string Id { get; } = id;
+        public bool Removed { get; } = removed;
+        public int FolderId { get; } = folderId;
+        public bool NeedsListing { get; set; }
+
+        public bool Listed(int folder, IReadOnlyCollection<int>? possibleOwners)
+        {
+            if (FolderId != 0) return FolderId == folder;
+
+            // Format 2 had no owner. Unless an engine sees the item first, all its possible
+            // folders must finish a comparison that began after this release started waiting.
+            (_listed ??= []).Add(folder);
+            return possibleOwners is { Count: > 0 } && possibleOwners.All(_listed.Contains);
+        }
+    }
+
+    internal readonly record struct Listing(int FolderId, IReadOnlyList<PendingRelease> Releases)
+    {
+        public int Count => Releases.Count;
+    }
 
     private readonly Lock _lock = new();
 
@@ -854,7 +878,7 @@ internal sealed class ChangeRecords
         {
             var item = IdKey.Of(id);
             if (!_releasing.TryGetValue(item, out var release)) return;
-            _releasing[item] = release with { NeedsListing = true };
+            release.NeedsListing = true;
         }
 
         HeldChanged?.Invoke(this, EventArgs.Empty);
@@ -865,28 +889,28 @@ internal sealed class ChangeRecords
     /// <see cref="WaitForListing"/>), with those of older state, which says no folder: taken as the folder's comparison
     /// with the Drive begins, to be let go of once it has listed the folder whole (<see cref="Listed"/>).
     /// </summary>
-    public IReadOnlyCollection<UInt128> WaitingForListing(int folderId)
+    public Listing WaitingForListing(int folderId)
     {
         lock (_lock)
         {
-            return [.. _releasing.Where(r => r.Value.NeedsListing && (r.Value.FolderId == folderId || r.Value.FolderId == 0)).Select(r => r.Key)];
+            return new(folderId, [.. _releasing.Values.Where(r => r.NeedsListing && (r.FolderId == folderId || r.FolderId == 0))]);
         }
     }
 
     /// <summary>
-    /// A sync folder was listed whole on the Drive (Compare with the Drive), after these changes had come to wait for it:
-    /// an item of them in the folder was shown to its engine as the Drive has it, and one not in it (moved to another
-    /// sync folder, say, whose engine took it) is no change of this folder's. Let go of. Without this the folder said a
-    /// comparison would take it up, and the comparison did not (review of 16484d0).
+    /// Once the whole folder has been listed, an item still waiting was absent. Only clear the
+    /// release the comparison began with. The same item may have been accepted again meanwhile.
     /// </summary>
-    public void Listed(IReadOnlyCollection<UInt128> waited)
+    public void Listed(Listing waited, IReadOnlyCollection<int>? possibleOwners = null)
     {
         var any = false;
         lock (_lock)
         {
-            foreach (var item in waited)
+            foreach (var release in waited.Releases)
             {
-                if (_releasing.TryGetValue(item, out var release) && release.NeedsListing)
+                var item = IdKey.Of(release.Id);
+                if (_releasing.TryGetValue(item, out var current) && ReferenceEquals(current, release)
+                    && release.Listed(waited.FolderId, possibleOwners))
                 {
                     any |= _releasing.Remove(item);
                 }

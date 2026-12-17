@@ -105,6 +105,40 @@ public sealed class DriveComparisonEndTests : IDisposable
     }
 
     [Fact]
+    public async Task A_comparison_interrupted_by_pause_never_completes_the_work_it_captured()
+    {
+        var (service, remote, _) = await SyncedFolderAsync();
+        await using var lifetime = service;
+        var id = service.GetState().Folders.Single().Id;
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.EngineOf(id)!.BeginListing = () => () => first.TrySetResult();
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith($"/folders/{remote}/children", StringComparison.Ordinal)) return null;
+            listing.TrySetResult();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent("""{"Code":2000,"Error":"not now"}""", Encoding.UTF8, "application/json"),
+            };
+        };
+        service.CompareWithDrive(id);
+        await listing.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.True(service.GetState().Folders.Single().ComparingWithDrive);
+        await service.SetFolderPausedAsync(id, true, Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Paused, "paused");
+
+        _drive.Proton.AnswerWith = null;
+        await service.SetFolderPausedAsync(id, false, Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "resumed");
+        service.EngineOf(id)!.BeginListing = () => () => second.TrySetResult();
+        service.CompareWithDrive(id);
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.False(first.Task.IsCompleted);
+    }
+
+    [Fact]
     public async Task Asked_for_during_a_download_it_is_not_said_to_be_over_before_what_it_finds_is_here()
     {
         var (service, remote, local) = await SyncedFolderAsync();

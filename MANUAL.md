@@ -1201,9 +1201,9 @@ Each archive made on this computer has a card:
   here on purpose included. Removing many items at once is held for your answer, as in a sync
   folder. DA Drive reads files whose size and write time still match the previous
   archive to check for edits that preserved both. It also checks moved files after you
-  delete the checksums in Settings. If you rename one file over another, DA Drive
-  checks which file on the Drive goes with the one you moved, and compares the two: only
-  other contents go up again. This can take time on a large archive. The source
+  delete the checksums in Settings. When you rename a file or move a whole folder, DA Drive
+  compares each file with its own copy on the Drive, even if a different file used to have
+  the same path. This can take time on a large archive. The source
   stays read-only and the date advances only once the archive has finished and stopped.
   If you decline a removal, the update stays open and other files can still go up.
   Choose **Ask again** on the card to review the removal. For an archive whose own key is
@@ -2242,7 +2242,9 @@ The name shown is the one on the Drive, which a server that has your password ca
 If the Drive cannot say which Computer holds a file you accepted, its folder stays **Syncing**
 and DA Drive tries again every five minutes. If the Drive answers but the change repeatedly
 fails to reach the folder, the folder shows a warning. Choose **Compare with the Drive** to
-check the folder again: once the comparison has read the whole folder, the warning goes.
+check the folder again. A completed comparison covers the changes waiting when you started it.
+For changes accepted in an older version, DA Drive may still need to find which folder holds
+the item. If the warning remains, compare the other folders showing it too.
 
 **Where they are kept.** In a folder called `DA Drive records` at the top of your Drive, two
 files per computer: all of its records, and the changes since. Each is compressed and locked

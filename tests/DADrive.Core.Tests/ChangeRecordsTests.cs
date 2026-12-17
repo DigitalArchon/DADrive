@@ -628,7 +628,7 @@ public sealed class ChangeRecordsTests
         records.WaitForListing("one");
         records.WaitForListing("two");
         var waited = records.WaitingForListing(1);
-        Assert.Equal([IdKey.Of("one")], waited);
+        Assert.Equal("one", Assert.Single(waited.Releases).Id);
 
         records.WaitForListing("late");
         records.Listed(waited);
@@ -640,11 +640,63 @@ public sealed class ChangeRecordsTests
         // that began before does not let it go.
         var restarted = New();
         restarted.Restore(records.Serialize());
-        restarted.Listed([IdKey.Of("two"), IdKey.Of("late")]);
+        restarted.Listed(records.WaitingForListing(1));
+        restarted.Listed(records.WaitingForListing(2));
         Assert.Equal(2, restarted.PendingReleases.Count);
 
         records.Listed(records.WaitingForListing(2));
         records.Listed(records.WaitingForListing(1));
+        Assert.Empty(records.PendingReleases);
+    }
+
+    [Fact]
+    public void A_pending_change_from_format_two_waits_for_every_possible_owner()
+    {
+        var records = New();
+        records.Hold("one", 2, Seen("one", "root", "a", "v1"), "a");
+        records.Accept(IdKey.Of("one"));
+        var earlier = records.Serialize()[..^sizeof(int)];
+        earlier[0] = 2;
+
+        var restored = New();
+        restored.Restore(earlier);
+        var before = restored.WaitingForListing(2);
+        restored.WaitForListing("one");
+        restored.Listed(before, [1, 2]);
+        restored.Listed(restored.WaitingForListing(1), [1, 2]);
+        restored.Listed(restored.WaitingForListing(1), [1, 2]);
+        Assert.True(restored.HasPendingRelease(2));
+        Assert.True(restored.NeedsListing(2));
+
+        restored.Listed(restored.WaitingForListing(2), [1, 2]);
+        Assert.Empty(restored.PendingReleases);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_comparison_cannot_dismiss_a_newer_acceptance_of_the_same_item(int nextFolder)
+    {
+        var records = New();
+        void Accept(int folderId, string revision)
+        {
+            records.Hold("one", folderId, Seen("one", "root", "a", revision), "a");
+            records.Accept(IdKey.Of("one"));
+            records.WaitForListing("one");
+        }
+
+        Accept(1, "v1");
+        var first = records.WaitingForListing(1);
+        Accept(nextFolder, "v2");
+        records.Listed(first, [1, 2]);
+        Assert.True(records.NeedsListing(nextFolder));
+        if (nextFolder == 2)
+        {
+            records.Listed(records.WaitingForListing(1), [1, 2]);
+            Assert.True(records.HasPendingRelease(2));
+        }
+
+        records.Listed(records.WaitingForListing(nextFolder), [1, 2]);
         Assert.Empty(records.PendingReleases);
     }
 

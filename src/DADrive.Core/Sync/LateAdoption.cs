@@ -302,8 +302,8 @@ internal sealed class LateAdoption : IDisposable
     internal Func<long, CancellationToken, Task<string?>>? MappedLink { get; set; }
 
     /// <summary>
-    /// Where the engine had a file here when it last read it: its name and the ID of its folder; null if it does not know
-    /// the file. Tells a file moved here from one whose Drive file was moved on the Drive (see <see cref="JudgeAsync"/>).
+    /// The file's last known name and immediate parent. A change proves a local move, but
+    /// unchanged values leave open a move of an ancestor or a rename on another computer.
     /// </summary>
     internal Func<long, CancellationToken, Task<(string Name, long FolderId)?>>? KnownPlace { get; set; }
 
@@ -610,39 +610,38 @@ internal sealed class LateAdoption : IDisposable
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var mapped = MappedLink is { } lookup ? await lookup(id, both.Token).ConfigureAwait(false) : null;
 
-            // Still where the engine had it (its name, and its folder, which may have been renamed with it): it has not
-            // moved here. A Drive file elsewhere was moved on the Drive (by another computer while this one was not
-            // running), which the engine takes in as a move; given a content version, it went up again, and came down
-            // again on the other computers (EncryptedFolderTests, moves on both computers).
-            if (mapped is not null && KnownPlace is { } place && await place(id, both.Token).ConfigureAwait(false) is { } known
-                && known.Name == Path.GetFileName(relativePath) && known.FolderId == FolderIdOf(Path.GetDirectoryName(relativePath) ?? string.Empty))
-            {
-                mapped = null;
-            }
-
             checkingMove = mapped is not null;
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
 
-            // A rename over an existing entry can even restore that entry's exact bytes. Its link will
-            // be displaced. Neither certify a match against it nor let the engine move the old revision
-            // by file ID alone. The hash gives this edit a stable version until the transfer succeeds.
-            // Compared with the Drive file the engine moves here instead: the same bytes, it is a move and nothing
-            // more, and nothing goes up again (every file moved here while DA Drive was not running, with no content
-            // record, was sent up again and fetched again by the other computers: review of 16484d0).
-            if (mapped is not null && mapped != counterpart?.Id
-                && (await LinkedFileAsync(mapped, both.Token).ConfigureAwait(false) is var linked)
-                && (linked is not null || counterpart is not null || VerifyArchive))
+            // A whole directory can move while a file keeps both its name and its parent ID. The
+            // Drive entry at the new path may be about to disappear. Only the mapped link can
+            // vouch for the bytes, even if the displaced file happens to contain those exact bytes.
+            if (mapped is not null && mapped != counterpart?.Id)
             {
-                if (linked is not null && await SameAsLinkedAsync(relativePath, id, size, lastWriteTimeUtc, linked).ConfigureAwait(false))
+                var linked = await LinkedFileAsync(mapped, both.Token).ConfigureAwait(false);
+                if (!VerifyArchive && KnownPlace is { } place && await place(id, both.Token).ConfigureAwait(false) is { } known
+                    && known.Name == Path.GetFileName(relativePath) && known.FolderId == FolderIdOf(Path.GetDirectoryName(relativePath) ?? string.Empty))
                 {
-                    return (Finding.None, 0);
+                    // This may also be a rename on another computer. Use the usual revision check
+                    // below so that a pure move sends nothing and a local edit follows the move.
+                    counterpart = linked;
                 }
+                else if (linked is not null || counterpart is not null || VerifyArchive)
+                {
+                    if (linked is not null && await SameAsLinkedAsync(relativePath, id, size, lastWriteTimeUtc, linked).ConfigureAwait(false))
+                    {
+                        return (Finding.None, 0);
+                    }
 
-                var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false);
-                return (Finding.Moved, ContentVersion(hashes));
+                    var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false);
+                    return (Finding.Moved, ContentVersion(hashes));
+                }
+            }
+            else
+            {
+                checkingMove = false;
             }
 
-            checkingMove = false;
             if (counterpart is null)
             {
                 return (Finding.NewHere, 0);
@@ -651,7 +650,7 @@ internal sealed class LateAdoption : IDisposable
             if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory()
                 || (!_byContent && counterpart.Sha1Digest is not { Length: > 0 }))
             {
-                return (Finding.None, 0);
+                return (checkingMove ? Finding.MoveUnverified : Finding.None, 0);
             }
 
             // Compared before, to the end, with this version of the Drive's file: a new version of it is compared anew.
@@ -695,6 +694,12 @@ internal sealed class LateAdoption : IDisposable
             try
             {
                 var compared = await comparing.WaitAsync(both.Token).ConfigureAwait(false);
+                // A failed read cannot establish that the engine may safely move the old bytes.
+                if (checkingMove && compared.Finding is Finding.NotTold or Finding.None)
+                {
+                    return (Finding.MoveUnverified, 0);
+                }
+
                 return compared.Finding == Finding.Differs
                     ? await ChangedHereAsync(relativePath, id, size, lastWriteTimeUtc, remoteId, revision, both.Token).ConfigureAwait(false)
                     : compared;
