@@ -59,9 +59,9 @@ public sealed partial class DADriveService
         FolderSync engine;
         lock (_lock)
         {
-            if (!_stores.TryGetValue(folderId, out store!) || !_engines.TryGetValue(folderId, out engine!)) return null;
+            if (!_stores.TryGetValue(folderId, out store!) || !_engines.TryGetValue(folderId, out engine!)) return NotStreamed("its folder is not syncing");
         }
-        if (!Connected() || session.Browser is not ProtonDriveBrowser browser) return null;
+        if (!Connected() || session.Browser is not ProtonDriveBrowser browser) return NotStreamed("its folder is not connected to the Drive just now");
 
         bool Connected()
         {
@@ -91,29 +91,39 @@ public sealed partial class DADriveService
             lock (store.StateLockOf(stat.Id))
             {
                 if (stat.Size != 0 || !OnDemandState.TryRead(file.Value, out state) || state.Keep ||
-                    state.DriveSize is not > 4194304 || !state.IsInSyncAt(state.DriveSize.Value, state.DriveTimeUtc)) return null;
+                    state.DriveSize is not > 4194304 || !state.IsInSyncAt(state.DriveSize.Value, state.DriveTimeUtc)) return NotStreamed("it is here, small, or not in sync");
             }
 
             var size = state.DriveSize.Value;
             var mapped = await engine.SyncedRevisionAsync(stat.Id, size, state.DriveTimeUtc, token).ConfigureAwait(false);
-            if (mapped is not { } identity) return null;
+            if (mapped is not { } identity) return NotStreamed("the sync engine has no version of it synced at this size and time");
             var item = IdKey.Of(identity.Id);
             var version = IdKey.Of(identity.Revision);
 
             bool Current()
             {
                 NoteVideoRead();
-                if (!Connected() || LinuxFs.ChangeTime(file.Value) != changed || store.IsFetching(stat.Id)
-                    || store.IsBeingWritten(stat.Id) || session.HeldItems.Any(h => h.Id == identity.Id)) return false;
 
-                // Only full hydration can honour a recorded SHA-256 or record one after acceptance.
-                return GateRecords(folderId)?.CanStream(item, version) ?? true;
+                return WhyNotCurrent() is null;
             }
 
-            if (!Current()) return null;
+            string? WhyNotCurrent()
+            {
+                if (!Connected()) return "its folder is not connected to the Drive just now";
+                if (LinuxFs.ChangeTime(file.Value) != changed) return "it changed";
+                if (store.IsFetching(stat.Id) || store.IsBeingWritten(stat.Id)) return "it is being fetched or written";
+                if (session.HeldItems.Any(h => h.Id == identity.Id)) return "it is held";
+
+                // Only full hydration can honour a recorded SHA-256 or record one after acceptance.
+                return GateRecords(folderId)?.CanStream(item, version) == false
+                    ? "change records are on, and what they hold of it is checked against the whole file" : null;
+            }
+
+            NoteVideoRead();
+            if (WhyNotCurrent() is { } why) return NotStreamed(why);
             // No stream free: downloaded like any other file, not refused. (A video editor loading its clips.)
             reserved = _videoSlots.Wait(0, token);
-            if (!reserved) return null;
+            if (!reserved) return NotStreamed("every stream is in use");
             try
             {
                 reader = await browser.OpenMountedVideoAsync(identity.Id, identity.Revision, size, token).ConfigureAwait(false);
@@ -130,7 +140,7 @@ public sealed partial class DADriveService
                 return null;
             }
 
-            if (reader is null) return null;
+            if (reader is null) return NotStreamed("the Drive's size or checksum of it is not what was synced");
             var cache = _settings.SealedCache && _vault is { } vault ? new SealedCache(vault, session.AccountId, "blocks", 128, () => _settings.SealedCache && _backend == session) : null;
             reader.OpenFile(cache, $"{item}/{version}");
             var first = await reader.ReadAsync(0, token).ConfigureAwait(false);
@@ -139,7 +149,7 @@ public sealed partial class DADriveService
 
             // .ts also names TypeScript and translation files. Only a format mismatch falls
             // back to a normal download. An error verifying the first block still fails the open.
-            if (open.Path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase) && !VideoReader.IsTransportStream(first.Bytes)) return null;
+            if (open.Path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase) && !VideoReader.IsTransportStream(first.Bytes)) return NotStreamed("it is not a video stream");
 
             var video = new MountedVideo(open, reader, first, Current, Release, StreamLimit);
             handedOver = true;
@@ -158,6 +168,14 @@ public sealed partial class DADriveService
         {
             file.Dispose();
             if (reserved) _videoSlots.Release();
+        }
+
+        // Said, as downloading it whole is said: a video that never streams is otherwise seen only as a slow start.
+        MountedVideo? NotStreamed(string why)
+        {
+            _logger.LogInformation("A video on a mount is downloaded whole, not streamed: {Why}", why);
+
+            return null;
         }
     }
 }

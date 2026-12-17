@@ -447,6 +447,9 @@ on this computer, stays the default.
   the program an error. It may already have read earlier, verified blocks.
   The file stays online-only. Closing the file releases the blocks in memory.
   **Keep on this computer** makes the complete file available offline.
+  With [change records](#change-records) on, a video downloads in full when it is opened:
+  what the records hold of a file is checked against the whole file, which a stream never
+  fetches. DA Drive's log says why each video it does not stream is downloaded instead.
 
   Any other file is downloaded whole when it is opened, whatever its size. So
   is a video when eight are being played already, and every file on a kernel
