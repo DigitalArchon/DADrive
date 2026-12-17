@@ -271,6 +271,8 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Says whether a Drive folder is the one another sync folder is synced with. Set before the engine starts.</summary>
     public Func<string, bool>? IsOtherSyncFolder { get; init; }
 
+    internal Func<string, string?>? FolderRemovalRefusal { get; init; }
+
     public SyncFolder Folder => _folder;
 
     /// <summary>The encrypted Drive folder this sync folder is, with its key; null for a plain sync folder. Set before the engine starts.</summary>
@@ -449,7 +451,13 @@ public sealed class FolderSync : IAsyncDisposable
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
 
         // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
-        var watching = new WatchingState { ReadOnly = _folder.Archive is not null, Exclude = exclude, WritersClosed = OnWritersClosed };
+        var watching = new WatchingState
+        {
+            ReadOnly = _folder.Archive is not null,
+            Exclude = exclude,
+            WritersClosed = OnWritersClosed,
+            FolderRemovalRefusal = FolderRemovalRefusal,
+        };
         _skipped = new SkippedEntries(_folder.LocalPath)
         {
             ReadOnly = watching.ReadOnly,

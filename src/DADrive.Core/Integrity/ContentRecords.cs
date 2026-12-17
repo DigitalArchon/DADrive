@@ -148,20 +148,31 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     {
         lock (_lock)
         {
-            var now = DateTime.UtcNow;
-            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, now, now, verified);
+            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, hashes.ObservedUtc, hashes.ObservedUtc, verified);
             Changed();
         }
     }
 
-    /// <summary>The file was read again and still holds what was recorded.</summary>
-    public void Checked(long fileId)
+    /// <summary>Drive confirmed an earlier hash. This says nothing new about the local file since it was read.</summary>
+    internal bool Confirm(long fileId, ContentRecord expected)
     {
         lock (_lock)
         {
-            if (_records.TryGetValue(fileId, out var record))
+            if (!_records.TryGetValue(fileId, out var current) || !ReferenceEquals(current, expected)) return false;
+            _records[fileId] = current with { Verified = true, Earlier = false };
+            Changed();
+            return true;
+        }
+    }
+
+    /// <summary>Only advance the check for the same record that the read was compared with.</summary>
+    public void Checked(long fileId, byte[] sha256, DateTime observedUtc)
+    {
+        lock (_lock)
+        {
+            if (_records.TryGetValue(fileId, out var record) && ReferenceEquals(record.Sha256, sha256) && observedUtc > record.CheckedUtc)
             {
-                _records[fileId] = record with { CheckedUtc = DateTime.UtcNow };
+                _records[fileId] = record with { CheckedUtc = observedUtc };
                 Changed();
             }
         }

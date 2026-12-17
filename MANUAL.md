@@ -1200,8 +1200,9 @@ Each archive made on this computer has a card:
   be put back for a while), so the archive becomes a mirror of the folder, a file you deleted
   here on purpose included. Removing many items at once is held for your answer, as in a sync
   folder. DA Drive reads files whose size and write time still match the previous
-  archive to check for edits that preserved both. This can take time on a large
-  archive. The source stays read-only and the date advances only when the update finishes.
+  archive to check for edits that preserved both. It also checks moved files after you
+  delete the checksums in Settings. This can take time on a large archive. The source
+  stays read-only and the date advances only once the archive has finished and stopped.
   If you decline a removal, the update stays open and other files can still go up.
   Choose **Ask again** on the card to review the removal. For an archive whose own key is
   not kept, **Update…** asks for its code as well.
@@ -1483,9 +1484,10 @@ DA Drive's first rule is not to lose your files.
   does it take along a change of yours not yet synced: if a file in it was saved or made here
   since it was last synced (as the folder was being removed on the Drive), the folder stays,
   and the file goes up to the Drive. A file written since it was last read whose size and
-  time a program put back (which sync cannot see) is read and compared with what was synced
-  first; if it differs, the folder stays too, and the damage check asks about the file
-  (**Keep this version** uploads it).
+  time a program put back is read and compared with what was synced first. This includes
+  edits made while the Drive was confirming an upload. If the contents differ, the folder
+  stays. For a file reported as damaged, choose **Restore** or **Keep this version**
+  before the folder can go to the Trash.
 - **A file a program has open for writing is left as it is.** While a program has a file open
   to write into it (a database, a log, a disk image, an editor that saves into the file it
   opened), a newer version from the Drive is not put in its place, and a removal on the Drive
@@ -2222,9 +2224,13 @@ written its records yet, and a change it recorded meanwhile goes through without
 asking; a new version is recorded with the content this computer downloads. An answer counts
 only for the change as it is listed: if the item changes again before you answer, your answer
 is refused and the new change is listed in its place. **Accept all** accepts the changes
-listed, no others. Look at a change
-before you accept it, on the Drive page or on the web: the name shown is the one on the Drive,
-which a server that has your password can choose too.
+listed, no others. Look at a change before you accept it, on the Drive page or on the web.
+The name shown is the one on the Drive, which a server that has your password can choose too.
+
+If the Drive cannot say which Computer holds a file you accepted, its folder stays **Syncing**
+and DA Drive tries again every five minutes. If the Drive answers but the change repeatedly
+fails to reach the folder, the folder shows a warning. Choose **Compare with the Drive** to
+check the folder again.
 
 **Where they are kept.** In a folder called `DA Drive records` at the top of your Drive, two
 files per computer: all of its records, and the changes since. Each is compressed and locked

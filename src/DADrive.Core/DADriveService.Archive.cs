@@ -1203,9 +1203,32 @@ public sealed partial class DADriveService
 
                 var now = DateTime.UtcNow;
                 var done = folder with { Paused = true, PausedSinceUtc = now, Archive = archive with { DoneUtc = now, Omitted = omitted } };
-                SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId ? done : f)] });
+                // Completion tells the user it is safe to quit or change the source. Stop watching and close
+                // the databases first, including the content records needed by the next update.
                 await StopEarlierCopyWorkAsync(folderId).ConfigureAwait(false);
-                await StopEngineAsync(folderId).ConfigureAwait(false);
+                if (!await StopEngineAsync(folderId).ConfigureAwait(false))
+                {
+                    // ForgetWhenStoppedAsync restarts unfinished archives once their old engine stops.
+                    return;
+                }
+
+                try
+                {
+                    SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId ? done : f)] });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ServiceException)
+                {
+                    // There is no running engine to report a failure now. Keep the previous date and show why.
+                    _logger.LogWarning("Cannot save completion of archive {FolderId}: {ExceptionType}", folderId, ex.GetType().Name);
+                    lock (_lock)
+                    {
+                        _folderProblems[folderId] = ("DA Drive could not save the archive's completion. Check the local disk and restart DA Drive to retry.", Missing: false);
+                    }
+
+                    OnChanged();
+                    return;
+                }
+
                 if (archive is { OwnCode: true, ForgetKey: true })
                 {
                     Unkeep(folder.RemoteFolderId);

@@ -1139,14 +1139,11 @@ internal sealed class LateAdoption : IDisposable
                     Finding.Same => now.WithContentVersionHint(version),
                     Finding.Unchanged => now.AsContentUnchanged(),
 
-                    // Not at its place on the Drive, but known here (it has a content record): an archived file moved
-                    // since the last update, which the engine takes for a move by its ID alone. Checked as any archived
-                    // file is: one edited with its old size and time put back went to the Drive under its new name with
-                    // its old content, and the update said it was done (review of 18dedea, finding 2).
-                    Finding.NewHere when owner.VerifyArchive && owner._seenBefore(now.Id) => await owner.CheckArchiveAsync(relative, now, cancellationToken).ConfigureAwait(false),
-                    Finding.NewHere => now,
                     Finding.NotTold when owner.VerifyArchive => throw new FileSystemClientException<long>(
                         "The archive comparison could not finish", FileSystemErrorCode.IntegrityFailure, now.Id),
+
+                    // NewHere only means there is no counterpart at this path. Even after Delete checksums
+                    // the engine can recognize a move by ID and keep the old bytes. Check these files too.
                     _ when owner.VerifyArchive => await owner.CheckArchiveAsync(relative, now, cancellationToken).ConfigureAwait(false),
                     _ => now,
                 };

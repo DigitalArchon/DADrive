@@ -561,9 +561,67 @@ public sealed class ChangeRecordsTests
         Assert.Equal([("file", false), ("gone", true)], restored.PendingReleases.Order());
 
         // The engine is shown the item as accepted: done. An item that has changed again is held, not passed on.
-        restored.Passed(Seen("file", "root", "b.txt", "v1"));
+        Assert.True(restored.HasPendingRelease(1));
+        Assert.False(restored.HasPendingRelease(2));
+        restored.Passed(Seen("file", "root", "b.txt", "v1"), 2);
+        Assert.Equal(2, restored.PendingReleases.Count);
+        restored.Passed(Seen("file", "root", "b.txt", "v1"), 1);
         Assert.Equal([("gone", true)], restored.PendingReleases);
         restored.Hold("gone", 1, Seen("gone", "root", "back.txt", "v9"), "back.txt");
+        Assert.Empty(restored.PendingReleases);
+        Assert.False(restored.HasPendingRelease(1));
+    }
+
+    [Fact]
+    public void Pending_changes_follow_their_folder_until_it_is_removed_or_the_item_is_gone()
+    {
+        var records = New();
+        records.Hold("one", 1, Seen("one", "root", "a", "v1"), "a");
+        records.Hold("two", 2, Seen("two", "other", "b", "v2"), "b");
+        records.Accept(IdKey.Of("one"));
+        records.Accept(IdKey.Of("two"));
+        records.ForgetFolder(1);
+        Assert.False(records.HasPendingRelease(1));
+        Assert.True(records.HasPendingRelease(2));
+        Assert.Equal([("two", false)], records.PendingReleases);
+        records.ForgetRelease("two");
+        Assert.False(records.HasPendingRelease(2));
+    }
+
+    [Fact]
+    public void Ending_retries_keeps_the_folder_waiting_until_a_listing_shows_the_change()
+    {
+        var records = New();
+        var seen = Seen("one", "root", "a", "v1");
+        records.Hold("one", 1, seen, "a");
+        records.Accept(seen.Item);
+        records.WaitForListing("one");
+        Assert.Empty(records.Releases(includeWaitingForListing: false));
+        Assert.True(records.HasPendingRelease(1));
+        Assert.True(records.NeedsListing(1));
+        Assert.False(records.NeedsListing(2));
+
+        var afterRestart = New();
+        afterRestart.Restore(records.Serialize());
+        Assert.Single(afterRestart.Releases(includeWaitingForListing: false));
+        records.Passed(seen, 1);
+        Assert.False(records.NeedsListing(1));
+        Assert.Empty(records.PendingReleases);
+    }
+
+    [Fact]
+    public void A_pending_change_from_format_two_is_retried_without_a_known_folder()
+    {
+        var records = New();
+        records.Hold("one", 1, Seen("one", "root", "a", "v1"), "a");
+        records.Accept(IdKey.Of("one"));
+        var earlier = records.Serialize()[..^sizeof(int)];
+        earlier[0] = 2;
+
+        var restored = New();
+        restored.Restore(earlier);
+        Assert.True(restored.HasPendingRelease(1));
+        restored.Passed(Seen("one", "root", "a", "v1"), 1);
         Assert.Empty(restored.PendingReleases);
     }
 

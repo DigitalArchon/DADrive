@@ -597,7 +597,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long Size, DateTime LastWriteTimeUtc, byte[] Sha256, long At)> _seen = new();
 
         public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, DADrive.Sync.Linux.FileSystem.Client.ContentHashes hashes) =>
-            _seen[fileId] = (size, lastWriteTimeUtc, hashes.Sha256, DateTime.UtcNow.Ticks);
+            _seen[fileId] = (size, lastWriteTimeUtc, hashes.Sha256, hashes.ObservedUtc.Ticks);
 
         public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
             _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc);
@@ -610,11 +610,11 @@ internal sealed class EngineHarness : IAsyncDisposable
         public (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) =>
             _seen.TryGetValue(fileId, out var seen) && (seen.Size, seen.LastWriteTimeUtc) == (size, lastWriteTimeUtc) ? (seen.Sha256, new DateTime(seen.At, DateTimeKind.Utc)) : null;
 
-        public void Checked(long fileId)
+        public void Checked(long fileId, byte[] sha256, DateTime observedUtc)
         {
-            if (_seen.TryGetValue(fileId, out var seen))
+            if (_seen.TryGetValue(fileId, out var seen) && ReferenceEquals(sha256, seen.Sha256))
             {
-                _seen[fileId] = seen with { At = DateTime.UtcNow.Ticks };
+                _seen.TryUpdate(fileId, seen with { At = observedUtc.Ticks }, seen);
             }
         }
     }

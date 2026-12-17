@@ -15,6 +15,7 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 internal sealed class LinuxFileRevision : ISourceRevision
 {
     private readonly SafeFd _file;
+    private readonly DateTime _observedUtc;
     private readonly string _path;
     private readonly long _id;
     private readonly IThumbnailGenerator _thumbnailGenerator;
@@ -37,6 +38,9 @@ internal sealed class LinuxFileRevision : ISourceRevision
         IContentWitness? contentWitness = null)
     {
         _file = file;
+        // The last change we can vouch for precedes the read, even when the watcher cannot cancel the
+        // upload before its final acknowledgement. Keep the file's own clock as the lower bound.
+        _observedUtc = LinuxFs.StatusChangedUtc(file) ?? DateTime.UnixEpoch;
         _contentWitness = contentWitness;
         _path = path;
         _id = stat.Id;
@@ -89,7 +93,7 @@ internal sealed class LinuxFileRevision : ISourceRevision
         var hashes = Size == 0 ? new ContentHashes(SHA256.HashData([]), SHA1.HashData([])) : _transferred;
         if (hashes is not null)
         {
-            _contentWitness.Saw(_id, Size, LastWriteTimeUtc, hashes);
+            _contentWitness.Saw(_id, Size, LastWriteTimeUtc, hashes with { ObservedUtc = _observedUtc });
         }
     }
 

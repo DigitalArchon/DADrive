@@ -443,6 +443,30 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
     }
 
     [Fact]
+    public void A_late_check_or_Drive_confirmation_cannot_certify_a_newer_local_record()
+    {
+        var first = DateTime.UnixEpoch.AddDays(1);
+        var second = first.AddMinutes(1);
+        _records.Baseline(1, 4, first, new(new byte[32], new byte[20]) { ObservedUtc = first });
+        Assert.True(_records.TryGet(1, out var old));
+
+        // Same file ID, size and write time. The earlier comparison finishes after the new read.
+        var changed = new byte[32];
+        changed[0] = 1;
+        _records.Baseline(1, 4, first, new(changed, new byte[20]) { ObservedUtc = second });
+        _records.Checked(1, old.Sha256, second.AddMinutes(1));
+        Assert.False(_records.Confirm(1, old));
+        Assert.True(_records.TryGet(1, out var current));
+        Assert.False(current.Verified);
+        Assert.Equal(second, current.CheckedUtc);
+        Assert.Equal(changed, current.Sha256);
+
+        // Confirmation of the right bytes does not make the local read any more recent.
+        Assert.True(_records.Confirm(1, current));
+        Assert.Equal(second, _records.SyncedRecord(1, 4, first)?.SeenUtc);
+    }
+
+    [Fact]
     public async Task A_local_baseline_and_an_older_record_stay_unverified_across_saves()
     {
         var vault = await SecretVault.OpenAsync(new MemoryKeyring(), _folder.Combine("vault"), NullLogger.Instance, Ct);
@@ -458,7 +482,8 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         await records.DisposeAsync();
         records = ContentRecords.Open(vault, 1, NullLogger.Instance);
         records.Baseline(2, 4, time, new(new byte[32], new byte[20]));
-        records.Checked(2);
+        Assert.True(records.TryGet(2, out var baseline));
+        records.Checked(2, baseline.Sha256, DateTime.UtcNow);
         records.Saw(3, 4, time, new(new byte[32], new byte[20]));
         await records.DisposeAsync();
 

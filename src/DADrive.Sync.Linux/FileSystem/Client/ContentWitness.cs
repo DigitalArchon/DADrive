@@ -3,7 +3,14 @@
 namespace DADrive.Sync.Linux.FileSystem.Client;
 
 /// <summary>The SHA-256 and SHA-1 of a file's content.</summary>
-public sealed record ContentHashes(byte[] Sha256, byte[] Sha1);
+public sealed record ContentHashes(byte[] Sha256, byte[] Sha1)
+{
+    /// <summary>
+    /// A time through which these bytes account for local writes. Capture it at the source. A transfer or a
+    /// comparison can finish much later, after the file has been edited with its size and write time restored.
+    /// </summary>
+    public DateTime ObservedUtc { get; init; } = DateTime.UtcNow;
+}
 
 /// <summary>
 /// Told what a local file holds after a confirmed upload, a completed download, or a match with Drive.
@@ -31,7 +38,7 @@ public interface IContentWitness
     (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) => null;
 
     /// <summary>The file was read again and still holds what was recorded.</summary>
-    void Checked(long fileId)
+    void Checked(long fileId, byte[] sha256, DateTime observedUtc)
     {
     }
 }

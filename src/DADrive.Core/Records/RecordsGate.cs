@@ -66,11 +66,11 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     }
 
     /// <summary>The engine has been shown the item as recorded, unless DA Drive is only looking.</summary>
-    private static void Shown(ChangeRecords target, ObservedItem seen)
+    private void Shown(ChangeRecords target, ObservedItem seen)
     {
         if (!Looking.Value)
         {
-            target.Passed(seen);
+            target.Passed(seen, _folderId);
         }
     }
 
@@ -349,7 +349,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                     // to every engine for an hour, and held as "removed" if the item came back meanwhile.
                     if (target.Knows(item) && target.Vouches(gone))
                     {
-                        target.Passed(gone);
+                        target.Passed(gone, _folderId);
                     }
 
                     return true;
@@ -357,7 +357,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
 
                 if (target.Vouches(gone))
                 {
-                    target.Passed(gone);
+                    target.Passed(gone, _folderId);
 
                     return true;
                 }
@@ -381,7 +381,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 target.Remember(id);
                 if (target.Vouches(seen))
                 {
-                    target.Passed(seen);
+                    target.Passed(seen, _folderId);
 
                     return true;
                 }

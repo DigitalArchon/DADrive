@@ -598,7 +598,7 @@ internal sealed class IntegrityCheck(
 
         if (record.Sha256.AsSpan().SequenceEqual(hashes.Sha256))
         {
-            records.Checked(stat.Id);
+            records.Checked(stat.Id, record.Sha256, hashes.ObservedUtc);
 
             return true;
         }

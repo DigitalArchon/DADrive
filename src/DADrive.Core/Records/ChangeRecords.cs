@@ -124,8 +124,11 @@ internal sealed class ChangeRecords
     /// <summary>How long a removal stays in this computer's records, for computers that were away to catch up with.</summary>
     internal static TimeSpan RemovalKeptFor { get; set; } = TimeSpan.FromDays(90);
 
-    private const byte StateFormat = 2;
+    // Local state only. Format 3 remembers which sync folder is waiting for each accepted change.
+    private const byte StateFormat = 3;
     private const int MaxDepth = 256;
+
+    private readonly record struct PendingRelease(string Id, bool Removed, int FolderId, bool NeedsListing = false);
 
     private readonly Lock _lock = new();
 
@@ -139,7 +142,7 @@ internal sealed class ChangeRecords
     private readonly Dictionary<UInt128, ObservedItem> _accepted = [];
     private readonly HashSet<(UInt128 Item, UInt128 Revision)> _badContent = [];
     private readonly Dictionary<UInt128, HeldChange> _held = [];
-    private readonly Dictionary<UInt128, (string Id, bool Removed)> _releasing = [];
+    private readonly Dictionary<UInt128, PendingRelease> _releasing = [];
     private readonly HashSet<string> _startedRoots = new(StringComparer.Ordinal);
     private readonly Func<DateTime> _now;
     private long _sequence;
@@ -477,10 +480,10 @@ internal sealed class ChangeRecords
             // the Drive page is recorded when the Drive's answer is back, and the feed can be read in between). The
             // gate held it and dropped the feed's entry, so the engine has not been shown it: it is passed on again,
             // as a change accepted or vouched for is. Without that it never reached the sync folder.
-            passOn = _held.Remove(seen.Item);
-            if (passOn)
+            passOn = _held.Remove(seen.Item, out var held);
+            if (held is not null)
             {
-                _releasing[seen.Item] = (id, seen.Removed);
+                _releasing[seen.Item] = new(id, seen.Removed, held.FolderId);
             }
         }
 
@@ -778,7 +781,7 @@ internal sealed class ChangeRecords
             }
 
             _held.Remove(item);
-            _releasing[item] = (held.Id, held.Seen.Removed);
+            _releasing[item] = new(held.Id, held.Seen.Removed, held.FolderId);
 
             _badContent.Remove((item, held.Seen.Revision));
             var seen = held.Seen;
@@ -811,24 +814,65 @@ internal sealed class ChangeRecords
     /// engine: kept (and saved) until the engine has been shown the item again, so that one that could not be passed on
     /// at once (the Drive did not answer, DA Drive stopped) is passed on later.
     /// </summary>
-    public IReadOnlyList<(string Id, bool Removed)> PendingReleases
+    public IReadOnlyList<(string Id, bool Removed)> PendingReleases => Releases(includeWaitingForListing: true);
+
+    public IReadOnlyList<(string Id, bool Removed)> Releases(bool includeWaitingForListing)
     {
-        get
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                return [.. _releasing.Values];
-            }
+            return [.. _releasing.Values.Where(r => includeWaitingForListing || !r.NeedsListing).Select(r => (r.Id, r.Removed))];
         }
     }
 
-    /// <summary>Gives up passing on a change (it could not be, for long): the item is taken up when it next changes or its folder is next listed.</summary>
+    /// <summary>
+    /// A retry can outlast any estimate of when the change feed should have delivered an item. Keep its folder
+    /// waiting until the item is accounted for. Older records lack the folder ID, so any folder may be its own.
+    /// </summary>
+    public bool HasPendingRelease(int folderId)
+    {
+        lock (_lock)
+        {
+            return _releasing.Values.Any(r => r.FolderId == folderId || r.FolderId == 0);
+        }
+    }
+
+    public bool NeedsListing(int folderId)
+    {
+        lock (_lock)
+        {
+            return _releasing.Values.Any(r => r.NeedsListing && (r.FolderId == folderId || r.FolderId == 0));
+        }
+    }
+
+    /// <summary>
+    /// Stop repeating a delivery that no engine has taken up. Keep it visible until an engine sees it on a
+    /// listing or in a later change. On restart pending items get another chance, as do the retry counters.
+    /// </summary>
+    public void WaitForListing(string id)
+    {
+        lock (_lock)
+        {
+            var item = IdKey.Of(id);
+            if (!_releasing.TryGetValue(item, out var release)) return;
+            _releasing[item] = release with { NeedsListing = true };
+        }
+
+        HeldChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Drive has confirmed this item is gone.</summary>
     public void ForgetRelease(string id)
     {
         lock (_lock)
         {
-            _releasing.Remove(IdKey.Of(id));
+            if (!_releasing.Remove(IdKey.Of(id)))
+            {
+                return;
+            }
         }
+
+        HeldChanged?.Invoke(this, EventArgs.Empty);
+        Changed?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>The held changes that some DA Drive has since recorded: taken off the list, to be passed on to the sync engine.</summary>
@@ -841,7 +885,7 @@ internal sealed class ChangeRecords
             foreach (var change in vouched)
             {
                 _held.Remove(change.Seen.Item);
-                _releasing[change.Seen.Item] = (change.Id, change.Seen.Removed);
+                _releasing[change.Seen.Item] = new(change.Id, change.Seen.Removed, change.FolderId);
             }
         }
 
@@ -855,17 +899,20 @@ internal sealed class ChangeRecords
     }
 
     /// <summary>Takes off the list held changes of an item the Drive now shows as a DA Drive left it.</summary>
-    public void Passed(ObservedItem seen)
+    public void Passed(ObservedItem seen, int folderId)
     {
         bool removed, released;
         lock (_lock)
         {
             // The engine has now been shown the item as recorded: nothing more to pass on for it.
-            released = _releasing.Remove(seen.Item);
+            // The change feed can go to several engines, in particular for a removal.
+            released = _releasing.TryGetValue(seen.Item, out var pending)
+                && (pending.FolderId == 0 || pending.FolderId == folderId)
+                && _releasing.Remove(seen.Item);
             removed = _held.TryGetValue(seen.Item, out var held) && held.Kind != HeldChangeKind.ContentDiffers && Release(seen.Item);
         }
 
-        if (removed)
+        if (removed || released)
         {
             HeldChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -884,13 +931,15 @@ internal sealed class ChangeRecords
         {
             var items = _held.Values.Where(h => h.FolderId == folderId).Select(h => h.Seen.Item).ToList();
             items.ForEach(i => _held.Remove(i));
-            items.ForEach(i => _releasing.Remove(i));
-            any = items.Count > 0;
+            var pending = _releasing.Where(p => p.Value.FolderId == folderId).Select(p => p.Key).ToList();
+            pending.ForEach(i => _releasing.Remove(i));
+            any = items.Count > 0 || pending.Count > 0;
         }
 
         if (any)
         {
             HeldChanged?.Invoke(this, EventArgs.Empty);
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -1291,10 +1340,11 @@ internal sealed class ChangeRecords
                 }
 
                 writer.Write7BitEncodedInt(_releasing.Count);
-                foreach (var (id, removed) in _releasing.Values)
+                foreach (var release in _releasing.Values)
                 {
-                    writer.Write(id);
-                    writer.Write(removed);
+                    writer.Write(release.Id);
+                    writer.Write(release.Removed);
+                    writer.Write(release.FolderId);
                 }
             }
 
@@ -1309,7 +1359,7 @@ internal sealed class ChangeRecords
         {
             using var reader = new BinaryReader(new MemoryStream(data), Encoding.UTF8);
             var format = reader.ReadByte();
-            if (format is not (1 or StateFormat))
+            if (format is not (1 or 2 or StateFormat))
             {
                 throw new InvalidDataException("Records of a format this version does not know");
             }
@@ -1389,7 +1439,7 @@ internal sealed class ChangeRecords
                 for (var i = format >= 2 ? reader.Read7BitEncodedInt() : 0; i > 0; i--)
                 {
                     var id = reader.ReadString();
-                    _releasing[IdKey.Of(id)] = (id, reader.ReadBoolean());
+                    _releasing[IdKey.Of(id)] = new(id, reader.ReadBoolean(), format >= 3 ? reader.ReadInt32() : 0);
                 }
 
                 // Kept by an earlier version: an item some DA Drive has recorded is no longer spoken for by how it was

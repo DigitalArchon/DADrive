@@ -20,6 +20,9 @@ internal sealed class WatchingState
     /// </summary>
     public Func<string, bool, bool>? Exclude { get; init; }
 
+    /// <summary>Why a folder contains a file held for a decision, even if its metadata matches.</summary>
+    public Func<string, string?>? FolderRemovalRefusal { get; init; }
+
     /// <summary>Archive scans must leave even marked placeholders and unfinished downloads untouched.</summary>
     public bool ReadOnly { get; init; }
 
@@ -83,6 +86,6 @@ internal sealed class WatchingState
     {
         null => NotWatchingRefusal,
         { } holds when holds() || _alsoHolding?.Invoke(folderPath) == true => NewFileRefusal,
-        _ => null,
+        _ => folderPath is null ? null : FolderRemovalRefusal?.Invoke(folderPath),
     };
 }

@@ -4,6 +4,9 @@ using System.Buffers.Binary;
 using DADrive.Core.Integrity;
 using DADrive.Ipc;
 using DADrive.Secrets;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DADrive.Core.Tests;
@@ -16,9 +19,10 @@ namespace DADrive.Core.Tests;
 public sealed class RemovedFolderDamageTests : HostileServerTestsBase
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_file_found_changed_at_the_start_stays_when_its_folder_is_removed_on_the_Drive(bool upgrade)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task A_file_found_changed_at_the_start_stays_when_its_folder_is_removed_on_the_Drive(bool upgrade, bool editBeforeConfirmation)
     {
         var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync")).FullName;
         var sub = Directory.CreateDirectory(Path.Combine(local, "sub")).FullName;
@@ -37,8 +41,30 @@ public sealed class RemovedFolderDamageTests : HostileServerTestsBase
         if (upgrade) await WriteAsEarlierVersionAsync(folderId);
         var path = Path.Combine(sub, "a.txt");
         var before = File.GetLastWriteTimeUtc(path);
-        File.WriteAllText(path, "edited before the upgrade");
-        File.SetLastWriteTimeUtc(path, before);
+        void Edit()
+        {
+            File.WriteAllText(path, "edited before the upgrade");
+            File.SetLastWriteTimeUtc(path, before);
+        }
+
+        if (editBeforeConfirmation)
+        {
+            // Drive has the original bytes. Replay the read and its acknowledgement in a fixed order
+            // without racing the file watcher, which can also cancel a transfer when it notices the edit.
+            var vault = await SecretVault.OpenAsync(Drive.Keyring, Drive.Paths.VaultDirectory, NullLogger.Instance, Ct);
+            await using var records = ContentRecords.Open(vault, folderId, NullLogger.Instance);
+            var nothing = new Sync.FolderSync.NoFileExtras();
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW, "open");
+            using var revision = new LinuxFileRevision(fd, LinuxFs.Describe(fd), path, nothing, nothing, nothing, records);
+            await revision.CopyContentToAsync(Stream.Null, Ct);
+            Edit();
+            revision.OnTransferCompleted();
+        }
+        else
+        {
+            Edit();
+        }
+
         Assert.Equal("synced before the upgrade".Length, File.ReadAllText(path).Length);
 
         await using var resumed = await Drive.StartServiceAsync(signIn: false);
@@ -51,6 +77,7 @@ public sealed class RemovedFolderDamageTests : HostileServerTestsBase
         await Drive.WaitUntilAsync(
             () => !Directory.Exists(sub) || resumed.GetState().Folders.Single().NotSynced is { Length: > 0 },
             "the removal taken in, or refused");
+        Assert.Contains(Drive.Log.Lines, line => line.Contains("contains a file held for damage", StringComparison.Ordinal));
         var trash = Directory.Exists(Drive.TrashPath) ? string.Join(",", Directory.GetFiles(Drive.TrashPath, "a.txt", SearchOption.AllDirectories).Select(File.ReadAllText)) : "absent";
         Assert.True(File.Exists(path), $"local gone after startup detected {damage} damage, Trash={trash}, status={resumed.GetState().Status}, problem={resumed.GetState().Folders.Single().NotSynced}");
     }

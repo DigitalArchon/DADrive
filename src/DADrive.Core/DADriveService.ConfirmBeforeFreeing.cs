@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using DADrive.Core.Configuration;
 using DADrive.Core.Integrity;
 using DADrive.Sync.Linux.FileSystem;
-using DADrive.Sync.Linux.FileSystem.Client;
 using DADrive.Sync.Linux.Interop;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
@@ -78,8 +77,7 @@ public sealed partial class DADriveService
                     if (remoteId is not null && listed.TryGetValue(remoteId, out var remote) && !remote.IsHeld && remote.Size == record.Size
                         && remote.Sha1Digest is { Length: > 0 } digest && string.Equals(Convert.ToHexString(record.Sha1), digest, StringComparison.OrdinalIgnoreCase))
                     {
-                        records.Saw(fileId, record.Size, record.LastWriteTimeUtc, new ContentHashes(record.Sha256, record.Sha1));
-                        confirmed++;
+                        if (records.Confirm(fileId, record)) confirmed++;
                     }
                 }
             }

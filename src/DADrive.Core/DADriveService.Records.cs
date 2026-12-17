@@ -337,7 +337,6 @@ public sealed partial class DADriveService
         _recordsUnread.Clear();
         _recordsNewer.Clear();
         _releaseAttempts.Clear();
-        _passingOn.Clear();
         _recordsProgress = null;
         _recordsWriteFailures = 0;
     }
@@ -350,12 +349,11 @@ public sealed partial class DADriveService
     public async Task AcceptHeldChangeAsync(string id, string token, CancellationToken cancellationToken)
     {
         var records = _records ?? throw new ServiceException("Change records are off");
-        if (records.Accept(IdKey.Of(id), token) is not { } accepted)
+        if (records.Accept(IdKey.Of(id), token) is null)
         {
             throw new ServiceException("That change is no longer held as it was shown. Look at the list again.");
         }
 
-        NotePassingOn([accepted.FolderId]);
         await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
     }
@@ -365,9 +363,7 @@ public sealed partial class DADriveService
     public async Task<int> AcceptHeldChangesAsync(IReadOnlyList<(string Id, string Token)> shown, CancellationToken cancellationToken)
     {
         var records = _records ?? throw new ServiceException("Change records are off");
-        var taken = shown.Select(change => records.Accept(IdKey.Of(change.Id), change.Token)).OfType<HeldChange>().ToList();
-        var accepted = taken.Count;
-        NotePassingOn(taken.Select(change => change.FolderId).Distinct());
+        var accepted = shown.Count(change => records.Accept(IdKey.Of(change.Id), change.Token) is not null);
         await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
 
@@ -1032,48 +1028,6 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>An own change that was held before it was recorded is to be shown to the engines again: now, not at the next regular go.</summary>
-    /// <summary>Until when each sync folder has a change, since recorded or accepted, on its way to its engine.</summary>
-    private readonly Dictionary<int, DateTime> _passingOn = [];
-
-    /// <summary>
-    /// How long a change passed on may take to reach its engine: the look asked for at once, and the one asked for when
-    /// the engine's throttle time has passed (see <see cref="LookSoon"/>), with a few seconds for the Drive to answer.
-    /// </summary>
-    private TimeSpan PassingOnFor
-    {
-        get
-        {
-            var throttle = TimeSpan.Zero;
-            lock (_lock)
-            {
-                foreach (var engine in _engines.Values)
-                {
-                    throttle = engine.EventsThrottle > throttle ? engine.EventsThrottle : throttle;
-                }
-            }
-
-            return (_folderOptions.LookAfterOwnChange ?? TimeSpan.FromSeconds(2)) + throttle + TimeSpan.FromSeconds(6);
-        }
-    }
-
-    /// <summary>Notes that these sync folders have a change on its way to their engines: they are not up to date until it is there.</summary>
-    private void NotePassingOn(IEnumerable<int> folderIds)
-    {
-        var lasts = PassingOnFor;
-        lock (_lock)
-        {
-            foreach (var id in folderIds)
-            {
-                _passingOn[id] = DateTime.UtcNow + lasts;
-            }
-        }
-
-        // Should nothing else change meanwhile, the app is told when the time is up.
-        _ = Task.Delay(lasts + TimeSpan.FromSeconds(1), _stopping.Token)
-            .ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-    }
-
     /// <summary>
     /// Whether a sync folder has a change on the Drive that it has not taken yet for the change records' sake: one held
     /// until another computer's record of it is read (most are within moments; past the wait it is shown as held, for
@@ -1088,23 +1042,8 @@ public sealed partial class DADriveService
             return false;
         }
 
-        var now = DateTime.UtcNow;
-        if (_passingOn.TryGetValue(folderId, out var until))
-        {
-            if (now < until && records.PendingReleases.Count > 0)
-            {
-                return true;
-            }
-
-            if (now >= until)
-            {
-                _passingOn.Remove(folderId);
-            }
-        }
-
-        var heldSince = now - HeldChangeGrace;
-
-        return records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
+        var heldSince = DateTime.UtcNow - HeldChangeGrace;
+        return records.HasPendingRelease(folderId) || records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
     }
 
     private void OnRecordsReleaseWanted(object? sender, EventArgs e)
@@ -1510,7 +1449,6 @@ public sealed partial class DADriveService
         var vouched = records.TakeVouched();
         if (vouched.Count > 0)
         {
-            NotePassingOn(vouched.Select(change => change.FolderId));
             _logger.LogInformation("Change records: {Count} held changes are recorded by another computer now, and are passed on", vouched.Count);
             foreach (var change in vouched)
             {
@@ -1910,9 +1848,9 @@ public sealed partial class DADriveService
         bool everyEngineRuns;
         lock (_lock)
         {
-            pending = [.. records.PendingReleases.OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.LastAsked : 0)];
+            pending = [.. records.Releases(includeWaitingForListing: false).OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.LastAsked : 0)];
 
-            // Which folder an item is in is not kept with it: while any folder's engine is not running (paused, not in
+            // Older records lack the owning folder. While any folder's engine is not running (paused, not in
             // place, starting), an item of that folder may be passed on and taken by no engine, and is not to be given
             // up for it. Its folder takes it once it runs again.
             everyEngineRuns = _folders.Folders.All(f => FolderStatusOf(f) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete);
@@ -1954,7 +1892,7 @@ public sealed partial class DADriveService
                 if (answered > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
                 {
                     _logger.LogWarning("Change records: a change was passed on {Tries} times and never taken up by a sync engine: given up; it is taken up when its folder is next read", answered);
-                    records.ForgetRelease(id);
+                    records.WaitForListing(id);
                     _releaseAttempts.Remove(id);
                 }
             }

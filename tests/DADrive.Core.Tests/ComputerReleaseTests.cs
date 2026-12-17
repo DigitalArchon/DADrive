@@ -60,6 +60,13 @@ public sealed class ComputerReleaseTests : ChangeRecordsSyncBase
         };
         await a.AcceptHeldChangeAsync(planted.Id, a.GetState().Records!.HeldChanges.Single(h => h.Id == planted.Id).Token, Ct);
         await A.WaitUntilAsync(() => Volatile.Read(ref asked) > 0 || File.Exists(copy), "share lookup or file");
+        if (fault != 0)
+        {
+            await A.WaitUntilAsync(() => Volatile.Read(ref asked) > 1, "the release retried");
+            Assert.Equal(1, a.PendingReleaseCount);
+            Assert.Equal(FolderStatus.Syncing, a.GetState().Folders.Single().Status);
+            Assert.NotEqual(OverallStatus.UpToDate, a.GetState().Status);
+        }
         A.Proton.AnswerWith = null;
         await FeedWentOnAsync();
         await FeedWentOnAsync();
@@ -78,5 +85,6 @@ public sealed class ComputerReleaseTests : ChangeRecordsSyncBase
         }
         await A.WaitUntilAsync(() => File.Exists(copy), "accepted file synced");
         Assert.Equal("on Drive", File.ReadAllText(copy));
+        await A.WaitUntilAsync(() => a.PendingReleaseCount == 0 && a.GetState().Status == OverallStatus.UpToDate, "the Computer up to date");
     }
 }

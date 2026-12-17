@@ -140,7 +140,11 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - **New pairings could lose their exclusions after a restart.** If the list of folders with exclusions or
   Proton Computers cannot be read, DA Drive keeps the warning and blocks new pairings until it can read the list.
 - **Archive updates could miss edits that preserved file size and write time.** DA Drive now compares the
-  contents during an update and keeps the previous completion date if it cannot verify a file.
+  contents even after a rename and **Delete checksums**. The date advances only after the archive stops.
+- **An edit made while the Drive confirmed an upload could go to the desktop Trash unsynced.** DA Drive now
+  checks for edits since it read the file and keeps folders containing unresolved damage in place.
+- **An accepted change could be missing while a Computer folder said it was up to date.** The folder now
+  stays syncing while the change waits for delivery and shows a warning if repeated deliveries fail.
 - **A file copied into a sync folder could be kept twice on a busy computer.** A file copied in that is the same as
   the Drive's file of its name is recognised as that file once the copy has left it alone. That moment was judged by
   the last word of the folder's watcher, which comes through a queue; on a busy computer the word of the copy's last

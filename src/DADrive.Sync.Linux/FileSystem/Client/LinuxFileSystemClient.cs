@@ -965,20 +965,21 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         try
         {
             using var file = LinuxFs.Open(folder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+            var observedUtc = DateTime.UtcNow;
             var before = LinuxFs.ChangeTime(file.Value);
             var hashes = LinuxFileRevision.ComputeHashes(file, entry.Id, cancellationToken);
             if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256) || LinuxFs.ChangeTime(file.Value) != before)
             {
                 return false;
             }
+
+            witness.Checked(entry.Id, record.Sha256, observedUtc);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Not read: not known to be as synced, and kept.
             return false;
         }
-
-        witness.Checked(entry.Id);
 
         return true;
     }

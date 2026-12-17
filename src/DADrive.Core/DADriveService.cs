@@ -2810,7 +2810,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// not said of it. What is left out by design (links, other disks, temporary files) does not count. Called under the lock.
     /// </summary>
     private bool IsIncomplete(int folderId) =>
-        _failing.Describe(folderId) is not null
+        _records?.NeedsListing(folderId) == true
+        || _failing.Describe(folderId) is not null
         || WaitingForWritersIn(folderId) is not null
         || _listingFailures.Any(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
         || (_engines.TryGetValue(folderId, out var engine) && engine.HasUnreadable);
@@ -4514,6 +4515,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             Encrypted = encrypted,
             EncryptionWitness = encrypted is null ? null : new FolderWitness(this, folder.Id),
             DriveEventsWatch = recordsLayers.Watch,
+            FolderRemovalRefusal = path => DamageInFolder(folder.Id, path),
             IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
             IsOtherSyncFolder = id => Volatile.Read(ref _folders).Folders.Any(f => f.Id != folder.Id && f.RemoteFolderId == id),
             OnDemand = folder.OnDemand ? StoreFor(folder, content) : null,
@@ -5875,6 +5877,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    // A folder goes to Trash as a unit. Keep unresolved damage in place, including a replacement
+    // under the same name, until the user can choose Restore or Keep.
+    private string? DamageInFolder(int folderId, string path)
+    {
+        var prefix = Path.TrimEndingDirectorySeparator(path) + Path.DirectorySeparatorChar;
+        lock (_lock)
+        {
+            return _damaged.Any(d => d.Key.FolderId == folderId && d.Value.Path.StartsWith(prefix, StringComparison.Ordinal))
+                ? "This folder contains a file held for damage. Choose Restore or Keep in DA Drive before removing it."
+                : null;
+        }
+    }
+
     /// <summary>
     /// A file found damaged is held: its content is not uploaded until the user has chosen what to do. So is a file
     /// saved over it, and any file in its place, as most editors save by renaming a new file over the old one.
@@ -6815,6 +6830,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? NotSyncedIn(int folderId)
     {
         var parts = new List<string>();
+        if (_records?.NeedsListing(folderId) == true)
+        {
+            parts.Add("A change accepted by change records has not reached this folder. Choose Compare with the Drive to check the folder again.");
+        }
+
         if (_trashProblems.TryGetValue(folderId, out var trashProblem))
         {
             parts.Add(trashProblem);

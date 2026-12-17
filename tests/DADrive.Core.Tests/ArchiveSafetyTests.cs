@@ -172,6 +172,40 @@ public sealed class ArchiveSafetyTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_failed_save_after_the_archive_stops_keeps_the_previous_date_and_shows_the_failure()
+    {
+        var local = await MakeAsync();
+        var blocked = A.Paths.ArchivesFile + ".new";
+        FolderInfo card;
+        await using (var first = await A.StartServiceAsync())
+        {
+            card = await RunAsync(first, local);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "added.txt"), "added");
+            // Update has saved the running state. Fail the next atomic save after the upload is committed.
+            A.Proton.HoldAnswer = request =>
+            {
+                if (request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal))
+                {
+                    Directory.CreateDirectory(blocked);
+                }
+                return null;
+            };
+            await first.UpdateArchiveAsync(card.Id, null, false, Ct);
+            await A.WaitUntilAsync(() => Card(first).Status == FolderStatus.Failed || Card(first).Paused, "archive save attempted");
+            Assert.Equal(FolderStatus.Failed, Card(first).Status);
+            Assert.Contains("could not save", Card(first).Problem, StringComparison.Ordinal);
+            Assert.Equal(card.Archive!.DoneUtc, Card(first).Archive!.DoneUtc);
+            A.Proton.HoldAnswer = null;
+            Directory.Delete(blocked);
+        }
+
+        await using var resumed = await A.StartServiceAsync(signIn: false);
+        await A.WaitUntilAsync(() => Card(resumed).Paused && Card(resumed).Archive!.DoneUtc > card.Archive!.DoneUtc,
+            "archive confirmed after restart");
+        Assert.Contains(await resumed.ListDriveAsync(card.RemoteFolderId, Ct), item => item.Name == "added.txt");
+    }
+
+    [Fact]
     public async Task Plain_preview_disallows_whole_drive_sync()
     {
         await using var a = await A.StartServiceAsync();

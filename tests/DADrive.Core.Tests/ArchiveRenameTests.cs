@@ -41,7 +41,9 @@ public sealed class ArchiveRenameTests : EncryptedFolderSyncBase
     [InlineData(ArchiveEncryption.None, false, true, "old", false)]
     [InlineData(ArchiveEncryption.None, true, true, "new", true)]
     [InlineData(ArchiveEncryption.None, false, true, "new", true)]
-    public async Task Updating_an_archive_checks_a_file_moved_since_the_last_update(ArchiveEncryption mode, bool upgrade, bool rename, string expected, bool newTime)
+    [InlineData(ArchiveEncryption.None, false, true, "new", false, true)]
+    [InlineData(ArchiveEncryption.DriveCode, false, true, "new", false, true)]
+    public async Task Updating_an_archive_checks_a_file_moved_since_the_last_update(ArchiveEncryption mode, bool upgrade, bool rename, string expected, bool newTime, bool deleteChecksums = false)
     {
         A.Integrity = new DADrive.Core.Integrity.IntegrityCheckOptions();
         var local = await MakeAsync();
@@ -51,6 +53,7 @@ public sealed class ArchiveRenameTests : EncryptedFolderSyncBase
             if (mode == ArchiveEncryption.DriveCode) await first.CreateCodeAsync(Ct);
             card = await RunAsync(first, local, mode);
             await A.WaitUntilAsync(() => A.Log.Lines.Any(l => l.Contains("is all on the Drive: stopped", StringComparison.Ordinal)), "archive fully stopped");
+            if (deleteChecksums) await first.WipeDamageRecordsAsync(Ct);
         }
         if (upgrade) await WriteAsEarlierVersionAsync(card.Id);
         var original = Path.Combine(local, "private-document.txt");
