@@ -1,6 +1,6 @@
 # Roadmap
 
-As of `1.2.0-beta.1`, 14 December 2026: what DA Drive does not do yet and is still to come, what was decided against,
+As of `1.3.0-beta.1`, 17 December 2026: what DA Drive does not do yet and is still to come, what was decided against,
 and what of the drive with files on demand is still to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
@@ -96,6 +96,30 @@ Asked for on 13 December 2026; the [release history](../CHANGELOG.md) has each:
 A review of the archive work found thirteen things, and a check of its fixes four more; all are
 fixed. Not done: an archive is updated only from the computer that made it.
 
+## Built for 1.3.0-beta.1
+
+Asked for between 14 and 16 December 2026; the [release history](../CHANGELOG.md) has each:
+
+- **hardening against ransomware and other harmful programs running as you**: nothing is deleted
+  for good through DA Drive until it has been in the Drive's trash for three days, a refused
+  deletion is said on the desktop, and an encrypted folder's header is always put back and never
+  deleted for good while it is the last one;
+- **a copy of a Drive folder as it was** at a time you choose, from the versions and the trash
+  Proton keeps, with no Drive history needed;
+- **videos played straight from the Drive**, in a folder with files on demand and with **Play
+  video** on the Drive and Photos pages;
+- **Photos**: a timeline, a gallery, RAW and JPEG groups, private albums with a passphrase of
+  their own, and a viewer;
+- **Proton Computers**: registered, browsed and synced;
+- **rules for what a sync folder leaves out**, written as a `.gitignore` is;
+- **transfers that can be paused**, speed limits, a download cache target, **Upload now** for a
+  file a program keeps open, and the list of the copies the sync engine keeps.
+
+Two showstopper reviews on 17 December and five reviews of their fixes after them found faults in
+how DA Drive tells an edit here from a move or a change on the Drive, mostly after **Delete
+checksums** and after the upgrade from 1.2. All are fixed; what is left is under Known issues in
+`docs/state-2026-12-17.md`. Every computer on an account moves to 1.3.0-beta.1 together.
+
 ## Still to come
 
 How each item below is to be built, and in what order, is in
@@ -126,8 +150,8 @@ Still to do, in order:
    downloaded first, and a file open for writing through the mount goes up once it is closed (two
    minutes at most): built. Still to come, as the other client does it: a file opened for writing
    without `O_TRUNC` (.NET programs, `truncate`) waits for its first write before it is fetched.
-4. **Later:** video that plays while it downloads (told from the file's start; each block
-   checked against the signed list as it arrives).
+4. **Video that plays while it downloads:** built for 1.3.0-beta.1 (each block checked against
+   the signed list as it arrives). Still to come: a long run on a real account.
 
 ### An invitation tied to its address (small)
 
