@@ -148,6 +148,10 @@ internal sealed partial class LinuxFileSystemClient
         }
     }
 
+    // Invalid has all the bits set, including Partial. Only an intact placeholder holds nothing of its own.
+    internal static bool IsEmptyPlaceholder(NodeStat stat) => stat.Kind == NodeKind.File
+        && stat.Placeholder != PlaceholderState.Invalid && stat.Placeholder.HasFlag(PlaceholderState.Partial);
+
     /// <summary>
     /// A file or folder removed on the Drive, in a folder with files on demand: a placeholder is removed for good (it held
     /// nothing, and is in the Drive's trash). Anything else is left to the removal every sync folder has (a file whose
@@ -156,7 +160,7 @@ internal sealed partial class LinuxFileSystemClient
     private bool DeleteOnDemand(SafeFd parent, NodeStat parentStat, string name, NodeStat stat, NodeInfo<long> info, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (stat.Kind != NodeKind.File || !stat.Placeholder.HasFlag(PlaceholderState.Partial) || stat.Placeholder == PlaceholderState.Invalid)
+        if (!IsEmptyPlaceholder(stat))
         {
             return false;
         }
@@ -508,6 +512,7 @@ internal sealed partial class LinuxFileSystemClient
 
             // Content that is here (its space was to be freed) is let go of only while no program has it open: the
             // file's own lock first, then its state lock, and the file looked at again under both (as FreeSpace).
+            ThrowIfHeld(client._watchingState, id, info.Path);
             var read = here ? client.LockSyncedContent(file, first, cancellationToken) : default;
             try
             {

@@ -713,6 +713,56 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public async Task Removing_a_file_needs_a_trusted_record_when_checksums_are_in_use()
+    {
+        var path = In("notes.txt");
+        WriteText(path, "edit");
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, new RecordingWitness());
+        var before = Known(await client.GetInfoAsync(FileAt(path), Ct), path);
+
+        await AssertFails(FileSystemErrorCode.UnauthorizedAccess, () => client.DeleteAsync(before, Ct));
+
+        Assert.Equal("edit", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_new_version_leaves_a_same_size_same_time_edit_or_a_late_damage_hold_in_place(bool holdAtExchange)
+    {
+        var path = In("notes.txt");
+        WriteText(path, "data");
+        File.SetLastWriteTimeUtc(path, SomeTime);
+        var original = TestFolder.IdOf(path);
+        var watching = new WatchingState
+        {
+            // A hold arriving just as the download takes the file's name must roll the exchange back.
+            FileHold = (id, name) => holdAtExchange && id == original && name == path && TestFolder.IdOf(path) != original ? "held" : null,
+        };
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance,
+            new OriginalContent(original, SHA256.HashData("data"u8)), watchingState: watching);
+        var before = Known(await client.GetInfoAsync(FileAt(path), Ct), path);
+
+        await using (var revision = await client.CreateRevisionAsync(before, 6, SomeTime.AddHours(1), ".~n.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            if (!holdAtExchange)
+            {
+                WriteText(path, "edit");
+                File.SetLastWriteTimeUtc(path, SomeTime);
+            }
+
+            await AssertFails(FileSystemErrorCode.UnauthorizedAccess, () => revision.FinishAsync(FileContentChecksum.Empty, Ct));
+        }
+
+        Assert.Equal(original, TestFolder.IdOf(path));
+        Assert.Equal(holdAtExchange ? "data" : "edit", File.ReadAllText(path));
+        Assert.Equal(["notes.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public async Task A_new_version_does_not_replace_a_file_that_was_swapped_for_another_while_it_downloaded()
     {
         WriteText(In("notes.txt"), "old");
@@ -1246,6 +1296,14 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(string filePath, CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
+    }
+
+    private sealed class OriginalContent(long id, byte[] hash) : IContentWitness
+    {
+        public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes) { }
+
+        public (byte[] Sha256, DateTime SeenUtc)? SyncedRecord(long fileId, long size, DateTime lastWriteTimeUtc) =>
+            fileId == id ? (hash, DateTime.UnixEpoch) : null;
     }
 
     private sealed class RecordingWitness : IContentWitness

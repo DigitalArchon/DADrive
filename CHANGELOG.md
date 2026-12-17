@@ -141,6 +141,12 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   Proton Computers cannot be read, DA Drive keeps the warning and blocks new pairings until it can read the list.
 - **Archive updates could miss edits that preserved file size and write time.** DA Drive now compares the
   contents even after a rename and **Delete checksums**. The date advances only after the archive stops.
+- **Renaming a file over another could leave old contents on the Drive.** After a checksum reset or an
+  archive upgrade, sync could match the new name to the file it displaced. DA Drive now checks which
+  Drive file belongs to the local file ID and sends the edited contents with the move.
+- **A removal or replacement on the Drive could take a local edit to the desktop Trash.** DA Drive keeps
+  the file in place if its contents cannot be confirmed or a damage warning is pending. This includes
+  edits made while a newer version downloads, even when the file's size and write time stay the same.
 - **An edit made while the Drive confirmed an upload could go to the desktop Trash unsynced.** DA Drive now
   checks for edits since it read the file and keeps folders containing unresolved damage in place.
 - **An accepted change could be missing while a Computer folder said it was up to date.** The folder now

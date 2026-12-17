@@ -457,6 +457,7 @@ public sealed class FolderSync : IAsyncDisposable
             Exclude = exclude,
             WritersClosed = OnWritersClosed,
             FolderRemovalRefusal = FolderRemovalRefusal,
+            FileHold = _uploadRefusal,
         };
         _skipped = new SkippedEntries(_folder.LocalPath)
         {
@@ -716,8 +717,27 @@ public sealed class FolderSync : IAsyncDisposable
             }
         }
 
+        // The adapter can start listing files before StartAsync returns. Wait for this run's
+        // engine to be published so a mapping lookup is counted like any other query at stop.
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!firstStart && _lateAdoption is { } resumed)
+        {
+            resumed.MappedLink = async (id, token) =>
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(TimeSpan.FromSeconds(10));
+                var bounded = limit.Token;
+                await published.Task.WaitAsync(bounded).ConfigureAwait(false);
+                var mapped = await QueryAsync(agent, a => a.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), bounded))
+                    .WaitAsync(bounded).ConfigureAwait(false);
+                bounded.ThrowIfCancellationRequested();
+                return mapped?.ItemId;
+            };
+        }
+
         if (!await agent.StartAsync(cancellationToken).ConfigureAwait(false))
         {
+            published.TrySetCanceled();
             agent.Dispose();
             _logger.LogWarning("The sync engine for sync folder {FolderId} did not start", _folder.Id);
 
@@ -726,6 +746,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         _comparison = comparison;
         Volatile.Write(ref _agent, agent);
+        published.TrySetResult();
 
         _ = furtherNames.Scanned.ContinueWith(_ => OnScanned(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         if (OnDemand is not null)

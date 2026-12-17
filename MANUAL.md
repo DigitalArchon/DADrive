@@ -1201,7 +1201,9 @@ Each archive made on this computer has a card:
   here on purpose included. Removing many items at once is held for your answer, as in a sync
   folder. DA Drive reads files whose size and write time still match the previous
   archive to check for edits that preserved both. It also checks moved files after you
-  delete the checksums in Settings. This can take time on a large archive. The source
+  delete the checksums in Settings. If you rename one file over another, DA Drive
+  checks which file on the Drive goes with the one you moved. It may upload the file
+  again even if its contents match the file it replaced. This can take time on a large archive. The source
   stays read-only and the date advances only once the archive has finished and stopped.
   If you decline a removal, the update stays open and other files can still go up.
   Choose **Ask again** on the card to review the removal. For an archive whose own key is
@@ -1488,6 +1490,12 @@ DA Drive's first rule is not to lose your files.
   edits made while the Drive was confirming an upload. If the contents differ, the folder
   stays. For a file reported as damaged, choose **Restore** or **Keep this version**
   before the folder can go to the Trash.
+- **A removal or a newer version on the Drive waits if the local file may have edits.**
+  DA Drive checks the file before it goes to the Trash, including when a download takes
+  its place. This may mean reading a large file again. If DA Drive cannot confirm the
+  contents, the file stays here and the folder says "Not all synced". Keep a separate
+  copy outside the sync folder and choose **Check for damage now**. If the file is
+  listed as damaged, compare the copies before choosing **Restore** or **Keep this version**.
 - **A file a program has open for writing is left as it is.** While a program has a file open
   to write into it (a database, a log, a disk image, an editor that saves into the file it
   opened), a newer version from the Drive is not put in its place, and a removal on the Drive

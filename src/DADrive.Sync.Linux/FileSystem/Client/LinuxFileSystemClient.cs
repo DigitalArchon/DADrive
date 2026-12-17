@@ -328,9 +328,11 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         var tempName = GetTempName(tempFileName);
 
         // The Archive attribute is how the engine asks for the existing file to be backed up first; it is not a property of the file.
+        var backingUp = info.Attributes.HasFlag(FileAttributes.Archive);
         info = info.Copy().WithAttributes(info.Attributes & ~FileAttributes.Archive);
         if (_onDemand is not null)
         {
+            if (!backingUp) ThrowIfHeld(_watchingState, info.Id, info.Path);
             return Task.FromResult(CreateRevisionOnDemand(info, name, tempName, size, lastWriteTime, progressCallback));
         }
 
@@ -346,6 +348,10 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             // Not fetched at all while a program has the file open for writing: it could not be put in place before the
             // program closes it (see Writers), and each try would fetch it whole again.
             Writers.ThrowIfAny(parent, name, original.Id, _loggerFactory.CreateLogger<LinuxFileSystemClient>(), _watchingState);
+            if (!backingUp)
+            {
+                CheckBeforeDiscard(_contentWitness, _watchingState, parent, name, original, info.Path, cancellationToken);
+            }
 
             var finalInfo = info.Copy().WithSize(size).WithLastWriteTimeUtc(lastWriteTime);
 
@@ -492,6 +498,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         // writing into it there, and what it saved would never reach the Drive (see Writers).
         if (stat.Kind == NodeKind.File)
         {
+            CheckBeforeDiscard(_contentWitness, _watchingState, parent, name, stat, info.Path, cancellationToken);
             Writers.ThrowIfAny(parent, name, stat.Id, _loggerFactory.CreateLogger<LinuxFileSystemClient>(), _watchingState);
         }
 
@@ -941,9 +948,30 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
         }
     }
 
+    private static void ThrowIfHeld(WatchingState? watching, long id, string path)
+    {
+        if (watching?.FileHold?.Invoke(id, path) is not null)
+        {
+            throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.FileRefusal, FileSystemErrorCode.UnauthorizedAccess, id);
+        }
+    }
+
+    // A remote change can get here before the delayed damage check sees a same-size, same-time edit.
+    // Keep that edit in place even when there is no longer a trusted checksum to compare it with.
+    internal static void CheckBeforeDiscard(IContentWitness? witness, WatchingState? watching, SafeFd parent,
+        string name, NodeStat stat, string path, CancellationToken token)
+    {
+        if (!IsEmptyPlaceholder(stat) && witness is not null && !AsSynced(witness, parent, name, stat, token))
+        {
+            throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.FileRefusal, FileSystemErrorCode.UnauthorizedAccess, stat.Id);
+        }
+
+        ThrowIfHeld(watching, stat.Id, path);
+    }
+
     /// <summary>
-    /// Whether a file in a folder removed on the Drive holds what it held when it was last synced, so that it may go to the
-    /// Trash with its folder. Its record must be one a transfer, the Drive or a version before 1.3 made (never one the
+    /// Whether a file removed or replaced from the Drive holds what it held when it was last synced, so that it may go to the
+    /// Trash. Its record must be one a transfer, the Drive or a version before 1.3 made (never one the
     /// damage check made from the file alone). One written since it was last read, which its change time tells whatever
     /// its write time says (an edit with the old time put back, one the damage check has found), is read again: only the
     /// same content goes. Unsynced, such an edit went to the Trash with its folder while DA Drive said it was up to date
@@ -967,6 +995,7 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             using var file = LinuxFs.Open(folder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
             var observedUtc = DateTime.UtcNow;
             var before = LinuxFs.ChangeTime(file.Value);
+            if (LinuxFs.Describe(file).Id != entry.Id) return false;
             var hashes = LinuxFileRevision.ComputeHashes(file, entry.Id, cancellationToken);
             if (!hashes.Sha256.AsSpan().SequenceEqual(record.Sha256) || LinuxFs.ChangeTime(file.Value) != before)
             {

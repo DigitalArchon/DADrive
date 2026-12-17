@@ -298,6 +298,9 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>On archive updates, check ambiguous files as part of the listing the engine must finish.</summary>
     internal bool VerifyArchive { get; init; }
 
+    /// <summary>The link the engine still knows by file ID, even after Delete checksums.</summary>
+    internal Func<long, CancellationToken, Task<string?>>? MappedLink { get; set; }
+
     /// <summary>The folder's own rules for what is left out; null if it has none.</summary>
     internal FolderRules? Exclude { get; init; }
 
@@ -517,6 +520,12 @@ internal sealed class LateAdoption : IDisposable
         /// <summary>No counterpart on Drive. A create already queued by the watcher must keep its own version.</summary>
         NewHere,
 
+        /// <summary>The file belongs to another Drive link. Its content must follow that link through a move.</summary>
+        Moved,
+
+        /// <summary>A possible move that could not safely be given a content version.</summary>
+        MoveUnverified,
+
         /// <summary>The same as the Drive's file: given its content version.</summary>
         Same,
 
@@ -571,10 +580,25 @@ internal sealed class LateAdoption : IDisposable
             return record.Size == size ? await UnchangedAsync(relativePath, id, size, record, cancellationToken).ConfigureAwait(false) : (Finding.None, 0);
         }
 
+        var checkingMove = MappedLink is not null;
         try
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            var mapped = MappedLink is { } lookup ? await lookup(id, both.Token).ConfigureAwait(false) : null;
+            checkingMove = mapped is not null;
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
+
+            // A rename over an existing entry can even restore that entry's exact bytes. Its link will
+            // be displaced. Neither certify a match against it nor let the engine move the old revision
+            // by file ID alone. The hash gives this edit a stable version until the transfer succeeds.
+            if (mapped is not null && mapped != counterpart?.Id
+                && (counterpart is not null || VerifyArchive || await StillOnDriveAsync(mapped, both.Token).ConfigureAwait(false)))
+            {
+                var hashes = await ReadVersionAsync(relativePath, id, size, lastWriteTimeUtc, both.Token).ConfigureAwait(false);
+                return (Finding.Moved, ContentVersion(hashes));
+            }
+
+            checkingMove = false;
             if (counterpart is null)
             {
                 return (Finding.NewHere, 0);
@@ -643,7 +667,7 @@ internal sealed class LateAdoption : IDisposable
             // the engine does what it did before.
             _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
 
-            return (Finding.NotTold, 0);
+            return (checkingMove ? Finding.MoveUnverified : Finding.NotTold, 0);
         }
     }
 
@@ -869,6 +893,28 @@ internal sealed class LateAdoption : IDisposable
         }
     }
 
+    // Nothing by that name on Drive can also mean a remote deletion. Do not turn that into a
+    // local edit just because the engine still remembers the link.
+    private async Task<bool> StillOnDriveAsync(string link, CancellationToken token)
+    {
+        IFileSystemClient<string> client;
+        lock (_lock)
+        {
+            client = _client ??= _drive();
+        }
+
+        using var looking = Records.RecordsGate.OnlyLooking();
+        try
+        {
+            var file = await client.GetInfoAsync(NodeInfo<string>.File().WithId(link), token).ConfigureAwait(false);
+            return !file.IsHeld && !file.IsDirectory();
+        }
+        catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The Drive's item of that name in that place, below the sync folder's Drive folder; null if there is none.</summary>
     private async Task<NodeInfo<string>?> CounterpartAsync(string relativePath, CancellationToken cancellationToken)
     {
@@ -1062,6 +1108,13 @@ internal sealed class LateAdoption : IDisposable
             return entry;
         }
 
+        var hashes = await ReadVersionAsync(relative, entry.Id, entry.Size, entry.LastWriteTimeUtc, token).ConfigureAwait(false);
+        return record is not null && hashes.Sha256.AsSpan().SequenceEqual(record.Sha256)
+            ? entry : entry.WithContentVersionHint(ContentVersion(hashes), forKnown: true);
+    }
+
+    private async Task<ContentHashes> ReadVersionAsync(string relative, long id, long size, DateTime time, CancellationToken token)
+    {
         ContentReading reading;
         try
         {
@@ -1070,25 +1123,21 @@ internal sealed class LateAdoption : IDisposable
         }
         catch (IOException)
         {
-            throw new FileSystemClientException<long>("The archive source could not be read", FileSystemErrorCode.LocalStorageError, entry.Id);
+            throw new FileSystemClientException<long>("The local file could not be read", FileSystemErrorCode.LocalStorageError, id);
         }
 
         if (reading is not { Outcome: ReadOutcome.Read, Hashes: { } hashes }
-            || reading.Stat.Id != entry.Id || reading.Stat.Size != entry.Size || reading.Stat.LastWriteTimeUtc != entry.LastWriteTimeUtc)
+            || reading.Stat.Id != id || reading.Stat.Size != size || reading.Stat.LastWriteTimeUtc != time)
         {
-            throw new FileSystemClientException<long>("The archive source could not be verified", FileSystemErrorCode.IntegrityFailure, entry.Id);
+            throw new FileSystemClientException<long>("The local file could not be verified", FileSystemErrorCode.IntegrityFailure, id);
         }
 
-        if (record is not null && hashes.Sha256.AsSpan().SequenceEqual(record.Sha256))
-        {
-            return entry;
-        }
-
-        // Stable across retries. The bottom quarter of the range is disjoint from both Adoption.VersionOf
-        // and the engine's own non-negative versions.
-        var version = long.MinValue | (System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hashes.Sha256) & 0x3FFF_FFFF_FFFF_FFFF);
-        return entry.WithContentVersionHint(version, forKnown: true);
+        return hashes;
     }
+
+    // Disjoint from both Adoption.VersionOf and the engine's own non-negative versions.
+    private static long ContentVersion(ContentHashes hashes) =>
+        long.MinValue | (System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hashes.Sha256) & 0x3FFF_FFFF_FFFF_FFFF);
 
     private sealed class HereClient(IFileSystemClient<long> inner, LateAdoption owner) : FileSystemClientDecoratorBase<long>(inner)
     {
@@ -1131,12 +1180,15 @@ internal sealed class LateAdoption : IDisposable
                     now = entry.Copy().WithSize(settled.Size).WithLastWriteTimeUtc(settled.LastWriteTimeUtc);
                 }
 
-                // For a file new to the engine only: one it knows (synced, its record lost) given another version here
-                // would be an edit to it, and go up again.
+                // A match by name is for a new file only. A move over a different link must carry its
+                // own bytes even if the engine already knows the local file ID.
                 var (finding, version) = await owner.JudgeAsync(relative, now.Id, now.Size, now.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
                 yield return finding switch
                 {
                     Finding.Same => now.WithContentVersionHint(version),
+                    Finding.Moved => now.WithContentVersionHint(version, forKnown: true),
+                    Finding.MoveUnverified => throw new FileSystemClientException<long>(
+                        "The moved file could not be verified", FileSystemErrorCode.IntegrityFailure, now.Id),
                     Finding.Unchanged => now.AsContentUnchanged(),
 
                     Finding.NotTold when owner.VerifyArchive => throw new FileSystemClientException<long>(
@@ -1708,7 +1760,7 @@ internal sealed class LateAdoption : IDisposable
 
                         // Found the same, but changed since it was compared (the watcher's word of it still to come):
                         // compared again once it is left alone, as it is then.
-                        if (finding == Finding.Same && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
+                        if (finding is Finding.Same or Finding.Moved && _owner.AsItIs(held.Entry.Path ?? string.Empty, id) is { } after
                             && (after.ChangedJustNow || after.Stat.Size != held.Entry.Size || after.Stat.LastWriteTimeUtc != held.Entry.LastWriteTimeUtc))
                         {
                             held.Written = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1722,7 +1774,7 @@ internal sealed class LateAdoption : IDisposable
 
                         // Not told: compared again in a while, for as long as one still being written is waited for. Then
                         // it goes on as it is, and the engine does what it did before.
-                        if (finding == Finding.NotTold && quiet < QuietFor)
+                        if (finding == Finding.MoveUnverified || (finding == Finding.NotTold && quiet < QuietFor))
                         {
                             held.NotBefore = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(TryAgainAfter.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
                             continue;
@@ -1733,6 +1785,7 @@ internal sealed class LateAdoption : IDisposable
                             finding switch
                             {
                                 Finding.Same => held.Entry with { ContentVersionHint = version },
+                                Finding.Moved => held.Entry with { ContentVersionHint = version, ContentVersionHintForKnown = true },
                                 Finding.Unchanged => held.Entry with { ContentUnchanged = true },
                                 _ => held.Entry,
                             },

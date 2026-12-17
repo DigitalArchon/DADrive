@@ -207,7 +207,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             stat = OnDemand.OnDemandView.Of(_file, stat);
         }
 
-        Promote(hashes, stat);
+        Promote(hashes, stat, cancellationToken);
         _succeeded = true;
 
         SyncParentDirectory();
@@ -272,7 +272,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     /// <summary>Gives the finished temporary file its real name.</summary>
     /// <param name="written">What the download holds, as written: on a failure after it had the file's name, it is removed only if it still holds just that.</param>
     /// <param name="download">The download, as it was when it was written.</param>
-    private void Promote(ContentHashes written, NodeStat download)
+    private void Promote(ContentHashes written, NodeStat download, CancellationToken cancellationToken)
     {
         if (_initialInfo is null)
         {
@@ -324,6 +324,8 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             return;
         }
 
+        LinuxFileSystemClient.CheckBeforeDiscard(_contentWitness, Watching, _parent, _finalName, original, _initialInfo.Path, cancellationToken);
+
         // Nor while a program has the file open for writing: it would go on writing into the version replaced, which
         // goes to the Trash, and nothing it saved from then on would reach the Drive (see Writers). Asked again here, as
         // the download took its time; and of what came out, below, for a program that opened it in between.
@@ -337,9 +339,12 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         {
             var replaced = DescribeOriginal(_tempName);
             ThrowIfNotExpected(replaced, _initialInfo);
+            // Even the last check can race a save. Verify the file that actually came out of the
+            // exchange, using its original path for a damage hold. A refusal rolls the swap back.
+            LinuxFileSystemClient.CheckBeforeDiscard(_contentWitness, Watching, _parent, _tempName, replaced, _initialInfo.Path, cancellationToken);
             Writers.ThrowIfAny(_parent, _tempName, _initialInfo.Id, _logger, Watching);
 
-            if (_onDemandAfter is not null && replaced.Placeholder.HasFlag(PlaceholderState.Partial))
+            if (_onDemandAfter is not null && LinuxFileSystemClient.IsEmptyPlaceholder(replaced))
             {
                 // A placeholder held nothing of its own: there is nothing to keep.
                 Check(Libc.UnlinkAt(_parent.Value, _tempName, 0), "unlink");
@@ -348,7 +353,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             }
 
             // The version replaced is kept in the Trash, under its own name and with its own place recorded.
-            Errors.Mapped(() => _trash.MoveToTrash(_parent, _tempName, TrashedPath?.Invoke(_finalInfo.Path) ?? _finalInfo.Path, replaced.Device, trashedAs: _finalName), _initialInfo.Id);
+            Errors.Mapped(() => _trash.MoveToTrash(_parent, _tempName, TrashedPath?.Invoke(_finalInfo.Path) ?? _finalInfo.Path, replaced.Device, trashedAs: _finalName, expectedId: replaced.Id), _initialInfo.Id);
         }
         catch
         {

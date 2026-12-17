@@ -26,6 +26,7 @@ internal static class Failures
         "Could not tell how much the removal would take away; it is tried again later",
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
         DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded,
+        DADrive.Sync.Linux.FileSystem.NeverSynced.FileRefusal,
         DADrive.Sync.Linux.FileSystem.NeverSynced.MoveNeedsDownload,
         DADrive.Sync.Linux.FileSystem.Writers.Refusal,
         DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandStore.StillWrittenRefusal,

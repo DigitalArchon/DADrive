@@ -23,6 +23,9 @@ internal sealed class WatchingState
     /// <summary>Why a folder contains a file held for a decision, even if its metadata matches.</summary>
     public Func<string, string?>? FolderRemovalRefusal { get; init; }
 
+    /// <summary>A pending damage decision also protects the file from incoming changes.</summary>
+    public Func<long, string, string?>? FileHold { get; init; }
+
     /// <summary>Archive scans must leave even marked placeholders and unfinished downloads untouched.</summary>
     public bool ReadOnly { get; init; }
 

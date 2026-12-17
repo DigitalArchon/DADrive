@@ -606,6 +606,29 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.False(late.IsWaiting("synced.bin"));
     }
 
+    [Fact]
+    public async Task An_unavailable_mapping_cannot_certify_a_match_with_the_file_about_to_be_replaced()
+    {
+        var bytes = "two"u8.ToArray();
+        await File.WriteAllBytesAsync(_folder.Combine("other.txt"), bytes, Ct);
+        var witness = new Witness();
+        var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null, null, witness, ("other.txt", bytes, "target", "rev1"));
+        using var lifetime = late;
+        late.UtcNow = () => DateTime.UtcNow + LateAdoption.SettleFor;
+        late.MappedLink = (_, _) => throw new TimeoutException();
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => ListAsync(listing));
+        Assert.Equal(FileSystemErrorCode.IntegrityFailure, refused.ErrorCode);
+        Assert.False(witness.Has(Stat("other.txt").Id));
+
+        late.MappedLink = (_, _) => Task.FromResult<string?>("source");
+        var moved = Assert.Single(await ListAsync(listing));
+        Assert.True(moved.ContentVersionHintForKnown);
+        Assert.NotEqual(Adoption.VersionOf("target", "rev1"), moved.ContentVersionHint);
+        Assert.False(witness.Has(moved.Id));
+        Assert.Equal(moved.ContentVersionHint, Assert.Single(await ListAsync(listing)).ContentVersionHint);
+    }
+
     private static async Task WaitAsync(Func<bool> condition, string what)
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();

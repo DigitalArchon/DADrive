@@ -10,6 +10,7 @@ namespace DADrive.Sync.Linux.FileSystem;
 internal static class NeverSynced
 {
     public const string Excluded = "This item stays on this computer because your rules exclude it from sync.";
+    public const string FileRefusal = "DA Drive cannot confirm that this local file is safe to remove or replace. It stays here until its contents are checked.";
     public const string MoveNeedsDownload = "The folder moved on Drive. Before it can move here, DA Drive needs to check that everything your rules would exclude is downloaded. Choose Keep on this computer for the folder.";
 
     /// <summary>The words for the refusal; DA Drive shows them as they are.</summary>

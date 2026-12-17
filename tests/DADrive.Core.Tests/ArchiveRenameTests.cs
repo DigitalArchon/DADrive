@@ -9,27 +9,51 @@ using DADrive.Encryption;
 
 namespace DADrive.Core.Tests;
 
+public abstract class ArchiveMoveTestsBase : EncryptedFolderSyncBase
+{
+    private protected static FolderInfo Card(DADriveService a) => a.GetState().Archives!.Single();
+
+    private protected async Task<FolderInfo> RunAsync(DADriveService a, string local, ArchiveEncryption how = ArchiveEncryption.None, string? code = null)
+    {
+        await a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", how, code, KeepKey: false), Ct);
+        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: not null } && (how != ArchiveEncryption.OwnCode || !Card(a).Archive!.KeyHere), "archived and locked");
+        return Card(a);
+    }
+
+    // Same conversion as UpgradedRecordsTests. Only the persisted checksum format changes.
+    private protected async Task WriteAsEarlierVersionAsync(int folderId, int expectedFiles)
+    {
+        var vault = await SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, NullLogger.Instance, Ct);
+        var now = vault.Read(ContentRecords.ItemName(folderId))!;
+        const int header = 1 + 8 + 8 + 4 + 8 + 4, entry = (8 * 5) + 32 + 20;
+        var count = BinaryPrimitives.ReadInt32LittleEndian(now.AsSpan(17));
+        Assert.Equal(4, now[0]);
+        Assert.Equal(expectedFiles, count);
+        Assert.Equal(header + (count * (entry + 1)), now.Length);
+        var earlier = new byte[header + (count * entry)];
+        now.AsSpan(0, header).CopyTo(earlier);
+        earlier[0] = 3;
+        for (var i = 0; i < count; i++)
+        {
+            now.AsSpan(header + (i * (entry + 1)), entry).CopyTo(earlier.AsSpan(header + (i * entry)));
+        }
+
+        vault.Write(ContentRecords.ItemName(folderId), earlier);
+    }
+}
+
 /// <summary>
 /// An archive's update checks a file moved since the last update as it checks any archived file: one edited with its
 /// old size and time put back, after an upgrade from a version whose records are not confirmed ones, went up under its
 /// new name with its old content, and the update said it was done (review of 18dedea, finding 2, whose test this is).
 /// </summary>
-public sealed class ArchiveRenameTests : EncryptedFolderSyncBase
+public sealed class ArchiveRenameTests : ArchiveMoveTestsBase
 {
-    private static FolderInfo Card(DADriveService a) => a.GetState().Archives!.Single();
-
     private async Task<string> MakeAsync()
     {
         var local = Directory.CreateDirectory(A.Folder.Combine("source")).FullName;
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "private-document.txt"), "old");
         return local;
-    }
-
-    private async Task<FolderInfo> RunAsync(DADriveService a, string local, ArchiveEncryption how = ArchiveEncryption.None, string? code = null)
-    {
-        await a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", how, code, KeepKey: false), Ct);
-        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: not null } && (how != ArchiveEncryption.OwnCode || !Card(a).Archive!.KeyHere), "archived and locked");
-        return Card(a);
     }
 
     [Theory]
@@ -55,7 +79,7 @@ public sealed class ArchiveRenameTests : EncryptedFolderSyncBase
             await A.WaitUntilAsync(() => A.Log.Lines.Any(l => l.Contains("is all on the Drive: stopped", StringComparison.Ordinal)), "archive fully stopped");
             if (deleteChecksums) await first.WipeDamageRecordsAsync(Ct);
         }
-        if (upgrade) await WriteAsEarlierVersionAsync(card.Id);
+        if (upgrade) await WriteAsEarlierVersionAsync(card.Id, expectedFiles: 1);
         var original = Path.Combine(local, "private-document.txt");
         var time = File.GetLastWriteTimeUtc(original);
         var path = rename ? Path.Combine(local, "renamed.txt") : original;
@@ -87,26 +111,5 @@ public sealed class ArchiveRenameTests : EncryptedFolderSyncBase
             Assert.Fail($"first={listing}, local={File.ReadAllText(path)}, after a second update={second}, omitted={issue}, first date={done:O}, previous={card.Archive!.DoneUtc:O}");
         }
         Assert.Equal(expected, File.ReadAllText(path));
-    }
-
-    // Same conversion as UpgradedRecordsTests. Only the persisted checksum format changes.
-    private async Task WriteAsEarlierVersionAsync(int folderId)
-    {
-        var vault = await SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, NullLogger.Instance, Ct);
-        var now = vault.Read(ContentRecords.ItemName(folderId))!;
-        const int header = 1 + 8 + 8 + 4 + 8 + 4, entry = (8 * 5) + 32 + 20;
-        var count = BinaryPrimitives.ReadInt32LittleEndian(now.AsSpan(17));
-        Assert.Equal(4, now[0]);
-        Assert.Equal(1, count);
-        Assert.Equal(header + (count * (entry + 1)), now.Length);
-        var earlier = new byte[header + (count * entry)];
-        now.AsSpan(0, header).CopyTo(earlier);
-        earlier[0] = 3;
-        for (var i = 0; i < count; i++)
-        {
-            now.AsSpan(header + (i * (entry + 1)), entry).CopyTo(earlier.AsSpan(header + (i * entry)));
-        }
-
-        vault.Write(ContentRecords.ItemName(folderId), earlier);
     }
 }
