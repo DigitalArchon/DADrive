@@ -62,7 +62,12 @@ public sealed class MovedExclusionTests : HostileServerTestsBase
             Assert.Contains(await service.ListDriveAsync(sub, Ct), item => item.Name == "notes.txt");
             Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(after, "sub", "keep.txt"), Ct));
             Assert.Equal("also kept", await File.ReadAllTextAsync(Path.Combine(after, "private", "child.txt"), Ct));
-            Assert.Equal(ItemState.NotSynced, (await service.ItemStatesAsync(Path.Combine(after, "sub"), Ct)).Items["keep.txt"].State);
+            // While the watcher looks through the renamed folder, its items' states are not given (nothing in it is
+            // certain yet): read once, the states were caught then (the full run for 1.3.0-beta.1, on Omarchy).
+            await Drive.WaitUntilAsync(
+                async () => (await service.ItemStatesAsync(Path.Combine(after, "sub"), Ct)).Items.TryGetValue("keep.txt", out var state)
+                    && state.State == ItemState.NotSynced,
+                "keep.txt marked as not synced");
 
             // A later edit to an excluded file stays local while an included sibling keeps syncing.
             await ProtonDriveHarness.WriteOldAsync(Path.Combine(after, "sub", "keep.txt"), "edited after exclusion");

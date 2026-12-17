@@ -119,9 +119,11 @@ for suite in "$@"; do
     [ "$(cat "$results/$suite.status" 2>/dev/null)" = 0 ] || status=1
     echo "== $suite ($(cat "$results/$suite.seconds" 2>/dev/null) s): $(grep -E '^ +(total|failed|succeeded|skipped):' "$log" | tr -s ' \n' ' ')"
     # On failure: which tests, and the start of what the first one said; and any test still running after five minutes.
-    grep -E '^failed ' "$log"
+    # A test's line can follow another program's message on the same line (a test's own "ln: failed to create hard
+    # link" without its line end): found wherever it starts, or a failure was counted and never named.
+    grep -oE 'failed DADrive\..*' "$log"
     grep -F '[Long Running Test]' "$log" | awk -F"'" '{ last[$2] = $0 } END { for (t in last) print "   " last[t] }' | cut -c1-240 | head -20
-    grep -m1 -A40 -E '^failed ' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
+    grep -m1 -A40 -E 'failed DADrive\.' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
     if [ "$slowest" -gt 0 ] && [ -f "$results/$suite.xml" ]; then
         # A class's tests run one after another, so the slowest class is how long the suite takes at best.
         grep -o '<collection [^>]*' "$results/$suite.xml" \
