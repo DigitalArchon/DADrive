@@ -15,7 +15,7 @@ namespace DADrive.Core;
 /// Archives: a local folder copied to the Drive, by syncing it until it is up to date and then stopping. Inside the
 /// service, between runs an archive is a paused sync folder whose engine's records are kept, so that updating it
 /// (<see cref="UpdateArchiveAsync"/>) is a sync like any other: what changed here goes up, what was removed here goes to
-/// the Drive's trash, and nothing has to be compared. To the user it is never a sync folder: it is listed apart
+/// the Drive's trash, and the listing checks for edits with unchanged size and write time. To the user it is never a sync folder: it is listed apart
 /// (<see cref="ServiceState.Archives"/>), on the Archive page only, and is updated or taken off the list, never paused
 /// or resumed. The engine never changes anything in the local folder
 /// (<see cref="DADrive.Sync.Safety.GuardedLocalFileSystemClientFactory.ArchiveReadOnly"/>). A plain archive is a folder

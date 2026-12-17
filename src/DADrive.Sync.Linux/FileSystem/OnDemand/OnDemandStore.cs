@@ -252,7 +252,7 @@ public sealed class OnDemandStore
     /// What the engine is told of a file whose space was to be freed and that does not hold the version the Drive has,
     /// though its size and time say it does (a program put them back after an edit): it stays here.
     /// </summary>
-    public const string NotAsSyncedRefusal = "It holds changes that have not reached your Drive, though its size and time are as synced, so its space is not freed: it stays on this computer";
+    public const string NotAsSyncedRefusal = "DA Drive cannot confirm that these contents are on Drive, so the file stays on this computer";
 
     /// <summary>What the engine is told of a file whose upload waits for the program that writes it.</summary>
     public const string StillWrittenRefusal = "It is still being written: it goes up once the program that writes it has closed it.";

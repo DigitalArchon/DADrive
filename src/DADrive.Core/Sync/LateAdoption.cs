@@ -295,6 +295,9 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     public Action<string, long, bool>? Matched { get; set; }
 
+    /// <summary>On archive updates, check ambiguous files as part of the listing the engine must finish.</summary>
+    internal bool VerifyArchive { get; init; }
+
     /// <summary>The folder's own rules for what is left out; null if it has none.</summary>
     internal FolderRules? Exclude { get; init; }
 
@@ -508,8 +511,11 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>What a file here is found to be against the Drive's file of its name in its place.</summary>
     private enum Finding
     {
-        /// <summary>Known to the engine already, or nothing of its name on the Drive, or not the same: left as it is.</summary>
+        /// <summary>Known to the engine already or different from its Drive counterpart.</summary>
         None,
+
+        /// <summary>No counterpart on Drive. A create already queued by the watcher must keep its own version.</summary>
+        NewHere,
 
         /// <summary>The same as the Drive's file: given its content version.</summary>
         Same,
@@ -569,6 +575,11 @@ internal sealed class LateAdoption : IDisposable
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
+            if (counterpart is null)
+            {
+                return (Finding.NewHere, 0);
+            }
+
             if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory()
                 || (!_byContent && counterpart.Sha1Digest is not { Length: > 0 }))
             {
@@ -1039,6 +1050,46 @@ internal sealed class LateAdoption : IDisposable
         public IPhotoFileSystemClient<long> CreatePhotoClient() => inner.CreatePhotoClient();
     }
 
+    // An archive is stopped as soon as the engine goes idle. A later damage check cannot make a same-size,
+    // same-time edit part of this update. Give the engine a distinct version during enumeration, without
+    // touching the source file. Only a successful transfer will replace the old verified record.
+    private async Task<NodeInfo<long>> CheckArchiveAsync(string relative, NodeInfo<long> entry, CancellationToken token)
+    {
+        var record = _recordOf(entry.Id);
+        if (record is not null && (record.Size != entry.Size || record.LastWriteTimeUtc != entry.LastWriteTimeUtc))
+        {
+            // The engine already sees an ordinary edit.
+            return entry;
+        }
+
+        ContentReading reading;
+        try
+        {
+            var path = Path.Combine(_localRoot, relative);
+            reading = await Task.Run(() => Reader(path, token), token).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            throw new FileSystemClientException<long>("The archive source could not be read", FileSystemErrorCode.LocalStorageError, entry.Id);
+        }
+
+        if (reading is not { Outcome: ReadOutcome.Read, Hashes: { } hashes }
+            || reading.Stat.Id != entry.Id || reading.Stat.Size != entry.Size || reading.Stat.LastWriteTimeUtc != entry.LastWriteTimeUtc)
+        {
+            throw new FileSystemClientException<long>("The archive source could not be verified", FileSystemErrorCode.IntegrityFailure, entry.Id);
+        }
+
+        if (record is not null && hashes.Sha256.AsSpan().SequenceEqual(record.Sha256))
+        {
+            return entry;
+        }
+
+        // Stable across retries. The bottom quarter of the range is disjoint from both Adoption.VersionOf
+        // and the engine's own non-negative versions.
+        var version = long.MinValue | (System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hashes.Sha256) & 0x3FFF_FFFF_FFFF_FFFF);
+        return entry.WithContentVersionHint(version, forKnown: true);
+    }
+
     private sealed class HereClient(IFileSystemClient<long> inner, LateAdoption owner) : FileSystemClientDecoratorBase<long>(inner)
     {
         public override async IAsyncEnumerable<NodeInfo<long>> EnumerateAsync(NodeInfo<long> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
@@ -1087,6 +1138,10 @@ internal sealed class LateAdoption : IDisposable
                 {
                     Finding.Same => now.WithContentVersionHint(version),
                     Finding.Unchanged => now.AsContentUnchanged(),
+                    Finding.NewHere => now,
+                    Finding.NotTold when owner.VerifyArchive => throw new FileSystemClientException<long>(
+                        "The archive comparison could not finish", FileSystemErrorCode.IntegrityFailure, now.Id),
+                    _ when owner.VerifyArchive => await owner.CheckArchiveAsync(relative, now, cancellationToken).ConfigureAwait(false),
                     _ => now,
                 };
             }

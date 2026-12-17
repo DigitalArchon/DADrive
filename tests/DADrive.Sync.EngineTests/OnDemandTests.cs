@@ -185,8 +185,10 @@ public sealed class OnDemandTests
     /// <c>touch -r</c> or <c>cp -p</c> do) was emptied by Free up space as if it were the synced version, though it
     /// was the only copy. The content is read and compared with the version recorded as synced first: it stays.
     /// </summary>
-    [Fact]
-    public async Task An_edit_whose_size_and_time_were_put_back_is_not_freed()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_edit_whose_size_and_time_were_put_back_is_not_freed_even_when_a_new_version_arrives(bool freeFirst)
     {
         await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "as synced", SomeTime), onDemand: true);
         await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt"), "the placeholder");
@@ -201,16 +203,29 @@ public sealed class OnDemandTests
         File.WriteAllText(h.Local("a.txt"), "as edited");
         File.SetLastWriteTimeUtc(h.Local("a.txt"), time);
         Assert.Equal(("as synced".Length, time), (new FileInfo(h.Local("a.txt")).Length, File.GetLastWriteTimeUtc(h.Local("a.txt"))));
-        await h.StartAgentAsync();
-        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle again");
-
-        // Asked to be freed: the engine tries, in a pass of its own; once that pass has ended, the try has.
         var tries = 0;
         h.OnDemand.BeforeLettingGo = _ => Interlocked.Increment(ref tries);
-        SetState(h, "a.txt", State(h, "a.txt") with { Free = true });
-        await h.WaitUntilAsync(() => Volatile.Read(ref tries) >= 1, "a try to free its space");
-        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the try over");
+        if (freeFirst)
+        {
+            await h.StartAgentAsync();
+            await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle again");
+            SetState(h, "a.txt", State(h, "a.txt") with { Free = true });
+            await h.WaitUntilAsync(() => Volatile.Read(ref tries) >= 1, "a try to free its space");
+            await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the try over");
+            Assert.Equal("as edited", File.ReadAllText(h.Local("a.txt")));
+        }
+        else
+        {
+            SetState(h, "a.txt", State(h, "a.txt") with { Free = true });
+        }
 
+        Assert.True(State(h, "a.txt").Free);
+        var before = Volatile.Read(ref tries);
+        h.Drive.PutFile("a.txt", "newer on drive", SomeTime.AddHours(2));
+        if (!freeFirst) await h.StartAgentAsync();
+        await h.WaitUntilAsync(() => Volatile.Read(ref tries) > before, "the new version reached the file");
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the attempt ended");
+        Assert.Equal("newer on drive", h.Drive.Snapshot()["a.txt"]);
         Assert.False(IsPlaceholder(h, "a.txt"), $"freed; the Drive has \"{h.Drive.Snapshot().GetValueOrDefault("a.txt")}\"");
         Assert.Equal("as edited", File.ReadAllText(h.Local("a.txt")));
     }

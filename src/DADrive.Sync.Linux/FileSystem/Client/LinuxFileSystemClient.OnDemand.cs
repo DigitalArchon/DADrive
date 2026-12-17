@@ -248,7 +248,7 @@ internal sealed partial class LinuxFileSystemClient
         lock (_onDemand!.StateLockOf(info.Id))
         {
             (var state, first) = LookAt(file, info);
-            if (!state.Free || state.IsPlaceholder)
+            if (!state.Free || state.Keep || state.IsPlaceholder)
             {
                 if (!state.IsInSyncAt(first.Size, first.LastWriteTimeUtc))
                 {
@@ -283,6 +283,32 @@ internal sealed partial class LinuxFileSystemClient
         return (state, seen);
     }
 
+    /// <summary>Proves the bytes are on Drive, then takes the file lock. Recheck the change time under the state lock.</summary>
+    private (long Seconds, uint Nanoseconds) LockSyncedContent(SafeFd file, NodeStat first, CancellationToken cancellationToken)
+    {
+        var id = first.Id;
+        _onDemand!.BeforeLettingGo?.Invoke(id);
+
+        // What it holds is read and compared with the version the Drive has before it is let go of: its size and time
+        // say so only until a program puts them back after an edit, and that edit was emptied as if it were the synced
+        // version (see SyncedContent). Read before the locks, so that a program opening it meanwhile does not wait
+        // behind a large file; any change since is told by its change time, asked again under them.
+        var read = SyncedContent.ChangeTime(file);
+        if (!SyncedContent.IsAsRecorded(_onDemand.ContentWitness ?? _contentWitness, file, first, cancellationToken))
+        {
+            // The engine reports a sharing violation as a completed operation with a warning. A missing
+            // proof of upload must keep this item visibly held until the user can resolve it.
+            throw DADrive.Sync.Safety.Refusal.Of(OnDemandStore.NotAsSyncedRefusal, FileSystemErrorCode.UnauthorizedAccess, id);
+        }
+
+        if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
+        {
+            throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
+        }
+
+        return read;
+    }
+
     /// <summary>
     /// Empties a file whose content is here, as it was synced: it is on the Drive only from then on. Refused while a
     /// program has it open through the mount (the mount holds a shared lock on every file it has open).
@@ -297,32 +323,16 @@ internal sealed partial class LinuxFileSystemClient
     private void FreeSpace(SafeFd file, NodeStat first, NodeInfo<long> info)
     {
         var id = info.Id;
-        _onDemand!.BeforeLettingGo?.Invoke(id);
-
-        // What it holds is read and compared with the version the Drive has before it is let go of: its size and time
-        // say so only until a program puts them back after an edit, and that edit was emptied as if it were the synced
-        // version (see SyncedContent). Read before the locks, so that a program opening it meanwhile does not wait
-        // behind a large file; any change since is told by its change time, asked again under them.
-        var read = SyncedContent.ChangeTime(file);
-        if (!SyncedContent.IsAsRecorded(_onDemand.ContentWitness ?? _contentWitness, file, first, CancellationToken.None))
-        {
-            throw DADrive.Sync.Safety.Refusal.Of(OnDemandStore.NotAsSyncedRefusal, FileSystemErrorCode.SharingViolation, id);
-        }
-
-        if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
-        {
-            throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
-        }
-
+        var read = LockSyncedContent(file, first, cancellationToken: CancellationToken.None);
         try
         {
-            using (_onDemand.Hold(id))
+            using (_onDemand!.Hold(id))
             {
                 lock (_onDemand.StateLockOf(id))
                 {
                     // No program has it open now, and none can change it unseen: looked at again, as it is now.
                     var (state, seen) = LookAt(file, info);
-                    if (!state.Free || state.IsPlaceholder)
+                    if (!state.Free || state.Keep || state.IsPlaceholder)
                     {
                         // No longer to be freed (the user chose otherwise meanwhile), or away already.
                         return;
@@ -490,18 +500,7 @@ internal sealed partial class LinuxFileSystemClient
 
             // Content that is here (its space was to be freed) is let go of only while no program has it open: the
             // file's own lock first, then its state lock, and the file looked at again under both (as FreeSpace).
-            var locked = false;
-            if (here)
-            {
-                store.BeforeLettingGo?.Invoke(id);
-                if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
-                {
-                    throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
-                }
-
-                locked = true;
-            }
-
+            var read = here ? client.LockSyncedContent(file, first, cancellationToken) : default;
             try
             {
                 using (store.Hold(id))
@@ -515,7 +514,8 @@ internal sealed partial class LinuxFileSystemClient
                         }
 
                         var (state, seen) = client.LookAt(file, info);
-                        if ((!state.IsPlaceholder && !locked) || seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc)
+                        if (state.IsPlaceholder == here || seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc
+                            || (here && (!state.Free || state.Keep || !SyncedContent.Unchanged(file, read))))
                         {
                             // Fetched, or changed, since it was first looked at: not emptied unseen.
                             throw new FileSystemClientException<long>("The file was changed while its newer version arrived", FileSystemErrorCode.SharingViolation, id);
@@ -537,7 +537,7 @@ internal sealed partial class LinuxFileSystemClient
             }
             finally
             {
-                if (locked)
+                if (here)
                 {
                     _ = Libc.Flock(file.Value, Libc.LOCK_UN);
                 }

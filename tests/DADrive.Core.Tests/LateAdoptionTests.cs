@@ -462,8 +462,8 @@ public sealed class LateAdoptionTests : IDisposable
         File.SetLastWriteTimeUtc(_folder.Combine("edited.bin"), synced);
         var records = new Dictionary<long, DADrive.Core.Integrity.ContentRecord>
         {
-            [Stat("same.bin").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced),
-            [Stat("edited.bin").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced),
+            [Stat("same.bin").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced, Verified: true),
+            [Stat("edited.bin").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced, Verified: true),
         };
         _recordOf = id => records.TryGetValue(id, out var record) ? record : null;
         var watcher = new Watcher();
@@ -524,8 +524,8 @@ public sealed class LateAdoptionTests : IDisposable
         File.SetLastWriteTimeUtc(_folder.Combine("other.mp4"), synced);
         var records = new Dictionary<long, DADrive.Core.Integrity.ContentRecord>
         {
-            [Stat("same.mp4").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced),
-            [Stat("other.mp4").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced),
+            [Stat("same.mp4").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced, Verified: true),
+            [Stat("other.mp4").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced, Verified: true),
         };
         _recordOf = id => records.TryGetValue(id, out var record) ? record : null;
         var watcher = new Watcher();

@@ -2793,7 +2793,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Idle, with changes left: between two of the engine's tries at an item (never "up to date" while one is left).
             SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing
                 : IsIncomplete(folder.Id) ? FolderStatus.Incomplete
-                : engine.LeftWhenIdle || engine.IsScanning || IsWaitingOnRecords(folder.Id) ? FolderStatus.Syncing
+                : engine.LeftWhenIdle || engine.IsScanning || IsWaitingOnRecords(folder.Id)
+                    || _checks.GetValueOrDefault(folder.Id)?.CatchingUp == true ? FolderStatus.Syncing
                 : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
@@ -2811,7 +2812,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private bool IsIncomplete(int folderId) =>
         _failing.Describe(folderId) is not null
         || WaitingForWritersIn(folderId) is not null
-        || _listingFailures.Any(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
+        || _listingFailures.Any(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
         || (_engines.TryGetValue(folderId, out var engine) && engine.HasUnreadable);
 
     /// <summary>Why a folder cannot be synced with a Drive folder, or null if it can.</summary>
@@ -2835,6 +2836,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? CheckNewFolder(string localPath, string remoteFolderId, out SyncRootIdentity root)
     {
         root = new SyncRootIdentity(localPath, 0);
+        if (_laterListUnavailable)
+        {
+            return LaterFoldersUnavailable;
+        }
 
         if (_backend is null)
         {
@@ -4701,26 +4706,32 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _folderProblems.Remove(folder.Id);
                 }
 
-                var integrity = _folderOptions.Integrity ?? new IntegrityCheckOptions();
-                _checkRate ??= new ReadRate(integrity.BytesPerSecond);
-                var check = new IntegrityCheck(
-                    folder.LocalPath,
-                    content!,
-                    integrity,
-                    () => engine.Status is not SyncStatus.Idle,
-                    finding => OnDamagedFile(folder.Id, finding),
-                    _loggerFactory.CreateLogger<IntegrityCheck>(),
-                    seen => ForgetDamagedFilesGone(folder.Id, seen),
-                    folder.LocalFolderId,
-                    _checkRate)
+                // Archive updates verify ambiguous files inside the engine listing (LateAdoption.CheckArchiveAsync).
+                // A concurrent background check could treat the very edit being archived as damage and hold its upload.
+                if (folder.Archive is null)
                 {
-                    Exclude = ExclusionsOf(folder),
-                    Progressed = OnChanged,
-                    Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
-                    ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,
-                };
-                _checks[folder.Id] = check;
-                check.Start();
+                    var integrity = _folderOptions.Integrity ?? new IntegrityCheckOptions();
+                    _checkRate ??= new ReadRate(integrity.BytesPerSecond);
+                    var check = new IntegrityCheck(
+                        folder.LocalPath,
+                        content!,
+                        integrity,
+                        () => engine.Status is not SyncStatus.Idle,
+                        finding => OnDamagedFile(folder.Id, finding),
+                        _loggerFactory.CreateLogger<IntegrityCheck>(),
+                        seen => ForgetDamagedFilesGone(folder.Id, seen),
+                        folder.LocalFolderId,
+                        _checkRate)
+                    {
+                        Exclude = ExclusionsOf(folder),
+                        Progressed = OnChanged,
+                        Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
+                        ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,
+                    };
+                    _checks[folder.Id] = check;
+                    check.Start();
+                }
+
                 if (folder.OnDemand)
                 {
                     QueueMount(folder);
@@ -6626,6 +6637,12 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private void SaveFolders(SyncFolderList folders)
     {
+        if (_laterListUnavailable && (folders.Folders.Any(f => f.HiddenFromEarlier)
+            || folders.Folders.ExceptBy(_folders.Folders.Select(f => f.Id), f => f.Id).Any()))
+        {
+            throw new ServiceException(LaterFoldersUnavailable);
+        }
+
         if (_foldersUnreadable)
         {
             // Not written over: what it holds is not known.
@@ -6775,7 +6792,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 if (_listingFailures.Count < ListingFailuresKept)
                 {
-                    _listingFailures.TryAdd((folderId, path), (DateTime.UtcNow, Failures.Describe(item.ErrorCode, item.ErrorMessage)));
+                    changed = _listingFailures.TryAdd((folderId, path), (DateTime.UtcNow, Failures.Describe(item.ErrorCode, item.ErrorMessage)));
                 }
             }
             else if (item.Status is SyncActivityItemStatus.Succeeded or SyncActivityItemStatus.Skipped)
@@ -6791,6 +6808,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>What a sync folder's engine cannot list or leaves out, in words for the user; null if nothing. Called under the lock.</summary>
+    // A one-shot archive would otherwise be allowed to finish before the normal grace period expires.
+    private bool ShowListingFailure(int folderId, DateTime since) =>
+        DateTime.UtcNow - since >= ListingFailureShownAfter || _folders.Folders.Any(f => f.Id == folderId && f.Archive is not null);
+
     private string? NotSyncedIn(int folderId)
     {
         var parts = new List<string>();
@@ -6815,7 +6836,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         var failing = _listingFailures
-            .Where(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
+            .Where(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
             .OrderBy(f => f.Key.Path, StringComparer.Ordinal)
             .ToList();
         if (failing.Count > 0)

@@ -542,13 +542,18 @@ public sealed class FolderSync : IAsyncDisposable
                 () => guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _folder.ComputerShare ?? _backend.ShareId)),
                 _folder.RemoteFolderId,
                 _folder.LocalPath,
-                (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
+                (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record)
+                    && (!watching.ReadOnly || record.Verified) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
                 _contentWitness,
                 _logger,
                 byContent: Encrypted is not null,
                 unrecorded: _backend.UnrecordedUploads,
                 seenBefore: id => records is not null && records.TryGet(id, out _),
-                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null) { Exclude = rules };
+                recordOf: id => records is not null && records.TryGet(id, out var record) && record.Verified ? record : null)
+            {
+                Exclude = rules,
+                VerifyArchive = watching.ReadOnly && !firstStart,
+            };
             late.Matched = (path, size, unchanged) => FileMatched?.Invoke(path, size, unchanged);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 

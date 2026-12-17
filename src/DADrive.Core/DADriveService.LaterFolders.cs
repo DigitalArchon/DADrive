@@ -17,6 +17,11 @@ public sealed partial class DADriveService
     /// <summary>The list of later folders could not be read with the others: not written over, and none of it synced.</summary>
     private bool _laterListUnavailable;
 
+    // Even a plain folder might overlap a missing pairing, or take its ID. Never start a new pairing
+    // with rules we cannot save, or let adding it dismiss the warning about the missing list.
+    private const string LaterFoldersUnavailable =
+        "DA Drive could not read all the sync folders. Check later-folders.json in DA Drive’s settings folder and restart DA Drive before adding a folder.";
+
     /// <summary>
     /// Reads the list of folders no earlier version may see, after the others, and moves into it any such folder the
     /// others still hold (written by a build before the list), with its engine records: each by one rename, and the lists
@@ -37,7 +42,7 @@ public sealed partial class DADriveService
 
         var incoming = saved?.Folders ?? [];
         var others = _folders.Folders.Where(f => !f.HiddenFromEarlier).ToList();
-        if (unreadable || (incoming.Count > 0 && (saved?.AccountId is null
+        if (unreadable || aside == _paths.LaterFoldersFile || (incoming.Count > 0 && (saved?.AccountId is null
             || (_folders.AccountId is { } owner && saved.AccountId != owner)
             || incoming.Any(f => others.Any(n => n.Id == f.Id || n.RemoteFolderId == f.RemoteFolderId)
                 || legacy.Any(old => old.Id == f.Id && old.RemoteFolderId != f.RemoteFolderId)))))

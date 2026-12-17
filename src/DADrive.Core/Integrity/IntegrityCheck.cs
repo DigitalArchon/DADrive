@@ -159,21 +159,23 @@ internal sealed class IntegrityCheck(
         Progressed?.Invoke();
     }
 
+    // The folder must not say it is up to date while the startup walk is still proving that.
+    private volatile bool _catchingUp;
+    public bool CatchingUp => _catchingUp;
+
     public void Start()
     {
+        _catchingUp = records.Count > 0;
         _running = Task.Run(() => RunAsync(_stopping.Token));
         _runningSoon = Task.Run(() => RunSoonAsync(_stopping.Token));
-        _catchingUp = Task.Run(() => CatchUp(_stopping.Token));
     }
-
-    private Task _catchingUp = Task.CompletedTask;
 
     /// <summary>
     /// When the folder starts syncing (DA Drive started, the folder resumed): what was written while nothing watched it.
     /// A file whose size and time are as recorded, but whose change time (which every write moves, and no program can
     /// set) is later than when it was last recorded or checked, may have been edited by a program that put the old time
-    /// back: sync never sees such an edit, and the next full pass may be a month away. It is looked at as a written one
-    /// is (<see cref="CheckSoon"/>), within half a minute (live-readiness review of 16 December). A change of its state
+    /// back: sync never sees such an edit, and the next full pass may be a month away. Read each such file as we reach it.
+    /// Queuing an entire tree for CheckSoon lost everything past its capacity. A change of state
     /// alone (a mark, a rename) moves the change time too: such a file is read once, and its record then says when.
     /// </summary>
     private void CatchUp(CancellationToken cancellationToken)
@@ -188,16 +190,24 @@ internal sealed class IntegrityCheck(
             foreach (var (path, stat) in FilesToCheck(device, static () => { }))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!records.TryGet(stat.Id, out var record) || !Same(record, stat)
-                    || !LinuxFs.TryChangeTimeAt(Libc.AT_FDCWD, path, out var changed))
+                if (!records.TryGet(stat.Id, out var record) || !Same(record, stat))
                 {
                     continue;
                 }
 
-                var seen = record.CheckedUtc > record.RecordedUtc ? record.CheckedUtc : record.RecordedUtc;
-                if (DateTime.UnixEpoch.AddTicks(changed.Seconds * TimeSpan.TicksPerSecond + changed.Nanoseconds / 100) > seen)
+                try
                 {
-                    CheckSoon(path);
+                    var seen = record.CheckedUtc > record.RecordedUtc ? record.CheckedUtc : record.RecordedUtc;
+                    if (LinuxFs.TryChangeTimeAt(Libc.AT_FDCWD, path, out var changed)
+                        && DateTime.UnixEpoch.AddTicks(changed.Seconds * TimeSpan.TicksPerSecond + changed.Nanoseconds / 100) > seen)
+                    {
+                        Check(path, cancellationToken);
+                    }
+                }
+                catch (IOException ex)
+                {
+                    // One inaccessible entry must not prevent the rest of the walk.
+                    logger.LogInformation("A file's change time could not be read: {ExceptionType}", ex.GetType().Name);
                 }
             }
         }
@@ -212,7 +222,9 @@ internal sealed class IntegrityCheck(
         }
     }
 
-    /// <summary>The most files waiting to be looked at after a write; more are left to the next full pass.</summary>
+    /// <summary>Excess live writes request a single walk once they have settled, without blocking the watcher.</summary>
+    private long? _overflow;
+
     private const int SoonKept = 2000;
 
     private readonly Dictionary<string, long> _soon = new(StringComparer.Ordinal);
@@ -231,6 +243,10 @@ internal sealed class IntegrityCheck(
             if (_soon.Count < SoonKept || _soon.ContainsKey(path))
             {
                 _soon[path] = Stopwatch.GetTimestamp();
+            }
+            else
+            {
+                _overflow = Stopwatch.GetTimestamp();
             }
         }
 
@@ -252,6 +268,11 @@ internal sealed class IntegrityCheck(
         var every = TimeSpan.FromMilliseconds(Math.Clamp(options.WrittenSettle.TotalMilliseconds / 4, 50, 5000));
         try
         {
+            if (_catchingUp)
+            {
+                FinishWalk();
+            }
+
             while (true)
             {
                 // With nothing written waiting, it rests until something is: looking every few seconds for nothing woke
@@ -259,7 +280,7 @@ internal sealed class IntegrityCheck(
                 bool none;
                 lock (_soon)
                 {
-                    none = _soon.Count == 0;
+                    none = _soon.Count == 0 && _overflow is null;
                 }
 
                 if (none)
@@ -275,6 +296,12 @@ internal sealed class IntegrityCheck(
                     foreach (var path in due)
                     {
                         _soon.Remove(path);
+                    }
+
+                    if (_overflow is { } at && Stopwatch.GetElapsedTime(at) >= options.WrittenSettle)
+                    {
+                        _overflow = null;
+                        _catchingUp = true;
                     }
                 }
 
@@ -299,11 +326,24 @@ internal sealed class IntegrityCheck(
                         // Gone, or not to be looked at: the next full pass says what there is to say.
                     }
                 }
+
+                if (_catchingUp)
+                {
+                    SayProgress(now: true);
+                    FinishWalk();
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Stopped.
+        }
+
+        void FinishWalk()
+        {
+            CatchUp(cancellationToken);
+            _catchingUp = false;
+            if (!cancellationToken.IsCancellationRequested) SayProgress(now: true);
         }
     }
 
@@ -312,7 +352,7 @@ internal sealed class IntegrityCheck(
         await _stopping.CancelAsync().ConfigureAwait(false);
         try
         {
-            await Task.WhenAll(_running, _runningSoon, _catchingUp).WaitAsync(StopLimit).ConfigureAwait(false);
+            await Task.WhenAll(_running, _runningSoon).WaitAsync(StopLimit).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -471,6 +511,7 @@ internal sealed class IntegrityCheck(
                 using var open = LinuxFs.OpenDirectory(Libc.AT_FDCWD, folder);
                 foreach (var name in LinuxFs.ReadNames(open))
                 {
+                    _stopping.Token.ThrowIfCancellationRequested();
                     try
                     {
                         if (LinuxFs.TryDescribeAt(open.Value, name, out var stat))
@@ -550,7 +591,7 @@ internal sealed class IntegrityCheck(
         if (!records.TryGet(stat.Id, out var record) || !Same(record, stat))
         {
             // No record yet, or an edit since the last one (which the engine uploads as usual): this is now the record.
-            records.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
+            records.Baseline(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
 
             return true;
         }

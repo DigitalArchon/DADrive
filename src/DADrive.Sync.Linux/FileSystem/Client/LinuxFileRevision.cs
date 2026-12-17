@@ -24,8 +24,8 @@ internal sealed class LinuxFileRevision : ISourceRevision
     private FdStream? _stream;
     private Stream? _streamView;
 
-    /// <summary>The witness was told of this file's content already (by <see cref="GetContentChecksumAsync"/>).</summary>
-    private int _witnessed;
+    // Kept on this revision only. A checksum request or even a whole read can end in a failed upload.
+    private ContentHashes? _transferred;
 
     public LinuxFileRevision(
         SafeFd file,
@@ -76,22 +76,23 @@ internal sealed class LinuxFileRevision : ISourceRevision
             {
                 var hashes = ComputeHashes(_file, _id, cancellationToken);
 
-                // Only for a file that stayed as it was while it was read: the hashes are then of the file on disk.
-                if (_contentWitness is not null && TryGetFileHasChanged(out var changed) && !changed && Interlocked.Exchange(ref _witnessed, 1) == 0)
-                {
-                    _contentWitness.Saw(_id, Size, LastWriteTimeUtc, hashes);
-                }
-
                 return new FileContentChecksum { Sha1 = hashes.Sha1 };
             },
             cancellationToken);
     }
 
-    /// <remarks>
-    /// Read through to its end, the content is witnessed as <see cref="GetContentChecksumAsync"/> does: an upload that
-    /// asks for no checksum (one into an encrypted folder, whose checksum is of the encrypted content) was otherwise never
-    /// recorded, and the file was then not known to be synced (sync-failure review of 6 December, items 58 and 46).
-    /// </remarks>
+    public void OnTransferCompleted()
+    {
+        if (_contentWitness is null) return;
+
+        // Some destinations never ask an empty stream for a byte.
+        var hashes = Size == 0 ? new ContentHashes(SHA256.HashData([]), SHA1.HashData([])) : _transferred;
+        if (hashes is not null)
+        {
+            _contentWitness.Saw(_id, Size, LastWriteTimeUtc, hashes);
+        }
+    }
+
     public Stream GetContentStream()
     {
         if (_streamView is not null)
@@ -180,6 +181,7 @@ internal sealed class LinuxFileRevision : ISourceRevision
                 return;
             }
 
+            revision._transferred = null;
             if (position == 0)
             {
                 _sha256.GetHashAndReset();
@@ -199,23 +201,17 @@ internal sealed class LinuxFileRevision : ISourceRevision
                 return;
             }
 
-            if (read.Length > 0)
-            {
-                _sha256.AppendData(read);
-                _sha1.AppendData(read);
-                _hashed += read.Length;
+            if (read.IsEmpty) return;
 
-                return;
-            }
+            _sha256.AppendData(read);
+            _sha1.AppendData(read);
+            _hashed += read.Length;
 
-            // The end: the whole file, if it is as long as it was, and did not change while it was read.
-            if (_hashed == revision.Size && revision.TryGetFileHasChanged(out var changed) && !changed
-                && revision._contentWitness is { } witness && Interlocked.Exchange(ref revision._witnessed, 1) == 0)
-            {
-                witness.Saw(revision._id, revision.Size, revision.LastWriteTimeUtc, new ContentHashes(_sha256.GetHashAndReset(), _sha1.GetHashAndReset()));
-            }
-
-            _broken = true;
+            // Hash the actual upload stream, including when a separate checksum was requested before
+            // the transfer. A destination may consume exactly Size bytes without asking for EOF.
+            revision._transferred = _hashed == revision.Size && revision.TryGetFileHasChanged(out var changed) && !changed
+                ? new ContentHashes(_sha256.GetHashAndReset(), _sha1.GetHashAndReset())
+                : null;
         }
     }
 

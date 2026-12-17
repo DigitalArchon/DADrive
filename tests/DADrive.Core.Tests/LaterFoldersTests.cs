@@ -105,4 +105,52 @@ public sealed class LaterFoldersTests : HostileServerTestsBase
             Assert.Equal(uploads, Uploads());
         }
     }
+
+    [Fact]
+    public async Task An_unreadable_list_blocks_relinking_and_new_pairs_until_a_restart_reads_the_original_rules()
+    {
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Work")).FullName;
+        var other = Directory.CreateDirectory(Drive.Folder.Combine("New")).FullName;
+        string remote;
+        string next;
+        await using (var first = await Drive.StartServiceAsync())
+        {
+            remote = await first.CreateDriveFolderAsync(first.DriveRoot()!, "Work", Ct);
+            next = await first.CreateDriveFolderAsync(first.DriveRoot()!, "New", Ct);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "private.log"), "private");
+            await first.AddFolderAsync(local, remote, "Work", Ct, exclusions: "*.log");
+            await Drive.WaitUntilAsync(() => first.GetState().Status == OverallStatus.UpToDate, "original ready");
+        }
+
+        var path = Drive.Paths.LaterFoldersFile;
+        var original = File.GetUnixFileMode(path);
+        var saved = File.ReadAllBytes(path);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            await using var service = await Drive.StartServiceAsync(signIn: false);
+            var warning = service.GetState().Problem;
+            Assert.NotNull(warning);
+            Assert.Empty(service.GetState().Folders);
+            await Assert.ThrowsAsync<ServiceException>(() => service.AddFolderAsync(local, remote, "Work", Ct, exclusions: "*.log\nprivate.txt"));
+            await Assert.ThrowsAsync<ServiceException>(() => service.AddFolderAsync(other, next, "New", Ct));
+            await Assert.ThrowsAsync<ServiceException>(() => service.AddFolderAsync(other, next, "New", Ct, exclusions: "*.log"));
+            await Assert.ThrowsAsync<ServiceException>(() => service.AddOnDemandFolderAsync(other, next, "New", Ct));
+            await Assert.ThrowsAsync<ServiceException>(() => service.ArchiveFolderAsync(new ArchiveRequest(other, "Box", ArchiveEncryption.None), Ct));
+            Assert.Empty(service.GetState().Folders);
+            Assert.Equal(warning, service.GetState().Problem);
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, original);
+        }
+
+        Assert.Equal(saved, File.ReadAllBytes(path));
+        await using var resumed = await Drive.StartServiceAsync(signIn: false);
+        Assert.Equal("*.log", Assert.Single(resumed.GetState().Folders).Exclusions);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "check.txt"), "check");
+        await Drive.WaitUntilAsync(async () => resumed.GetState().Status == OverallStatus.UpToDate && (await resumed.ListDriveAsync(remote, Ct)).Any(i => i.Name == "check.txt"), "caught up again");
+        Assert.DoesNotContain(await resumed.ListDriveAsync(remote, Ct), item => item.Name == "private.log");
+        await resumed.AddFolderAsync(other, next, "New", Ct);
+    }
 }

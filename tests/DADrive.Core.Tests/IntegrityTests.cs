@@ -690,6 +690,7 @@ public sealed class IntegrityTests : IDisposable
     private static void AssertRecorded(ContentRecords records, string path, byte[] content)
     {
         Assert.True(records.TryGet(TestFolder.IdOf(path), out var record), $"no record for {Path.GetFileName(path)}");
+        Assert.True(record.Verified);
         Assert.Equal(content.Length, record.Size);
         Assert.Equal(File.GetLastWriteTimeUtc(path), record.LastWriteTimeUtc);
         Assert.Equal(SHA256.HashData(content), record.Sha256);
@@ -699,4 +700,56 @@ public sealed class IntegrityTests : IDisposable
     /// <summary>Every 32-byte window of a file, to look for a hash stored in the clear.</summary>
     private static IEnumerable<byte[]> Chunks(byte[] bytes) =>
         Enumerable.Range(0, Math.Max(0, bytes.Length - 31)).Select(i => bytes[i..(i + 32)]);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_unconfirmed_edit_survives_discarding_downloads_or_a_new_Drive_version(bool discard)
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var source = _drive.Folder.Combine("note.txt");
+        await ProtonDriveHarness.WriteOldAsync(source, "data"u8.ToArray());
+        var transfer = service.StartUpload(source, remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status == ActivityStatus.Done), "file uploaded");
+        var shown = Directory.CreateDirectory(_drive.Folder.Combine("Shown")).FullName;
+        var folder = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        var stored = Path.Combine(_drive.Paths.OnDemandStoreOf(folder.Id), "note.txt");
+        var at = Path.Combine(shown, "note.txt");
+        await _drive.WaitUntilAsync(() => File.Exists(stored), "file arrived");
+        await service.SetAvailabilityAsync([at], "keep", Ct);
+        await _drive.WaitUntilAsync(() => File.ReadAllText(stored) == "data" && service.ContentRecordsOf(folder.Id)?.Count == 1, "verified local file");
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        if (discard) await service.WipeDamageRecordsAsync(Ct);
+        var time = File.GetLastWriteTimeUtc(stored);
+        File.WriteAllText(stored, "edit");
+        File.SetLastWriteTimeUtc(stored, time);
+        await service.SetFolderPausedAsync(folder.Id, false, Ct);
+        await _drive.WaitUntilAsync(() => service.ContentRecordsOf(folder.Id) != null, "resumed");
+        if (!discard)
+        {
+            await service.SetAvailabilityAsync([at], "free", Ct);
+            await using var other = await _drive.SignInAsync();
+            var file = Assert.Single(await other.Browser.ListAsync(remote, Ct));
+            await File.WriteAllTextAsync(source, "newer elsewhere", Ct);
+            await other.Browser.UploadNewVersionAsync(file.Id, source, null, Ct);
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced?.Contains("cannot confirm", StringComparison.Ordinal) == true
+                || new FileInfo(stored).Length != 4, "the newer version held");
+            Assert.Equal("edit", File.ReadAllText(stored));
+            var copy = _drive.Folder.Combine("read-back");
+            await other.Browser.DownloadAsync(file.Id, copy, null, Ct);
+            Assert.Equal("newer elsewhere", File.ReadAllText(copy));
+            return;
+        }
+
+        service.CheckForDamageNow(folder.Id);
+        await _drive.WaitUntilAsync(() => service.ContentRecordsOf(folder.Id)?.LastPassFinishedUtc != null, "recheck");
+        Assert.Empty(service.GetState().DamagedFiles!);
+        var records = service.ContentRecordsOf(folder.Id)!;
+        Assert.True(records.TryGet(TestFolder.IdOf(stored), out var baseline));
+        Assert.False(baseline.Verified);
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        await service.RemoveFolderAsync(folder.Id, Ct, keepFetched: false);
+        Assert.Equal("edit", File.ReadAllText(at));
+    }
 }

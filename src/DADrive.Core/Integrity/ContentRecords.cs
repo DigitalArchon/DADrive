@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace DADrive.Core.Integrity;
 
 /// <summary>What one local file held when DA Drive last saw its whole content, and when that was last checked.</summary>
-public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc, DateTime CheckedUtc);
+public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc, DateTime CheckedUtc, bool Verified);
 
 /// <summary>
 /// The content record of one sync folder: for each file (by its file ID, never its name), its size, time and hashes
@@ -28,10 +28,11 @@ public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] 
 /// </remarks>
 public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 {
-    private const byte FormatVersion = 3;
+    private const byte FormatVersion = 4;
     private const int OldHeaderSize = 1 + 8 + 8 + 4;
     private const int HeaderSize = OldHeaderSize + 8 + 4;
-    private const int EntrySize = (8 * 5) + 32 + 20;
+    private const int OldEntrySize = (8 * 5) + 32 + 20;
+    private const int EntrySize = OldEntrySize + 1;
     private static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(10);
 
     private readonly Dictionary<long, ContentRecord> _records;
@@ -131,12 +132,20 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     /// <summary>Deletes a folder's saved record (the folder is no longer synced).</summary>
     public static void Delete(SecretVault? vault, int folderId) => vault?.Delete(ItemName(folderId));
 
-    public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes)
+    /// <summary>A completed transfer or comparison established what Drive has.</summary>
+    public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes) =>
+        Record(fileId, size, lastWriteTimeUtc, hashes, verified: true);
+
+    /// <summary>A local check establishes a baseline for detecting damage. It cannot authorize discarding the file.</summary>
+    internal void Baseline(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes) =>
+        Record(fileId, size, lastWriteTimeUtc, hashes, verified: false);
+
+    private void Record(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes, bool verified)
     {
         lock (_lock)
         {
             var now = DateTime.UtcNow;
-            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, now, now);
+            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, now, now, verified);
             Changed();
         }
     }
@@ -206,17 +215,11 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// As synced: recorded with this size and time. A file with no record is not known to be synced: every file whose
-    /// content passed through DA Drive (uploaded, downloaded, found the same when a folder was added) has one, and so
-    /// does every file a full pass of the check has read. (One synced before these records existed, and not read by a
-    /// pass yet, is taken for not synced: its folder stays until the pass has read it.)
-    /// </summary>
     public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
-        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc;
+        RecordedContent(fileId, size, lastWriteTimeUtc) is not null;
 
     public (long RecordedTicks, byte[] Sha256)? RecordedContent(long fileId, long size, DateTime lastWriteTimeUtc) =>
-        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
+        TryGet(fileId, out var record) && record.Verified && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc
             ? (record.RecordedUtc.Ticks, record.Sha256) : null;
 
     public bool TryGet(long fileId, out ContentRecord record)
@@ -280,10 +283,12 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     }
 
     // Layout: version, pass started (ticks, 0 for none), last pass finished (ticks, 0 for none), count; then per
-    // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20). All little-endian.
+    // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20), verified (1). All little-endian.
+    // Versions 2 and 3 cannot distinguish a local baseline or an unfinished upload from a verified transfer.
+    // Keep their hashes for damage detection, but require fresh evidence before letting go of a local copy.
     private static (Dictionary<long, ContentRecord>, DateTime?, DateTime?, DateTime?, int) Parse(byte[] bytes)
     {
-        if (bytes.Length < OldHeaderSize || bytes[0] is not (2 or FormatVersion))
+        if (bytes.Length < OldHeaderSize || bytes[0] is not (2 or 3 or FormatVersion))
         {
             throw new FormatException("Unknown content record format");
         }
@@ -292,22 +297,24 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         var lastPassFinished = Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(9)));
         var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(17));
         var headerSize = bytes[0] == 2 ? OldHeaderSize : HeaderSize;
-        if (count < 0 || bytes.Length != headerSize + ((long)count * EntrySize))
+        var entrySize = bytes[0] == FormatVersion ? EntrySize : OldEntrySize;
+        if (count < 0 || bytes.Length != headerSize + ((long)count * entrySize))
         {
             throw new FormatException("Content record cut short");
         }
 
         var records = new Dictionary<long, ContentRecord>(count);
-        for (var offset = headerSize; offset < bytes.Length; offset += EntrySize)
+        for (var offset = headerSize; offset < bytes.Length; offset += entrySize)
         {
-            var entry = bytes.AsSpan(offset, EntrySize);
+            var entry = bytes.AsSpan(offset, entrySize);
             records[BinaryPrimitives.ReadInt64LittleEndian(entry)] = new ContentRecord(
                 BinaryPrimitives.ReadInt64LittleEndian(entry[8..]),
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[16..]), DateTimeKind.Utc),
                 entry.Slice(40, 32).ToArray(),
                 entry.Slice(72, 20).ToArray(),
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[24..]), DateTimeKind.Utc),
-                new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc));
+                new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc),
+                entrySize == EntrySize && entry[OldEntrySize] == 1);
         }
 
         // Old records keep every checksum and their schedule. Only the new format tells a complete pass from an
@@ -342,6 +349,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             BinaryPrimitives.WriteInt64LittleEndian(entry[32..], record.CheckedUtc.Ticks);
             record.Sha256.CopyTo(entry.Slice(40, 32));
             record.Sha1.CopyTo(entry.Slice(72, 20));
+            entry[OldEntrySize] = record.Verified ? (byte)1 : (byte)0;
             offset += EntrySize;
         }
 

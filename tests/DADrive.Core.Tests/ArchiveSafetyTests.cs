@@ -203,4 +203,55 @@ public sealed class ArchiveSafetyTests : EncryptedFolderSyncBase
         Assert.Contains(await a.ListDriveAsync(card.RemoteFolderId, Ct), item => item.Name == "private-document.txt");
         Assert.True(Card(a).Paused);
     }
+
+    [Theory]
+    [InlineData(ArchiveEncryption.None, true)]
+    [InlineData(ArchiveEncryption.DriveCode, true)]
+    [InlineData(ArchiveEncryption.None, false)]
+    public async Task Archive_update_downloads_the_new_contents_even_with_the_original_size_and_time(ArchiveEncryption mode, bool resetTime)
+    {
+        A.Integrity = new DADrive.Core.Integrity.IntegrityCheckOptions();
+        await using var a = await A.StartServiceAsync();
+        if (mode == ArchiveEncryption.DriveCode) await a.CreateCodeAsync(Ct);
+        var local = await MakeAsync();
+        var card = await RunAsync(a, local, mode);
+        var path = Path.Combine(local, "private-document.txt");
+        var time = File.GetLastWriteTimeUtc(path);
+        await File.WriteAllTextAsync(path, "new", Ct);
+        File.SetLastWriteTimeUtc(path, resetTime ? time : time.AddSeconds(12));
+        await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+        await A.WaitUntilAsync(() => Card(a).Paused && Card(a).Archive!.DoneUtc > card.Archive!.DoneUtc, "updated");
+        var into = Directory.CreateDirectory(A.Folder.Combine("Downloads")).FullName;
+        var transfer = a.StartDownloadFolder(card.RemoteFolderId, "Box", into);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == transfer).Status == ActivityStatus.Done, "downloaded");
+        var downloaded = Path.Combine(into, "Box", "private-document.txt");
+        Assert.Equal("new", await File.ReadAllTextAsync(downloaded, Ct));
+        Assert.Equal("new", await File.ReadAllTextAsync(path, Ct));
+        Assert.Equal(resetTime ? time : time.AddSeconds(12), File.GetLastWriteTimeUtc(path));
+        Assert.Null(Card(a).NotSynced);
+        Assert.Equal(0, a.GetState().DamagedFileCount);
+    }
+
+    [Fact]
+    public async Task An_update_that_cannot_check_the_previous_file_keeps_the_previous_completion_date()
+    {
+        await using var a = await A.StartServiceAsync();
+        var local = await MakeAsync();
+        var card = await RunAsync(a, local);
+        var path = Path.Combine(local, "private-document.txt");
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+            await A.WaitUntilAsync(() => Card(a).Paused || Card(a).Status is FolderStatus.Failed or FolderStatus.Incomplete,
+                () => $"the unreadable file held the update, now {Card(a)}");
+            Assert.False(Card(a).Paused);
+            Assert.Equal(card.Archive!.DoneUtc, Card(a).Archive!.DoneUtc);
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, mode);
+        }
+    }
 }

@@ -1,0 +1,41 @@
+# DA Drive: only a completed transfer can vouch for the bytes read from the local file.
+#
+# Reading the source (even to the end) can be followed by a failed or cancelled upload. Give that exact
+# source revision the receipt after FinishAsync succeeds. Other sources need do nothing. When updating
+# the engine, keep this hook until it supplies an equivalent per-revision completion notification.
+# LinuxFileSystemClientTests, IntegrityTests and OnDemandTests exercise the boundary and its consumers.
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/ISourceRevision.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/ISourceRevision.cs
+@@ -9,4 +9,10 @@
+     Task<FileContentChecksum> GetContentChecksumAsync(CancellationToken cancellationToken);
+     Stream GetContentStream();
++
++    /// <summary>DA Drive: called after the destination has committed the content. Must not throw.</summary>
++    void OnTransferCompleted()
++    {
++    }
++
+     Task CheckReadabilityAsync(CancellationToken cancellationToken);
+     Task CopyContentToAsync(Stream destination, CancellationToken cancellationToken);
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/ExecutionStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/ExecutionStep.cs
+@@ -160,5 +160,8 @@
+             await sourceRevision.CopyContentToAsync(destinationRevision, expectedChecksum, linkedCancellationToken).ConfigureAwait(false);
+-
++
+-            return await FinalizeAsync(expectedChecksum, destinationRevision, updateDetection, linkedCancellationToken).ConfigureAwait(false);
++            var result = await FinalizeAsync(expectedChecksum, destinationRevision, updateDetection, linkedCancellationToken).ConfigureAwait(false);
++            sourceRevision.OnTransferCompleted();
++
++            return result;
+         }
+         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && linkedCancellationToken.IsCancellationRequested)
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/TransferAbortionCapableFileSystemClientDecorator.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/TransferAbortionCapableFileSystemClientDecorator.cs
+@@ -113,2 +113,4 @@
+-
++
++        public void OnTransferCompleted() => _decoratedInstance.OnTransferCompleted();
++
+         public Stream GetContentStream()

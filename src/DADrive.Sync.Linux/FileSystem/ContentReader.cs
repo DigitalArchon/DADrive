@@ -57,6 +57,7 @@ internal static class ContentReader
             // As large as the file, up to a megabyte: a megabyte taken for every small file stays with the pool,
             // one for every thread that ever read a file.
             var chunk = (int)Math.Clamp(before.Size, 4096, ChunkSize);
+            var changeTime = LinuxFs.ChangeTime(file.Value);
             var buffer = ArrayPool<byte>.Shared.Rent(chunk);
             try
             {
@@ -103,7 +104,8 @@ internal static class ContentReader
                 }
 
                 var after = LinuxFs.Describe(file);
-                if (after.Size != before.Size || after.LastWriteTimeUtc != before.LastWriteTimeUtc || offset != before.Size)
+                if (after.Size != before.Size || after.LastWriteTimeUtc != before.LastWriteTimeUtc || offset != before.Size
+                    || LinuxFs.ChangeTime(file.Value) != changeTime)
                 {
                     return new ContentReading(ReadOutcome.Changed, after, null);
                 }

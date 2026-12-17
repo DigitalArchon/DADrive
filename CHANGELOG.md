@@ -130,7 +130,13 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   demand, **Free up space**, and stopping the folder without keeping its downloads, took a file for the version on your
   Drive by its size and time alone; a program that puts the time back after an edit (`touch -r`, `cp -p`, `rsync -t`,
   an archive unpacked) made its edit look synced, and the only copy was emptied or deleted. The content is now read and
-  compared with the version on your Drive first, and kept if it differs. (Trimming the download cache already did so.)
+  compared with a verified Drive copy first. A newer Drive version arriving during **Free up space** must pass
+  the same check. A local damage check, an unfinished upload or a checksum saved by an older build cannot
+  authorize discarding the file.
+- **New pairings could lose their exclusions after a restart.** If the list of folders with exclusions or
+  Proton Computers cannot be read, DA Drive keeps the warning and blocks new pairings until it can read the list.
+- **Archive updates could miss edits that preserved file size and write time.** DA Drive now compares the
+  contents during an update and keeps the previous completion date if it cannot verify a file.
 - **A file copied into a sync folder could be kept twice on a busy computer.** A file copied in that is the same as
   the Drive's file of its name is recognised as that file once the copy has left it alone. That moment was judged by
   the last word of the folder's watcher, which comes through a queue; on a busy computer the word of the copy's last
@@ -140,7 +146,8 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 - **An edit with its time put back, made while a folder was paused or DA Drive was not running, stayed unsynced
   unsaid**, until the damage check's next monthly pass: sync goes by size and time, and the check heard only of writes
   it saw. When a folder starts syncing, the check now looks at each file whose change time moved since it was last
-  read; such an edit is said within moments, and **Keep this version** sends it up.
+  read. It checks every candidate even when more than 2,000 files changed, and the folder stays busy until
+  the check finishes. Choose **Keep this version** to upload an intentional edit.
 - **Renaming a file on your Drive only to a temporary file's name sent it to the Drive's trash.** In a folder with files
   on demand without rules, renaming such a file to a name sync leaves out by itself (`report.tmp`, `film.part`) went
   ahead: its Drive copy went to the Drive's trash, and what stayed could not be opened. It is now refused, as a rename

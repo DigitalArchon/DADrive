@@ -738,6 +738,11 @@ public sealed partial class DADriveService
         if (remoteFolderId == Methods.Computers) throw new ServiceException("Choose a folder inside a computer.");
         exclusions = FolderRules.Normalize(exclusions);
         ThrowIfOtherAccount();
+        if (_laterListUnavailable)
+        {
+            throw new ServiceException(LaterFoldersUnavailable);
+        }
+
         if (MountTable.FindFuse3() is null)
         {
             throw new ServiceException("Folders with files on demand need fusermount3: install your distribution's fuse3 package first.");

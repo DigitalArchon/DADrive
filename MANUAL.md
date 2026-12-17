@@ -214,6 +214,11 @@ items left out by your rules. Each excluded folder counts once, including its co
 The same rules apply to both sides of this sync pair. A match is outside sync,
 including everything inside an excluded directory.
 
+If DA Drive cannot read the list of folders with exclusions or Proton Computers, it
+keeps those folders offline. It also blocks new pairings and archives until it can
+check for overlaps and save the rules. Restore access to the settings file named in
+the warning and restart DA Drive.
+
 When you move or rename a folder that **stays in sync**, DA Drive checks its
 contents against their new paths on both sides. Items that now match an
 exclusion keep their existing copies here and on Drive. Further changes to
@@ -468,6 +473,10 @@ on this computer, stays the default.
   on the command line. Open files and local changes stay here: before a file's space
   is freed, it is read and compared with the version on your Drive, so an edit whose
   size and time a program put back (as `touch -r` or `cp -p` do) is kept too.
+  This check also applies if a newer Drive version arrives while space is being freed,
+  or you stop syncing and choose to discard downloads. Older checksum records and
+  checksums rebuilt locally cannot prove that Drive has the file. DA Drive keeps the
+  local copy until a transfer or a comparison with Drive confirms the contents.
 - **Download cache per folder (GiB)** in Settings sets an optional target for each folder
   with files on demand. Zero turns it off. To keep a file available offline regardless of
   the target, choose **Keep on this computer**. A file larger than the target may need
@@ -1185,7 +1194,10 @@ Each archive made on this computer has a card:
   since the last update is removed from the archive too** (to your Drive's trash, where it can
   be put back for a while), so the archive becomes a mirror of the folder, a file you deleted
   here on purpose included. Removing many items at once is held for your answer, as in a sync
-  folder. If you decline a removal, the update stays open and other files can still go up.
+  folder. DA Drive reads files whose size and write time still match the previous
+  archive to check for edits that preserved both. This can take time on a large
+  archive. The source stays read-only and the date advances only when the update finishes.
+  If you decline a removal, the update stays open and other files can still go up.
   Choose **Ask again** on the card to review the removal. For an archive whose own key is
   not kept, **Update…** asks for its code as well.
 - **Download…** puts a copy of the archive as it is on the Drive into a folder you choose
@@ -1942,7 +1954,9 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   folder is busy syncing or the computer is on battery (a battery that is discharging, however
   the computer is charged), and picks up where it left off after a restart. It looks at what
   sync looks at: not through links, not into other disks or btrfs subvolumes, not at
-  temporary files.
+  temporary files. When syncing starts or resumes, DA Drive also checks files whose
+  system change time advanced while their size and write time stayed the same. The
+  folder stays busy until this check finishes.
 - **You can check a folder now.** Each folder's card on the Folders page says when it was last
   checked, and has **Check for damage now**. That reads every file of the folder at once, at
   full speed and on battery too (syncing still comes first), and the card counts the files read
@@ -2892,6 +2906,8 @@ in numbers. It names no files, no folders and not your account.
       as damaged, or still being written): only the kind of failure was passed on.
   44. telling DA Drive the names it makes for the copies it keeps (a name clash, a delete
       conflict), so that the copies can be listed from what it did.
+  45. confirming a transfer to the exact file revision that supplied the bytes once
+      the destination has committed them. A failed upload cannot authorize deleting a local copy.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;

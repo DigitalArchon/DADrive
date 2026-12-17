@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using DADrive.Core.Integrity;
+using DADrive.Secrets;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -403,5 +404,92 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
             Assert.True(start.Elapsed < Wait, "no pass finished");
             await Task.Delay(50, Ct);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Startup_checks_every_candidate_even_beyond_the_live_write_queue_capacity(bool changeAll)
+    {
+        const int count = 2050;
+        Files("a", count);
+        await StartAndWaitForRecordsAsync(count);
+        await _check!.DisposeAsync();
+        var paths = Directory.GetFiles(Path.Combine(Root, "a"));
+        foreach (var path in paths)
+        {
+            if (changeAll || path == paths[^1])
+            {
+                var time = File.GetLastWriteTimeUtc(path);
+                var bytes = File.ReadAllBytes(path);
+                bytes[0] ^= 1;
+                File.WriteAllBytes(path, bytes);
+                File.SetLastWriteTimeUtc(path, time);
+            }
+
+            // Permissions also advance ctime. The one real change may be anywhere in the walk.
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        var found = new HashSet<string>();
+        var lastPass = _records.LastPassFinishedUtc;
+        _check = new IntegrityCheck(Root, _records, new IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1) },
+            () => false, finding => found.Add(finding.Path), NullLogger.Instance, rootId: TestFolder.IdOf(Root));
+        _check.Start();
+        await UntilAsync(() => !_check.CatchingUp, "startup checks finished");
+        Assert.Equal(lastPass, _records.LastPassFinishedUtc);
+        Assert.Equal(changeAll ? count : 1, found.Count);
+        Assert.Contains(paths[^1], found);
+    }
+
+    [Fact]
+    public async Task A_local_baseline_and_an_older_record_stay_unverified_across_saves()
+    {
+        var vault = await SecretVault.OpenAsync(new MemoryKeyring(), _folder.Combine("vault"), NullLogger.Instance, Ct);
+        var time = DateTime.UtcNow;
+        var records = ContentRecords.Open(vault, 1, NullLogger.Instance);
+        records.Saw(1, 4, time, new(new byte[32], new byte[20]));
+        await records.SaveAsync(Ct);
+
+        // Version 3 had identical entries except for the final byte giving their origin.
+        var old = vault.Read(ContentRecords.ItemName(1))![..^1];
+        old[0] = 3;
+        vault.Write(ContentRecords.ItemName(1), old);
+        await records.DisposeAsync();
+        records = ContentRecords.Open(vault, 1, NullLogger.Instance);
+        records.Baseline(2, 4, time, new(new byte[32], new byte[20]));
+        records.Checked(2);
+        records.Saw(3, 4, time, new(new byte[32], new byte[20]));
+        await records.DisposeAsync();
+
+        await using var saved = ContentRecords.Open(vault, 1, NullLogger.Instance);
+        Assert.Equal(3, saved.Count);
+        Assert.Null(saved.RecordedContent(1, 4, time));
+        Assert.Null(saved.RecordedContent(2, 4, time));
+        Assert.NotNull(saved.RecordedContent(3, 4, time));
+    }
+
+    [Fact]
+    public async Task A_write_beyond_the_queue_capacity_is_checked_when_the_burst_settles()
+    {
+        Files("a", 1);
+        await StartAndWaitForRecordsAsync(1);
+        await _check!.DisposeAsync();
+        var found = new TaskCompletionSource<IntegrityFinding>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _check = new IntegrityCheck(Root, _records,
+            new IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1), WrittenSettle = TimeSpan.FromMilliseconds(300) },
+            () => false, finding => found.TrySetResult(finding), NullLogger.Instance, rootId: TestFolder.IdOf(Root));
+        _check.Start();
+        await UntilAsync(() => !_check.CatchingUp, "startup checks finished");
+
+        var path = Directory.GetFiles(Path.Combine(Root, "a")).Single();
+        var time = File.GetLastWriteTimeUtc(path);
+        var bytes = File.ReadAllBytes(path);
+        bytes[0] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        File.SetLastWriteTimeUtc(path, time);
+        for (var i = 0; i < 2000; i++) _check.CheckSoon(Path.Combine(Root, $"gone-{i}"));
+        _check.CheckSoon(path);
+        Assert.Equal(path, (await found.Task.WaitAsync(Wait, Ct)).Path);
     }
 }

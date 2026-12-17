@@ -809,6 +809,9 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         using (var revision = await client.OpenFileForReadingAsync(Known(await client.GetInfoAsync(FileAt(In("up.bin")), Ct), In("up.bin")), Ct))
         {
             Assert.Equal(SHA1.HashData(up), (await revision.GetContentChecksumAsync(Ct)).Sha1!.Value.ToArray());
+            await revision.CopyContentToAsync(Stream.Null, Ct);
+            Assert.Empty(witness.Seen);
+            revision.OnTransferCompleted();
         }
 
         // Written from a download: recorded under the file's final ID, with the time it was given.
