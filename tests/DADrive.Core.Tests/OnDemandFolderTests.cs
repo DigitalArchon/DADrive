@@ -281,9 +281,12 @@ public sealed class OnDemandFolderTests : IDisposable
             await _drive.WaitUntilAsync(
                 () => service.GetState().Folders.Single().NotSynced?.Contains("A file here is not synced yet: log.txt is open for writing in a program, and goes up once the program closes it, or now with Upload now.", StringComparison.Ordinal) == true,
                 () => $"the file named as waiting for its program (the folder says: {service.GetState().Folders.Single().NotSynced})");
+
+            // The engine tries the file again now and then, and the folder is Syncing while it does: Incomplete between.
+            // Read once, the status was caught during a try (the full run for 1.3.0-beta.1, under load).
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Incomplete, "the folder incomplete between the engine's tries");
             var folder = service.GetState().Folders.Single();
             Assert.DoesNotContain("does not allow", folder.NotSynced, StringComparison.Ordinal);
-            Assert.Equal(FolderStatus.Incomplete, folder.Status);
             Assert.Equal("first line\n".Length, (await service.ListDriveAsync(remote, Ct)).Single().Size);
         }
         finally
