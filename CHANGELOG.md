@@ -133,6 +133,9 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
   compared with a verified Drive copy first. A newer Drive version arriving during **Free up space** must pass
   the same check. A local damage check, an unfinished upload or a checksum saved by an older build cannot
   authorize discarding the file.
+- **Conflicting folder renames could separate a file from its Drive history.** If the local name alone
+  matched an exclusion for a file inside, DA Drive could send the original to the trash and upload a new
+  copy. It now waits for the folder's final path and keeps the original file and its versions together.
 - **New pairings could lose their exclusions after a restart.** If the list of folders with exclusions or
   Proton Computers cannot be read, DA Drive keeps the warning and blocks new pairings until it can read the list.
 - **Archive updates could miss edits that preserved file size and write time.** DA Drive now compares the

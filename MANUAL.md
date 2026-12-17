@@ -227,12 +227,10 @@ desktop notification. Items that the rules now include start syncing.
 For example, with `/old/drafts/` and `/new/cache/` excluded, renaming `old` to
 `new` starts syncing `drafts` and leaves both copies of `cache` in place.
 
-**A known issue:** if one folder is renamed one way here and another way on your Drive
-before DA Drive syncs either (while syncing is paused, say), and a rule leaves a file in it
-out under the name given here, the Drive's name wins, and that file's Drive copy can go to
-your Drive's trash and be uploaded again as a new file, without its earlier versions. Its
-content is kept, here and in the trash. Until it is fixed, rename a folder
-with rules in it on one side only.
+If you rename the same folder differently here and on Drive while sync is paused,
+the Drive name wins. DA Drive checks the files inside against that final path.
+A rule that matched only the temporary local name no longer sends the original
+Drive file to the trash or separates it from its earlier versions.
 
 Moving a synced item **itself** to an excluded name can remove its old copy
 from the other side. Keep separate backups.
@@ -2908,6 +2906,8 @@ in numbers. It names no files, no folders and not your account.
       conflict), so that the copies can be listed from what it did.
   45. confirming a transfer to the exact file revision that supplied the bytes once
       the destination has committed them. A failed upload cannot authorize deleting a local copy.
+  46. waiting for both sides to agree on a moved folder's path before excluding
+      its contents under a new local name.
 
   Fifteen patches go to Proton's SDK:
   1. refusing items, and shares, whose signatures fail;
