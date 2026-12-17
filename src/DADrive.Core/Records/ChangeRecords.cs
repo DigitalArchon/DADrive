@@ -860,11 +860,12 @@ internal sealed class ChangeRecords
         }
     }
 
-    public bool NeedsListing(int folderId)
+    /// <param name="includeUnowned">Count those of older state, which says no folder (not for an archive, never compared).</param>
+    public bool NeedsListing(int folderId, bool includeUnowned = true)
     {
         lock (_lock)
         {
-            return _releasing.Values.Any(r => r.NeedsListing && (r.FolderId == folderId || r.FolderId == 0));
+            return _releasing.Values.Any(r => r.NeedsListing && (r.FolderId == folderId || (includeUnowned && r.FolderId == 0)));
         }
     }
 

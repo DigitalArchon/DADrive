@@ -2810,7 +2810,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// not said of it. What is left out by design (links, other disks, temporary files) does not count. Called under the lock.
     /// </summary>
     private bool IsIncomplete(int folderId) =>
-        _records?.NeedsListing(folderId) == true
+        NeedsListing(folderId)
         || _failing.Describe(folderId) is not null
         || WaitingForWritersIn(folderId) is not null
         || _listingFailures.Any(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
@@ -5891,13 +5891,23 @@ public sealed partial class DADriveService : IAsyncDisposable
             lock (_lock)
             {
                 if (!ReferenceEquals(records, _records)) return;
-                possibleOwners = [.. _folders.Folders.Select(f => f.Id)];
+
+                // An archive is never compared with the Drive: one counted among the owners of a change from older
+                // state, which says no folder, kept it waiting for good (review of f7db3f5).
+                possibleOwners = [.. _folders.Folders.Where(f => f.Archive is null).Select(f => f.Id)];
             }
 
             records.Listed(waiting, possibleOwners);
             OnChanged();
         };
     }
+
+    /// <summary>
+    /// Whether a sync folder is to be compared with the Drive for a change that never reached it. A change from older
+    /// state says no folder: it is not asked of an archive, which cannot be compared. Called under the lock.
+    /// </summary>
+    private bool NeedsListing(int folderId) =>
+        _records?.NeedsListing(folderId, includeUnowned: _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.Archive is null) == true;
 
     // A folder goes to Trash as a unit. Keep unresolved damage in place, including a replacement
     // under the same name, until the user can choose Restore or Keep.
@@ -6852,7 +6862,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? NotSyncedIn(int folderId)
     {
         var parts = new List<string>();
-        if (_records?.NeedsListing(folderId) == true)
+        if (NeedsListing(folderId))
         {
             parts.Add("A change accepted by change records has not reached this folder. Choose Compare with the Drive to check the folder again.");
         }

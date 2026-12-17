@@ -672,6 +672,29 @@ public sealed class ChangeRecordsTests
         Assert.Empty(restored.PendingReleases);
     }
 
+    [Fact]
+    public void A_pending_change_from_format_two_is_not_asked_of_an_archive()
+    {
+        var records = New();
+        records.Hold("one", 2, Seen("one", "root", "a", "v1"), "a");
+        records.Accept(IdKey.Of("one"));
+        var earlier = records.Serialize()[..^sizeof(int)];
+        earlier[0] = 2;
+
+        var restored = New();
+        restored.Restore(earlier);
+        restored.WaitForListing("one");
+
+        // Folder 3 is an archive, which is never compared: the warning is not shown on it, and the sync folders'
+        // comparisons are all it waits for.
+        Assert.True(restored.NeedsListing(3));
+        Assert.False(restored.NeedsListing(3, includeUnowned: false));
+        restored.Listed(restored.WaitingForListing(1), [1, 2]);
+        Assert.True(restored.NeedsListing(2));
+        restored.Listed(restored.WaitingForListing(2), [1, 2]);
+        Assert.Empty(restored.PendingReleases);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

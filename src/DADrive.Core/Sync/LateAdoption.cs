@@ -647,8 +647,13 @@ internal sealed class LateAdoption : IDisposable
                 return (Finding.NewHere, 0);
             }
 
+            // No signed digest to compare with (an old upload, or a server that leaves it out). A file whose Drive link
+            // moved is compared with that link's content, fetched as in an encrypted folder: refused instead, the
+            // engine's listing of its folder failed every minute, so nothing in that folder synced and a rename made on
+            // another computer never arrived (review of f7db3f5).
+            var fetch = !_byContent && counterpart.Sha1Digest is not { Length: > 0 };
             if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory()
-                || (!_byContent && counterpart.Sha1Digest is not { Length: > 0 }))
+                || (fetch && !checkingMove))
             {
                 return (checkingMove ? Finding.MoveUnverified : Finding.None, 0);
             }
@@ -669,13 +674,15 @@ internal sealed class LateAdoption : IDisposable
                 return earlier == 0 ? await ChangedHereAsync(relativePath, id, size, lastWriteTimeUtc, remoteId, revision, both.Token).ConfigureAwait(false) : (Finding.Same, earlier);
             }
 
-            if (size < counterpart.Size)
+            // Without its signed details the Drive gives no plain size to go by (the size of what is stored, larger): only
+            // the content tells. Gone by it, an edit made here to such a file stayed here when the file moved.
+            if (!fetch && size < counterpart.Size)
             {
                 return (Finding.Shorter, 0);
             }
 
             // Recorded meanwhile (a file this computer has just downloaded): known to the engine.
-            if (size != counterpart.Size || _known(id, size, lastWriteTimeUtc))
+            if ((!fetch && size != counterpart.Size) || _known(id, size, lastWriteTimeUtc))
             {
                 return AdoptedVersion(id, size, lastWriteTimeUtc) is var meanwhile and not 0 ? (Finding.Same, meanwhile) : (Finding.None, 0);
             }
@@ -686,7 +693,7 @@ internal sealed class LateAdoption : IDisposable
             {
                 if (!_comparing.TryGetValue(key, out comparing!))
                 {
-                    comparing = CompareAsync(relativePath, id, size, lastWriteTimeUtc, counterpart, key);
+                    comparing = CompareAsync(relativePath, id, size, lastWriteTimeUtc, counterpart, key, fetch);
                     _comparing[key] = comparing;
                 }
             }
@@ -694,8 +701,12 @@ internal sealed class LateAdoption : IDisposable
             try
             {
                 var compared = await comparing.WaitAsync(both.Token).ConfigureAwait(false);
-                // A failed read cannot establish that the engine may safely move the old bytes.
-                if (checkingMove && compared.Finding is Finding.NotTold or Finding.None)
+
+                // Caught changing as it was read, or the Drive did not answer: that cannot establish that the engine may
+                // safely move the old bytes, and it passes: compared again. A file here that cannot be read at all is
+                // left to the engine, as any unreadable file is (its bytes cannot go up either): held back instead, it
+                // stopped the listing of its whole folder for good (review of f7db3f5).
+                if (checkingMove && compared.Finding == Finding.NotTold)
                 {
                     return (Finding.MoveUnverified, 0);
                 }
@@ -766,8 +777,10 @@ internal sealed class LateAdoption : IDisposable
     }
 
     /// <summary>Reads the file here whole and compares it with the Drive's file: once for each file as it is and Drive version.</summary>
+    /// <param name="fetch">Fetch the Drive's content to compare with when it has no signed digest, as in an encrypted folder.</param>
     private async Task<(Finding Finding, long Version)> CompareAsync(
-        string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> counterpart, (long Id, long Size, long Ticks, string RemoteId, string Revision) key)
+        string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> counterpart, (long Id, long Size, long Ticks, string RemoteId, string Revision) key,
+        bool fetch = false)
     {
         await Task.Yield();
         var (_, _, _, remoteId, revision) = key;
@@ -775,10 +788,23 @@ internal sealed class LateAdoption : IDisposable
         try
         {
             var path = Path.Combine(_localRoot, relativePath);
-            var reading = await Task.Run(() => Reader(path, token), token).ConfigureAwait(false);
+            ContentReading reading;
+            try
+            {
+                reading = await Task.Run(() => Reader(path, token), token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Not to be opened here (no permission, say): as one the disk cannot read, left to the engine, which says
+                // so. Taken for "not told", it was compared again for good.
+                _logger.LogDebug("A file here could not be read to be compared with the Drive's: {ExceptionType}", ex.GetType().Name);
+
+                return (Finding.None, 0);
+            }
+
             var whole = reading is { Outcome: ReadOutcome.Read, Hashes: not null } && reading.Stat.Id == id && reading.Stat.Size == size;
             var digest = counterpart.Sha1Digest is { Length: > 0 } signed ? signed
-                : whole && _byContent ? await DrivesSha1Async(counterpart, token).ConfigureAwait(false)
+                : whole && (_byContent || fetch) ? await DrivesSha1Async(counterpart, token).ConfigureAwait(false)
                 : null;
             var same = whole && digest is not null && string.Equals(Convert.ToHexString(reading.Hashes!.Sha1), digest, StringComparison.OrdinalIgnoreCase);
             var version = same ? Adoption.VersionOf(remoteId, revision) : 0;
