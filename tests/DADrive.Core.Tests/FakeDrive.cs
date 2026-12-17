@@ -89,7 +89,13 @@ internal sealed partial class FakeDrive
     public IEnumerable<Node> ChildrenOf(string parentId) => _order.Where(n => n.ParentId == parentId && n.State == LinkState.Active);
 
     /// <summary>The stored bytes of a block or thumbnail, as uploaded.</summary>
-    public byte[] Blob(string blobId) => _blobs[blobId];
+    public byte[] Blob(string blobId)
+    {
+        lock (_serverLock)
+        {
+            return _blobs[blobId];
+        }
+    }
 
     /// <summary>
     /// Keeps stored blocks in files in this folder instead of in memory: a test at the size of a real Drive would not
@@ -101,7 +107,19 @@ internal sealed partial class FakeDrive
         set => _blobs.Directory = value;
     }
 
-    public void ReplaceBlob(string blobId, byte[] bytes) => _blobs[blobId] = bytes;
+    /// <summary>
+    /// Stores a block, from the test's own thread, under the lock the requests are answered under: a file planted
+    /// while the service uploaded one wrote the store's index of blocks at the same moment as the upload, which lost
+    /// the uploaded block, and the upload's commit failed (ChangeRecordsOnlyLookingTests, once on CachyOS, review of
+    /// f7db3f5's fix: the record file's upload paused for a minute, and the accepted change waited behind it).
+    /// </summary>
+    public void ReplaceBlob(string blobId, byte[] bytes)
+    {
+        lock (_serverLock)
+        {
+            _blobs[blobId] = bytes;
+        }
+    }
 
     /// <summary>
     /// As a server can: offers the file's current version again as a new one (same blocks, same signatures), changed
@@ -140,7 +158,14 @@ internal sealed partial class FakeDrive
     }
 
     /// <summary>An ID for a new item, as the server gives them.</summary>
-    public string NewLinkId() => NewId("link");
+    /// <summary>A link ID for an item a test plants: from the test's own thread, under the lock the requests are answered under.</summary>
+    public string NewLinkId()
+    {
+        lock (_serverLock)
+        {
+            return NewId("link");
+        }
+    }
 
     /// <summary>
     /// As a server can: shows the SDK's reads a copy of an item, changed by <paramref name="change"/>, while the Windows
