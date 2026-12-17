@@ -9,7 +9,9 @@ namespace DADrive.Core.Sync;
 /// What of a sync folder here is to go to the Trash for it to be brought up to date from the Drive, as the folder is
 /// before its engine's first start: every item here that the Drive does not have at that place, and every file whose
 /// content was not found to be the Drive's (by the comparison a folder added again gets). Folders on both sides are
-/// looked into. What the sync leaves out here is not looked at, and stays.
+/// looked into. What the sync leaves out here is not looked at, and stays: by the user's rules, and by a name the sync
+/// engine leaves out by itself (a temporary file's, as "draft.tmp" or "~$report.docx"), which went to the Trash though it
+/// never was synced (showstopper review of 17 December).
 /// </summary>
 internal static class DriveSide
 {
@@ -61,7 +63,7 @@ internal static class DriveSide
             await foreach (var mine in here.EnumerateAsync(NodeInfo<long>.Directory().WithId(folder.Id).WithPath(folder.Path), cancellationToken).ConfigureAwait(false))
             {
                 var path = Path.Combine(folder.Path, mine.Name);
-                if (held.Contains(mine.Name) || exclude?.Invoke(Path.GetRelativePath(localRoot, path), mine.IsDirectory()) == true)
+                if (held.Contains(mine.Name) || LeftOut(localRoot, path, mine.IsDirectory(), exclude))
                 {
                     continue;
                 }
@@ -89,6 +91,11 @@ internal static class DriveSide
         return new Plan(toTrash, files);
     }
 
+    /// <summary>Whether the sync leaves an item here out: by its name, as the engine does by itself, or by the user's rules.</summary>
+    private static bool LeftOut(string localRoot, string path, bool isFolder, Func<string, bool, bool>? exclude) =>
+        DADrive.Sync.Linux.FileSystem.NeverSynced.IsLeftOutByTheEngine(Path.GetFileName(path), isFolder)
+        || exclude?.Invoke(Path.GetRelativePath(localRoot, path), isFolder) == true;
+
     /// <summary>How many files a folder here holds, as the sync sees them, all the way down.</summary>
     private static async Task<int> FilesInAsync(IFileSystemClient<long> here, string localRoot, string path, long id, Func<string, bool, bool>? exclude, CancellationToken cancellationToken)
     {
@@ -100,7 +107,7 @@ internal static class DriveSide
             await foreach (var entry in here.EnumerateAsync(NodeInfo<long>.Directory().WithId(folder.Id).WithPath(folder.Path), cancellationToken).ConfigureAwait(false))
             {
                 var child = Path.Combine(folder.Path, entry.Name);
-                if (exclude?.Invoke(Path.GetRelativePath(localRoot, child), entry.IsDirectory()) == true) continue;
+                if (LeftOut(localRoot, child, entry.IsDirectory(), exclude)) continue;
                 if (entry.IsDirectory())
                 {
                     pending.Push((child, entry.Id));

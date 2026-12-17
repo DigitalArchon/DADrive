@@ -263,6 +263,30 @@ public sealed class EarlierCopyTests : IDisposable
             () => "asking again: " + System.Text.Json.JsonSerializer.Serialize(service.GetState().Folders.Single()));
     }
 
+    /// <summary>
+    /// What sync leaves out by its name (a temporary file's, as "draft.tmp" or an office program's "~$report.docx") is
+    /// never synced, so it is not "not as on the Drive": brought up to date from the Drive, it stays where it is, as what
+    /// the user's rules leave out does. It went to the Trash, while a folder holding one was refused (showstopper review
+    /// of 17 December).
+    /// </summary>
+    [Fact]
+    public async Task Brought_up_to_date_from_the_Drive_what_sync_leaves_out_by_its_name_stays()
+    {
+        var (service, local, _, folderId, web) = await RolledBackAsync();
+        await using var _ = service;
+        await using var _web = web;
+        await File.WriteAllTextAsync(Path.Combine(local, "draft.tmp"), "a draft", Ct);
+        await File.WriteAllTextAsync(Path.Combine(local, "~$report.docx"), "an office lock", Ct);
+
+        await service.AnswerEarlierCopyAsync(folderId, EarlierCopyChoice.FromDrive, null, Ct);
+        await SyncingAgainAsync(service);
+        Assert.Equal("a draft", await File.ReadAllTextAsync(Path.Combine(local, "draft.tmp"), Ct));
+        Assert.Equal("an office lock", await File.ReadAllTextAsync(Path.Combine(local, "~$report.docx"), Ct));
+        var trashed = Directory.GetFiles(Path.Combine(_drive.TrashPath, "files")).Select(File.ReadAllText).ToList();
+        Assert.DoesNotContain("a draft", trashed);
+        Assert.DoesNotContain("an office lock", trashed);
+    }
+
     [Fact]
     public async Task A_folder_here_only_that_holds_what_is_never_synced_is_left_whole_and_nothing_moved()
     {

@@ -123,6 +123,9 @@ Computers, what a sync folder leaves out, and transfers that can be paused.
 
 ### Fixed
 
+- **Bring this folder up to date from the Drive** (for a folder brought back from a snapshot) sent temporary files
+  here to the Trash, such as `draft.tmp` or an office program's `~$report.docx`, though sync never touches them. They
+  now stay, as what your own rules leave out always did.
 - **An edit whose size and time a program put back could be deleted as if it were synced.** In a folder with files on
   demand, **Free up space**, and stopping the folder without keeping its downloads, took a file for the version on your
   Drive by its size and time alone; a program that puts the time back after an edit (`touch -r`, `cp -p`, `rsync -t`,
