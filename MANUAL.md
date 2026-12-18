@@ -97,7 +97,7 @@ Without a tray, DA Drive runs in the background all the same and says by desktop
 whatever needs you while the window is closed. A notification the desktop does not take is
 offered again until it is.
 
-**Starting at login** (Settings) puts an entry in `~/.config/autostart` that starts DA Drive in
+**Start at login** (Settings) puts an entry in `~/.config/autostart` that starts DA Drive in
 the tray. With the AppImage, the entry points at the `.AppImage` file, so keep it where it is.
 Each start updates the entry to the AppImage it was started from. GNOME, KDE Plasma, Cinnamon,
 Xfce, MATE, LXQt and Budgie read that folder, and so do Hyprland and Sway when started through
@@ -121,19 +121,21 @@ catches such a server changing them is [change records](#change-records).
 
 **Signing out** ends the session at Proton and removes the account's secrets from this
 computer: the session and keys, your DA Drive code, your encrypted folders' keys, the client ID
-Proton sees on uploads, the Drive history and its key, and files set aside as damaged. Private
+Proton sees on uploads, the Drive history and its key, and DA Drive's own record files it set aside as damaged. Private
 albums stay. Your sync folders stay set up and go on when you sign in to the same account again;
 meanwhile the window says nothing is being synced. Tick **Also take my sync folders off this
 computer's list** to remove them too, as before giving the computer away. If Proton does not
 answer within ten seconds, DA Drive signs out here all the same and says so: end the session
-in Proton's web settings then. A session ended from Proton's web settings stops DA Drive too,
-but removes nothing here until you sign in again and sign out in DA Drive.
+in Proton's web settings then. A session ended from Proton's web settings stops DA Drive too, and
+removes the session and account keys here; your DA Drive code, folder keys and Drive history stay
+until you sign in again and sign out in DA Drive.
 
 **One account per computer.** If a sign-in turns out to be for another account than the one
 this computer is set up for, DA Drive asks **Which account is this computer for?** and does
-nothing until you answer. **Sign in as the first account instead** keeps everything as it is.
-**Use this computer for the account signed in** takes the first account's sync folders off the
-list (their files stay) and removes its code and folder keys, as at a sign-out. Which account a
+nothing until you answer. **Sign in as … instead** (naming the first account) keeps everything as
+it is. **Use this computer for …**, then **Switch this computer**, takes the first account's sync
+folders and archives off the list (their files stay) and removes its code, its folder and archive
+keys, its change records and its Drive history. Which account a
 sign-in is for is the server's word, so DA Drive asks rather than act on it.
 
 ## Using DA Drive
@@ -178,9 +180,9 @@ look, so an older AppImage started on this computer does not sync it without its
 
 **What is never synced**, on either side:
 
-- Temporary files, as Proton's own app leaves them out: names starting with `.~`, `~$` or `~`
-  and ending in `.tmp`, and names ending in `.tmp`, `.temp`, `.~tmp`, `.part`, `.partial`,
-  `.download` or `.crdownload`; folders called `.tmp.driveupload` or `.tmp.drivedownload`.
+- Temporary files, as Proton's own app leaves them out: file names starting with `~$` or `.~`,
+  and file names ending in `.tmp`, `.temp`, `.~tmp`, `.part`, `.partial`, `.download` or
+  `.crdownload` (in any capitals); folders called `.tmp.driveupload` or `.tmp.drivedownload`.
   Renaming a synced file to such a name counts as removing it.
 - At the top of a sync folder only: `.Trash` and `.Trash-…` (where a disk's desktop Trash
   lives), and `$Temp` and `$Backup`, which Proton's app keeps for itself.
@@ -222,8 +224,8 @@ that is not. That does not count against "Up to date".
   (`cp -al`, rsnapshot) therefore syncs each file once, not each copy.
 - A folder left paused, or an account left signed out with folders set up, is not forgotten:
   after three days, and then weekly, DA Drive says so on the desktop.
-- **Pause**, **Remove** and signing out stop a folder at once, also during the comparison before
-  its first sync.
+- **Pause**, **Stop syncing…** and signing out stop a folder at once, also during the comparison
+  before its first sync.
 
 **A folder added over files that are on both sides already** (added again after it was taken off
 the list, or with files copied to this computer by hand first) is compared before its first
@@ -260,8 +262,9 @@ synced, and its card asks what to do:
 - **Keep both:** what is the same is taken for one file, and every file that differs is kept
   twice. Not for an encrypted folder.
 
-For an [archive](#archive) only the second is offered: DA Drive never changes an archive's
-folder on this computer. A snapshot restored *into* a folder (with `rsync` or a file manager's
+For an [archive](#archive), DA Drive would take only the second, as it never changes an archive's
+folder on this computer, but the Archive page does not offer that choice yet: take the archive
+off the list (**Remove from list…**) and archive the folder again. A snapshot restored *into* a folder (with `rsync` or a file manager's
 copy) is taken as your edits: the older versions go up as new ones.
 
 **Watching for changes.** DA Drive watches every folder in a sync folder, and Linux limits how
@@ -287,23 +290,26 @@ in `~/.local/share/dadrive/ondemand/` and syncs as any sync folder.
   folder's card names it, and **Upload now** sends it as it is (and again whenever it changes,
   until it is closed), after warning that what the program has not saved is not in it.
 - **Keep on this computer** downloads a file or folder and keeps it, and what arrives in the
-  folder later. **Free up space** removes the local copy; the file stays listed. Both are on the
-  folder's card, in your file manager's DA Drive menu and on the command line. Before a file's
+  folder later. **Free up space** removes the local copy; the file stays listed. Both are in your file
+  manager's DA Drive menu and on the command line, and the folder's card offers them for the whole
+  folder (**Keep everything on this computer**, **Free up space**). Before a file's
   space is freed it is read and compared with the version on your Drive, so an edit whose size
   and time a program put back (as `touch -r` or `cp -p` do) is kept. A file whose contents
   cannot be confirmed (Proton cannot be reached, say) stays.
 - **Download cache per folder (GiB)** in Settings sets an optional target for the downloads of
-  each such folder (zero turns it off). Every five minutes DA Drive frees older downloads above
-  the target, each read again and checked against its record first; open, kept, changed and
+  each such folder (zero turns it off). Every five minutes, while the folder is mounted and up to date, DA
+  Drive frees the oldest of the downloads made while a target was set, down to the target, each
+  read again and checked against its record first; open, kept, changed and
   hard-linked files stay. **Check space** on the card counts what is local, kept and online
   only, and **Trim cache** frees down to the target now.
 - **Videos play without downloading them whole.** When a program opens an online-only video of
   more than 4 MiB (a name ending in .mp4, .m4v, .mov, .mkv, .webm or .ts), DA Drive verifies the
   signed list of its blocks and fetches the blocks the program reads, each checked before any of
-  its bytes are handed over, so a player can start at once and seek. If the Drive answers a
-  stream's requests otherwise than expected, the video downloads whole instead. With
-  [change records](#change-records) on, videos always download whole, as the records are
-  checked against the whole file. A part that does not arrive within 55 seconds fails the read,
+  its bytes are handed over, so a player can start at once and seek. If the signed list of blocks or the
+  first block does not check out, the open fails. The video downloads whole instead if the Drive
+  answers a stream's requests otherwise than expected, if eight videos are playing already, on a
+  kernel older than 6.6, and, with [change records](#change-records) on, for a version the records
+  hold a checksum of, as that is checked against the whole file. A part that does not arrive within 55 seconds fails the read,
   and DA Drive says the Drive is answering too slowly. Any other file downloads whole when
   opened.
 - **Background programs are not given files that are on the Drive only:** thumbnailers, search
@@ -340,9 +346,10 @@ The Drive page shows your whole Drive. You can open folders, upload, download, r
 delete without syncing anything. An item DA Drive cannot read or verify is shown as
 **Unreadable item**, without a name (see [Held items](#held-items)).
 
-- **Several items at once:** Ctrl-click and Shift-click select as in a file manager. **Move…**,
-  **Move to trash** and **Download…** then act on all of them, after one question that says how
-  many; they can be stopped part-way, and the page says what could not be done and why.
+- **Several items at once:** Ctrl-click and Shift-click select as in a file manager. **Move…** and
+  **Move to trash** then act on all of them after one question that says how many; they can be
+  stopped part-way, and the page says how many could not be done, and why the first. **Download…**
+  asks for a folder and downloads each item into it as a transfer of its own.
 - **Move…** names the folder the items go to ("Move to …"), and says when that folder is one
   you share or is inside one. What is in a sync folder moves only within that sync folder:
   moved out of it on the Drive, it would be removed from this computer. A sync folder itself can
@@ -382,8 +389,9 @@ the free room, or of more than 500,000 items, is refused before anything is fetc
 **Thumbnails and previews.** Photos and videos show a thumbnail once DA Drive has checked it
 against the uploader's signature. For uploads, thumbnails are made with the desktop's
 thumbnailers (`gdk-pixbuf-thumbnailer` or `glycin-thumbnailer` for pictures,
-`ffmpegthumbnailer` for videos), run inside bubblewrap where it is installed. In an encrypted
-folder, thumbnails stay inside its own encryption. **View photos** opens a viewer with a
+`ffmpegthumbnailer` for videos), always run inside bubblewrap (`bwrap`); without it, uploads
+have no thumbnail. Files in an encrypted folder get no thumbnails at all, so nothing of a picture
+leaves its encryption. **View photos** opens a viewer with a
 filmstrip, zoom, full screen (F11) and a slideshow (Space), using a verified larger preview
 where there is one; for full resolution, download the file.
 
@@ -406,7 +414,7 @@ says so.
   sync folder that holds it. The version the file has now cannot be restored (that would only
   make another copy). Where your plan keeps no more earlier versions of the file, each restore
   deletes the oldest for good, so a file's versions are then restored at most three times an
-  hour; download the version you want meanwhile.
+  hour while DA Drive runs; download the version you want meanwhile.
 - Better not to restore a version in Proton's web app for a file in a sync folder: an earlier
   version made current again looks exactly like a server rolling the file back, and DA Drive
   holds it. If you did, the file is listed among the held items on the Account page with **I put
@@ -418,7 +426,7 @@ on this computer, from the versions and trash Proton keeps; see
 
 **The trash.** What is removed from your Drive goes to Proton's trash, from a sync folder, the
 Drive page, your phone or Proton's web app, and counts against your space until it is deleted
-for good. **Open the trash** lists it, the most recent first, each item with its size and when
+for good. **Trash**, at the top of the Drive page, lists it, the most recent first, each item with its size and when
 it went there; select one to see which folder it was in. What is inside a folder in the trash is
 in the trash with the folder, and is not listed on its own.
 
@@ -463,7 +471,8 @@ names and content they cannot read.
 - **A link** lets anyone who has it see and download the item without a Proton account. Choose
   how long it works (never, a day, a week or 30 days) and, if you like, a password, then **Make a
   link** and **Copy**. What opens the item is the part of the link after `#`, which Proton never
-  sees. The expiry and password can be changed later without changing the link; **Remove the
+  sees in plain: it is kept on your Drive encrypted to your own key, so that the link can be shown
+  again, and Proton is given only what lets it check that a visitor knows it. The expiry and password can be changed later without changing the link; **Remove the
   link** ends it. A link whose details on the Drive do not fit together is not shown, as its
   address could give your own password away.
 - DA Drive uses an item's existing share only if it is the item's own and you signed it;
@@ -490,7 +499,7 @@ names and content they cannot read.
   looks for new invitations at sign-in and every ten minutes and says so once by desktop
   notification (Settings can turn that off). An invitation whose signature is not that of the
   address it says it is from says so. **Accept** accepts the invitation as it was shown; if it
-  changed since, you are asked again. As an editor you can make folders, upload, rename and
+  changed since, it is not accepted, and DA Drive asks you to look at it again first. As an editor you can make folders, upload, rename and
   upload new versions in what is shared with you, but DA Drive writes only where it can trace
   each folder key above to you, the sharer, or someone you have exchanged an invitation with: a
   folder someone else made in the share opens, but is not written into.
@@ -505,7 +514,8 @@ names and content they cannot read.
 (`https://drive.proton.me/urls/…`) holds, asking for its password if it has one. It is opened as
 Proton's web page opens it for a visitor, with a session of its own, never your account's; the
 part after `#` is never sent. Proton must prove it knows the link, and every file is checked
-against the list of blocks its version gives and the SHA-1 its uploader signed. Who made what a
+against the list of blocks its version gives and, where there is one, the SHA-1 in its encrypted
+details, whose signature a visitor cannot check. Who made what a
 link gives cannot be known: treat it as any download from the internet.
 
 ### Proton Docs and Sheets
@@ -521,8 +531,10 @@ its own, and the document is kept by Proton's Docs service and opens in the brow
   folder's card says so. Renaming or moving the placeholder within its sync folder renames or
   moves the document; removing it, or moving it out of its sync folder, moves the document to
   Proton's trash. Move documents between folders on the Drive page instead.
-- **A copy of a placeholder** is an ordinary file of yours, and opens nothing. What decides that
-  an item is a document is what the Drive says, never a file's name or content. A file of yours
+- **A copy of a placeholder** is an ordinary file of yours, and opens nothing. What a placeholder opens,
+  and whether what is written into it is refused, is decided by what the Drive says the item is,
+  never by a file's name or content. (An empty file of yours whose name ends in `.protondoc` or
+  `.protonsheet` still arrives on your other computers as a read-only placeholder would.) A file of yours
   is never turned into a placeholder because the Drive now calls it a document; it keeps its
   content here, and the folder's card says so.
 - **Opening it from your file manager:** Settings, **Open Proton Docs and Sheets in the
@@ -534,7 +546,7 @@ its own, and the document is kept by Proton's Docs service and opens in the brow
   picture, so a Markdown reader does not fetch it from a server anyone who can edit the
   document chose. Nothing is written over, and a place inside a sync folder or DA Drive's own
   folders is refused (the file would be synced up in plain). DA Drive checks that the document's
-  key is signed by the item's key and that each change is signed by its author with a key DA
+  key is signed by the item's key (or, as older Proton apps signed it, by one of your address keys) and that each change is signed by its author with a key DA
   Drive trusts; a change by someone it has no trusted key for is named when the export ends. The
   newest changes may still be only with Proton's live service: if one is missing, open the
   document in the browser for a moment and export again. Sheets and documents shared with you
@@ -549,8 +561,8 @@ The **Photos** page shows your Proton Photos: **All photos** (newest first, by w
 taken), **Favourites** and **Albums**, listed, previewed and downloaded as files are on the
 Drive page.
 
-- **Timeline** scrolls by capture day. **Gallery** shows previews a page at a time, with search
-  by file name or date (such as `2025-07`) and a filter by media type. **EXIF** in the viewer
+- **Timeline** scrolls by capture day; **Gallery** shows previews a page at a time. In every
+  layout you can search by file name or date (such as `2025-07`) and filter by media type. **EXIF** in the viewer
   shows camera, lens, time, exposure and size where available.
 - **RAW + JPEG** groups pictures of the same name and day; **Possible duplicates** groups files
   of the same size whose signed SHA-1 matches, whatever their names. Grouping downloads, merges
@@ -563,7 +575,7 @@ Drive page.
 - **★ Favourite**, **Add to album…**, **Remove from album**, **New album**, **Rename album** and
   **Delete album…** (which keeps its photos) do as they say.
 - **Private albums…** keeps encrypted copies of chosen photos on this computer only, under a
-  passphrase of their own that cannot be recovered. **Remove local copy** removes only the
+  passphrase of their own that cannot be recovered. **Remove local copy…** removes only the
   private copy; **Export unencrypted copy…** writes a new file where you choose. Private albums
   stay across sign-out. Keep independent backups.
 - Each photo is checked as a file of your Drive is: its name and keys against their signatures,
@@ -669,8 +681,8 @@ link" makes it, if there is none), **Why is it marked so?** (in Dolphin, **Is it
 in folders with files on demand **Keep on this computer** and **Free up space**. The file
 manager never waits for DA Drive: an answer not given within two seconds is given up.
 
-- **Nemo** needs its Python support (`python-nemo` or `nemo-python`; Mint has it). Close Nemo's
-  windows after turning it on.
+- **Nemo** needs its Python support (`python-nemo` or `nemo-python`; Mint has it): the switch
+  shows only once that is there. Close Nemo's windows after turning it on.
 - **Files** needs its Python support (`nautilus-python` on Fedora, `python3-nautilus` on Ubuntu
   and Debian, `python-nautilus` on Arch); the switch names the package until it is there.
 - **Dolphin** gets the menu everywhere (it cannot limit it to sync folders), and the marks need
@@ -694,7 +706,10 @@ The AppImage (or `dadrive`, if you put it on your path under that name) takes:
 - `dadrive open <file>`: a Proton Doc or Sheet in the browser.
 - `dadrive decrypt`: a downloaded encrypted folder (see [Encrypted folders](#encrypted-folders)).
 
-Each asks the running DA Drive and gives up after a few seconds if it does not answer.
+All but `decrypt`, which needs no running DA Drive, ask the running DA Drive; `show` starts it if
+it is not running. A command that cannot reach DA Drive says so within five seconds. Once
+connected, `open` waits up to 75 seconds for an answer, and `keep`, `free` and `auto` up to three
+minutes.
 
 ### Settings
 
@@ -705,11 +720,11 @@ Each asks the running DA Drive and gives up after a few seconds if it does not a
 - **Download cache per folder (GiB)** and **Programs remembered**: see
   [Folders with files on demand](#folders-with-files-on-demand).
 - **Local damage check**: see [Silent corruption](#silent-corruption).
-- **Many removals at once**: how many files may be removed or replaced in one sync folder, and
+- **Many removals or replacements at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive asks (default: 100 within 10 minutes; ten times that
   within a day is asked about too). See [Keeping your files safe](#keeping-your-files-safe).
 - **Marks and a DA Drive menu** in Nemo, Dolphin and Files; **Open Proton Docs and Sheets in the
-  browser**; **Starting at login**.
+  browser**; **Start at login**.
 - **Ask me about editors DA Drive did not make** (off by default): see [Sharing](#sharing).
 - **Say on the desktop when something is shared with me** (on by default).
 - **Drive history** (off by default): see [The Drive history](#the-drive-history).
@@ -731,8 +746,8 @@ DA Drive's first rule is not to lose your files.
   **Empty the trash…** on the Drive page do (see [The Drive page](#the-drive-page)).
 - **A folder removed on the Drive takes nothing along that was never on it.** If it holds
   anything sync does not carry (another disk, a link, a name that is not valid text, a temporary
-  file such as a lock file), or a change of yours not yet synced, it stays, and the window says
-  why; the unsynced file goes up first.
+  file such as a lock file), it stays, and the window says why. If it holds a change of yours not
+  yet synced, it stays too, and that file goes up first.
 - **A removal or newer version from the Drive waits while the file here may hold edits:** the
   file is read and compared with what was synced before it goes to the Trash. If DA Drive cannot
   confirm it, the file stays and the folder says "Not all synced".
@@ -756,7 +771,8 @@ DA Drive's first rule is not to lose your files.
   without asking for it again (you put the files back). If that record cannot be read, or DA
   Drive stopped with a change to it not yet saved (a full disk, then a crash), every removal is
   held until you answer, as what was held cannot be known.
-- **A file from the Drive is never made executable** here.
+- **A file that arrives from the Drive is never made executable** here (a new version of a file
+  you made executable keeps that permission).
 
 ### Ransomware and other harmful programs
 
@@ -775,8 +791,8 @@ other computers. This is what stands in its way, what does not, and what to do.
   three days**, whichever program asks, and a refusal is said on the desktop: if you did not
   ask, a program on this computer did.
 - **Restoring versions again and again is limited:** where your plan keeps no more versions of a
-  file, its versions are restored at most three times an hour, so that its history cannot be
-  emptied that way through DA Drive.
+  file, its versions are restored at most three times an hour while DA Drive runs (the count starts
+  afresh when it starts), so that its history cannot be emptied quickly that way through DA Drive.
 - **An encrypted folder's header stays on the Drive.** Without it your code opens nothing. DA
   Drive refuses to remove it, puts it back whenever it is gone, and does not delete its last copy
   for good.
@@ -797,7 +813,8 @@ other computers. This is what stands in its way, what does not, and what to do.
   in each sync folder, go through unasked. Their earlier versions and the trash are then what you
   have.
 - **Proton keeps only so many versions, for so long**, by your plan. Damage found later than
-  that cannot be undone from the Drive.
+  that cannot be undone from the Drive, and a file changed again and again here loses its oldest
+  versions the same way.
 - **A second computer is not a backup.** It receives the damage, with what was replaced in its
   Trash.
 
@@ -808,13 +825,13 @@ other computers. This is what stands in its way, what does not, and what to do.
 - Turn the Drive history on (Settings), on a computer other than the one you use most if you
   have one.
 - Keep your DA Drive code and the recovery sheet away from your computers.
-- Leave **Many removals at once** at its default, or lower. When DA Drive asks about removals
+- Leave **Many removals or replacements at once** at its default, or lower. When DA Drive asks about removals
   you did not make, do not answer **Go ahead**.
 
 **If it happens.**
 
 1. Take the computer that was hit off the network. On your other computers, pause the sync
-   folders, and answer **Keep them** to anything DA Drive asks about. Answer **Go ahead**
+   folders, and answer **Keep them** (or **Keep it on the Drive**) to anything DA Drive asks about. Answer **Go ahead**
    nowhere.
 2. Empty nothing: not the Drive's trash, and not the desktop Trash on any computer.
 3. From a computer or phone that was not hit, change your Proton password and end every other
@@ -837,7 +854,8 @@ Proton's own apps date them. Moving between zones or a change for daylight savin
 nothing.
 
 What matters is this computer's clock. If it is more than ten minutes from Proton's, nothing is
-synced and nothing is changed from the Drive page until it is right again, and syncing then
+synced, and nothing is uploaded, made, renamed, moved or deleted for good from the Drive page,
+until it is right again (moving items to and from the trash still works), and syncing then
 starts by itself (see [What no client can fix](#what-no-client-can-fix)). Keep the clock set
 automatically.
 
@@ -874,9 +892,9 @@ removals held for your answer, as always). What it acts on is only what the hist
 
 - What was made since can be told only where the history knew the whole folder at that moment;
   elsewhere such items are left alone, and the look says so.
-- The last minute or so before the moment may not be known yet: the history learns of a change
-  from the Drive's change feed, usually within half a minute. Choose a moment a minute or more
-  after the change you want to keep.
+- The last two minutes or so before the moment may not be known yet: the history learns of a
+  change from the Drive's change feed, which is read about every minute and a half. Choose a
+  moment two minutes or more after the change you want to keep.
 - **A version Proton no longer keeps** cannot be put back. The look says which files' version
   from then is likely gone, and you choose whether those get **the oldest version Proton still
   keeps** instead, or are left as they are. Putting the folder back again does not move a file on
@@ -949,7 +967,8 @@ the good version on your Drive. DA Drive checks for this:
   Drive's vault. Files synced before get a record the first time they are checked.
 - **It checks them again, slowly.** In the background every file in every sync folder is read
   again every 30 days by default and compared with its record. **Settings → Local damage
-  check** sets the interval (1 to 365 days) and a speed limit; the check waits while a folder is
+  check** sets the interval (1 to 365 days), and whether it may read at 40 MiB/s instead of 10 on mains
+  power; the check waits while a folder is
   busy or the computer is on battery, and goes on after a restart. When syncing starts or
   resumes, files whose change time moved while their size and time stayed the same are checked
   at once.
@@ -1011,10 +1030,12 @@ The [hostile-server plan](docs/hostile-server-plan.md) has the details.
 ### What DA Drive checks
 
 **Only your own keys are your keys, and only ones that prove themselves.** An address key counts
-only if it unlocks with your key password and carries a valid signature from your user key. A
+only if it unlocks: through a token your user key decrypts and signed, or, for an old account's
+key made without one, with your key password. A
 key the server lists for your address that does not unlock is ignored. What claims to be signed
-by you is checked against these keys only. Other people's keys are used only for what they share
-with you, and kept as first seen (see [Others' keys](#others-keys)).
+by you is checked against these keys only. Other people's keys are used for what they share with
+you, and in your own Drive for people proven editors of something you share (see
+[Sharing](#sharing)); each is kept as first seen (see [Others' keys](#others-keys)).
 
 **A signature that fails is a refusal.** When DA Drive reads an item, the share it belongs to,
 the item's key, its name, a folder's hash key, a file's content key and its signed details must
@@ -1041,13 +1062,15 @@ the server can read it. An item that cannot be decrypted at all cannot be used.
 **Downloads are checked whole.** A file whose list of blocks is unsigned, signed by a key that is
 not trusted, or does not match the blocks that arrived is refused, and nothing of it is kept. So
 is one that is not as its signed details say: each block as long as its uploader made it, and the
-whole file as long and with the same SHA-1. A version whose signed details are missing (a very old
-upload, or a server that leaves them out) must be laid out as Proton's apps write it (each block
+whole file as long and with the same SHA-1. A version with no signed list of its blocks' lengths (a very
+old upload, or a server that leaves its signed details out) must be laid out as Proton's apps write it (each block
 but the last 4 MiB, at most a thumbnail and a preview, and none on a file with no content), or it
 is refused: otherwise a server could pass a thumbnail off as part of the file. The whole file is
 compared with the SHA-1 its uploader signed wherever there is one, whatever the server says of
-having checked it. This holds for sync, the Drive page, earlier versions, photos, files shared
-with you and videos played from the Drive.
+having checked it. This holds for sync, the Drive page, earlier versions, photos and files
+shared with you. A video played from the Drive has its signed list of blocks, and each block,
+checked before it is shown, and the whole-file SHA-1 only when it is played through from the
+start.
 
 **The network is fixed.** Every request goes over HTTPS to `proton.me` or a subdomain of it,
 whatever address the server hands out for file blocks; anything else is refused before it is
@@ -1055,7 +1078,7 @@ sent. Certificates must pass the ordinary checks *and* carry one of Proton's pin
 
 **Every protection has an attack test.** DA Drive's tests include a stand-in Drive server that
 misbehaves: it swaps keys, plants items, rearranges file blocks, adds keys to your address,
-strips signatures. Each attack in [How far it goes](#how-far-it-goes) is a test that fails without
+strips signatures. Each attack DA Drive fixes in [How far it goes](#how-far-it-goes) is a test that fails without
 DA Drive's change and passes with it.
 
 ### Change records
@@ -1077,18 +1100,19 @@ records. The [design](docs/change-records.md) has the format and the threat mode
 **Your DA Drive code comes first.** On the Account page, **DA Drive code**, **Create a code** on
 one computer: 32 letters and digits (160 random bits), shown with a **Copy** button. Keep it
 somewhere safe, such as a password manager, and enter it on each of your other computers. Its
-card shows a **check** of four letters, the same on every computer with the same code: if two
+card shows a **check** of four letters and digits, the same on every computer with the same code: if two
 computers show different checks, one has a mistyped code. Instead of a generated code you can
-**Choose a passphrase**: at least 16 characters on one line, and at least 70 bits by the strength
+**Choose a passphrase…**: at least 16 characters on one line, and at least 70 bits by the strength
 estimate (160 recommended). The code is kept in the vault and never sent anywhere. **Forget it on
-this computer** removes it there (not while change records are on there).
+this computer…** removes it there (not while change records are on there).
 
 **Turning them on.** On the Account page, **Change records**, **Turn on** on the first computer,
 and **Join another computer's records** on each of the others. Joining never starts afresh: if
 the records on the Drive do not open with this computer's code, or there are none, it says so and
 changes nothing, so a server that hid the records cannot get a computer to start over. When
 records are turned on, joined, or a sync folder is added, DA Drive reads that sync folder on the
-Drive and takes it as found; until it has read a folder through, that folder is not synced.
+Drive and takes it as found; until it has read a folder through, that folder is not synced, unless you choose **Sync now,
+unchecked until then…** on the Account page.
 
 **What is held, and accepting.** The Account page lists each held change: the item's name, the
 sync folder, and what changed. A change is shown only after two minutes, as another of your
@@ -1100,10 +1124,12 @@ the Drive's, which a server with your password can choose.
 **Where they are kept.** In `DA Drive records` at the top of your Drive, two files per computer,
 compressed and locked with AES-256-GCM under a key derived from the code. A record file altered,
 put under another computer's name, or replaced by an older one is not used, and the Account page
-says so. The server sees only when the files change and their length, which is padded. Do not
+says so. The server sees how many of your computers keep records (each has its own pair of files), when
+each pair changes, and their length, which is padded. Do not
 delete the folder; if it goes, each computer writes its records to it again.
 
-**Signing out** forgets the code, and the folders are not synced again until you enter it again.
+**Signing out** forgets the code, and the sync folders that stay are not synced again until you
+enter it again, or choose **Sync without change records…**.
 **Turning them off** on a computer passes on what it holds.
 
 **What they cannot do.** Changes from your phone or the web need accepting, every one, on one
@@ -1128,9 +1154,10 @@ apps, there are only names like `kA3x0…` and files nobody can open.
 | Learns file types | Yes | No |
 | Sees how many items there are, how they nest, when they change | Yes | **Yes, still** |
 | Sees each file's size and each name's length | Yes | **Yes, to the byte** |
+| Sees which items in the folder share a name | Only with your password | Yes |
 | Sees the folder's own name | Yes | Yes |
-| Adds or changes a file | Held, unless it has your password | **Cannot, unless you let it in** |
-| Swaps two files, puts an old version back, removes one | Caught by [change records](#change-records) | Caught by change records only |
+| Adds a file or a name of its own making | Held, unless it has your password | **Cannot, unless you let it in** |
+| Swaps two files, puts an old version back, copies or moves one within the folder, removes one | Caught by [change records](#change-records) | Caught by change records only |
 
 Sizes, name lengths and the shape of the tree can together give away a well-known set of files
 without a name or a byte being read. Files on your own computer stay plain: that is what
@@ -1148,15 +1175,15 @@ in the folder, `.dadrive-encrypted` (the **header**), locked with your
 - On a computer that has the folder's key, nothing asked of DA Drive takes the header away: it is
   not listed on the Drive page, and moving, renaming or trashing it is refused, whichever program
   asks. A header in the trash is deleted for good only once the folder has a header in place.
-- **Each encrypted folder has four check letters**, shown on its card and the recovery sheet.
+- **Each encrypted folder has four check letters**, shown on its card.
   Before a second computer adds an encrypted folder, DA Drive shows the letters it finds there:
   they should match that folder's card on the computer that made it. (Your code opens all your
   headers, so a server could put one folder's header into another.)
-- **Recovery sheet** (Account page, DA Drive code) shows the code and each folder's header as
-  text. Keep it with the code. **Save it again after each new encrypted folder**: a sheet saved
+- **Recovery sheet…** (Account page, DA Drive code) shows the code and the header of each
+  encrypted folder synced on this computer, as text. Keep it with the code. **Save it again after each new encrypted folder**: a sheet saved
   before does not hold the new folder's header.
 - **If you lose the code and every computer that had it, the files in your encrypted folders are
-  gone.** Proton cannot help. That is why DA Drive asks **Have you kept your DA Drive code?**
+  gone.** Proton cannot help. That is why DA Drive asks you to confirm that you have kept the code
   before your first encrypted folder, and when you sign out.
 
 **Making one.** **Add a folder**, choose the folder on this computer, then **A new encrypted Drive
@@ -1179,7 +1206,8 @@ cannot be told to be the Drive's without downloading it.
 - **Found inside a plain sync folder** (as on a computer that syncs the whole Drive), an encrypted
   folder is not synced through it at all, and the card says so. **Forget it…** syncs it as
   ordinary files instead, for an encrypted folder that is not yours. A plain sync folder knows an
-  encrypted folder by its header, or, on a computer that has its key, by its encrypted names; a
+  encrypted folder by its header, or, on a computer that has its key, its items by their encrypted
+  names; a
   server that hides the header from a computer without the key could have it synced as a plain
   folder there.
 - **Moved away from the top**, it is not synced until it is moved back; nothing here is removed.
@@ -1195,10 +1223,13 @@ synced. The folder's card names it, and **Show it on the Drive page** opens it t
 - **Encrypt into this folder…** takes it in, after asking: it is read, put in the same place
   encrypted, and only then is the plain one moved to your Drive's trash. Do this only for
   something you put there yourself. A folder of more than 2,000 items or 32 levels is not taken in.
-  If it changed since you were asked, nothing is taken in.
+  If it was renamed since you were asked, or a folder no longer holds the number of files, folders
+  and bytes you were shown, nothing is taken in.
 - **Download…**, **Move…** (out of the encrypted folder) and **Move to trash** work on it as it is.
 - An item under the name of one of your files but holding something DA Drive did not put there is
-  marked **Changed on the Drive, not synced**. It can be downloaded or trashed, never taken in.
+  never synced: one whose size no file of DA Drive's has is marked **Changed on the Drive, not
+  synced**, and one whose content does not open fails to download. Either can be downloaded as it
+  is or trashed, never taken in.
 
 **The Drive page** works inside an encrypted folder as anywhere, encrypting what you upload, make,
 rename or move there. Items cannot be moved into or out of it (download and upload instead). When
@@ -1213,7 +1244,7 @@ files up again under a new code:
 
 1. Let one computer finish syncing each encrypted folder.
 2. On every computer, take each encrypted folder off the list of sync folders, turn change records
-   off, and **Forget it on this computer**.
+   off, and **Forget it on this computer…**.
 3. On the first computer, **Create a code**, keep it, and add the same local folder as **A new
    encrypted Drive folder** under a new name.
 4. On each other computer, enter the new code and add the new folder into an empty local folder.
@@ -1256,10 +1287,10 @@ server stores, which no client can change; DA Drive aims to pass the other 11.
 | 1 | Key material the server can swap | Fails | **Fixed**: a swapped share, folder or file key, or content key, is refused, and the item is held |
 | 2 | Public keys the server can swap | Fails | **Fixed** for your own keys. Partly for the people you share with: the key Proton gives for an address is the server's word the first time (no key transparency yet); later changes are not taken without your say (see [Others' keys](#others-keys)) |
 | 3 | Downgrade to weaker encryption | Passes | Passes |
-| 4 | Leaks through shared links | Not applicable | Not scored: a link is made as Proton's apps make it; the part after `#` is not sent to Proton |
+| 4 | Leaks through shared links | Not applicable | Not scored: a link is made as Proton's apps make it; the part after `#` reaches Proton only encrypted to your own key |
 | 5 | Encryption without integrity | Passes | Passes |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
-| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, and a name or version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). Swapping two names for newer ones, or a rollback before DA Drive first saw an item, cannot be told from a real change; a local version replaced still goes to the Trash, and many at once are held |
+| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, and a name, or a version with signed details, older than one DA Drive has seen for the item is held (an hour's allowance for clocks). Swapping two names for newer ones, or a rollback before DA Drive first saw an item, cannot be told from a real change; a local version replaced still goes to the Trash, and many at once are held |
 | 8 | Metadata the server can change | Partly fails | **Fixed**: a changed author is refused; sizes, times and checksums are taken only from what was signed; the file type the server sets never renames a file, and its "checksum verified" flag is not relied on |
 | 9 | Files planted by the server | Fails | **Fixed**: held, not synced |
 | 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
@@ -1269,8 +1300,9 @@ server stores, which no client can change; DA Drive aims to pass the other 11.
 
 "Proton's Windows client" means the sync client DA Drive is built on, at Proton's version 3.1.0,
 scored by DA Drive's own reading of its code; the study did not look at Proton. The table assumes
-the server does not have your password. A server that has it can sign as you, and rows 1, 7, 9
-and 10 then fall back to what DA Drive enforces on its own side; with
+the server does not have your password. A server that has it can sign as you, and every row
+that rests on your signatures (1, 2 and 6 to 10) then falls back to what DA Drive enforces on its
+own side; with
 [change records](#change-records) on, a change in a sync folder that none of your DA Drives made
 is held all the same.
 
@@ -1296,13 +1328,13 @@ is held all the same.
   into, for DA Drive and for every Proton web app. A compromised server could take it there and
   work out your keys, and then sign as you. Only an [encrypted folder](#encrypted-folders) stays
   closed to it; [change records](#change-records) catch the changes it makes; and what DA Drive
-  enforces on its own side still holds: nothing from the Drive is made executable, removals and
+  enforces on its own side still holds: nothing new from the Drive is made executable, removals and
   replacements over the limit are held, and what sync removes goes to the Trash.
 - **Availability.** A server can refuse service, withhold files or delete what it stores. DA
   Drive makes sure that does not destroy your local copies without asking. Keep backups of what
   matters.
-- **Name swaps within a folder** can be detected, not prevented, without a change to Proton's
-  format.
+- **Name swaps within a folder** can be detected only in part (always with change records on),
+  and not prevented, without a change to Proton's format.
 - **The time signatures carry.** Proton's apps date signatures by Proton's servers' clock, and DA
   Drive does too, to stay readable by them, but never lets that time move more than ten minutes
   from this computer's clock. When they differ by more, nothing is synced or changed from the
@@ -1319,7 +1351,8 @@ is held all the same.
 "will not interoperate" once its new model is in use. DA Drive watches every answer from Proton
 for signs of it (keys in the new form, a newer crypto version, Proton's answer that this app must
 be updated). When it sees one, syncing stops on this computer, nothing here is changed, and the
-window and a desktop notice say to update DA Drive; the Drive page keeps working. If you are sure
+window and a desktop notice say to update DA Drive; the Drive page keeps working, except when Proton refuses this version: then nothing goes through
+until DA Drive is started again. If you are sure
 it is a false alarm, **Sync anyway** on the banner goes on with this build. Proton's answer that
 the app must be updated cannot be overridden. An item in the new form may first show up as a held
 item: many at once are a reason to stop and update.
@@ -1333,14 +1366,18 @@ Only the requests the work needs, to Proton, over HTTPS.
 - No telemetry, crash reports, analytics, reports of failed checks or feature flags: Proton's code
   has these, and they are left out, from the build and the tests too.
 - Requests carry `x-pm-appversion: external-drive-dadrive@1.3.0-beta+1`, as Proton asks of
-  third-party apps, and those made through Proton's SDK also the SDK's version. No operating
-  system, time zone, computer or user name is sent.
+  third-party apps, and those made through Proton's SDK also the SDK's version. A User-Agent
+  names DA Drive and Linux; no distribution, time zone or user name is sent, and the computer's
+  name goes only into the change-record files, locked with the code.
 - The sign-in page is opened through the desktop portal where there is one, so that its address,
   which carries a key, is not on a command line other users can read.
-- Besides the work itself, one request is always made: the Drive's change feed, about every 90
-  seconds, for all sync folders together. While something is waiting, held items are read again
-  every hour, held change records every five minutes, and Proton's time every minute while the
-  clocks differ.
+- Besides the work itself, some requests are made regularly: the Drive's change feed, about every
+  90 seconds, for all sync folders together; and every ten minutes, how much of the Drive is used,
+  whether a folder above a sync folder's Drive folder went to the trash, and (unless turned off in
+  Settings) new invitations. While something is waiting: held items every hour, held change
+  records every five minutes, Proton's time every minute while the clocks differ, Proton itself
+  every 30 seconds while it cannot be reached, and a sync folder's missing Drive folder every two
+  minutes.
 - With [change records](#change-records) on: this computer's record files, locked with the code.
 
 ### What DA Drive keeps on your computer
@@ -1356,6 +1393,10 @@ Only your user account can open these folders.
   encrypted, as it must work without the keyring.
 - **The sync engine's database** for each sync folder (`~/.local/share/dadrive/engine`): the
   folder's tree, with file names, not encrypted, as the synced files themselves are not.
+- **The files-on-demand store** (`~/.local/share/dadrive/ondemand`), **archives' and newer folders'
+  engine databases** (`archives`, `later-engine`) and **the resume records of folder downloads**
+  (`folder-downloads`), all in the same folder: like the engine's database, they hold names in
+  plain.
 - **The Drive history**, if you turn it on: encrypted, on this computer only.
 - **Settings** and the list of sync folders in `~/.config/dadrive`. A damaged one is set aside
   under a new name, never written over, and the window says so.
@@ -1373,9 +1414,11 @@ Only your user account can open these folders.
 
 ### Logs
 
-DA Drive always keeps a log, `~/.local/state/dadrive/daemon.log`. It names no files and not your
-account: file names are written as `<private>`, the text of an error that names a file is left
-out, and Proton's IDs for your Drive, folders and keys are shown as `[id]`. Settings has a
+DA Drive always keeps a log, `~/.local/state/dadrive/daemon.log`. It does not name your account, and
+mostly no files: Proton's components write file names as `<private>`, an error's text that holds
+a path is left out, and Proton's IDs for your Drive, folders and keys are shown as `[id]`. Some of
+DA Drive's own messages can still name a file in a sync folder, so look at the log before you pass
+it on. Settings has a
 **detailed log** for tracking down a problem: it has everything, names included, goes to a file of
 its own (`daemon-detailed.log`), and is deleted when you turn it off. Look at it before passing it
 on.
