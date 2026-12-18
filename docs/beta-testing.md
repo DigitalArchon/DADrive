@@ -2,7 +2,7 @@
 
 DA Drive is an independent Linux client for Proton Drive. An important question for a sync client is *which copy survives when something goes wrong*. We tested that by comparing file contents, revision IDs and Trash entries after interrupted transfers, conflicting edits, disk failures and recoveries. We also checked whether the app told the user what actually happened.
 
-**Evidence through 18 December 2026, `1.3.0-beta.1`.** The whole test suite, 2,232 tests, ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. In the last full run every suite passed, except that one machine's main suite ran past the runner's time limit; its longest class was split and the main suite then passed there, with one test failing once under load on another machine (see [What ran, and where](#what-ran-and-where)). What changed since 1.2.0-beta.1, and how it was checked, is under [Since 1.2.0-beta.1](#since-120-beta1); [Since 1.1.0-beta.1](#since-110-beta1) covers 1.2.0-beta.1; [Since beta.3](#since-beta3) covers 1.1.0-beta.1; [Since beta.2](#since-beta2) covers beta.3; [Since beta.1](#since-beta1) covers beta.2, and [Since RC.9](#since-rc9) the work for the first beta. The sections after it describe the RC.9 runs and reviews, which every beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
+**Evidence through 18 December 2026, `1.3.0-beta.1`.** The whole test suite, 2,269 tests, ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. In the last full run, after the security fixes of 18 December, one test failed on every machine, a real fault, since fixed; the main suite then ran again on all six, with one test failing once under load (see [What ran, and where](#what-ran-and-where)). What changed since 1.2.0-beta.1, and how it was checked, is under [Since 1.2.0-beta.1](#since-120-beta1); [Since 1.1.0-beta.1](#since-110-beta1) covers 1.2.0-beta.1; [Since beta.3](#since-beta3) covers 1.1.0-beta.1; [Since beta.2](#since-beta2) covers beta.3; [Since beta.1](#since-beta1) covers beta.2, and [Since RC.9](#since-rc9) the work for the first beta. The sections after it describe the RC.9 runs and reviews, which every beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
 
 [Since 1.2.0-beta.1](#since-120-beta1) · [Since 1.1.0-beta.1](#since-110-beta1) · [Since beta.3](#since-beta3) · [Since beta.2](#since-beta2) · [Since beta.1](#since-beta1) · [Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
 
@@ -145,25 +145,25 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 
 ## What ran, and where
 
-Every machine ran the same five suites, 2,232 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side: the build machine and the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own. The counts are of the last full run for 1.3.0-beta.1, on 18 December after the review of its first build, with Fedora's main suite from its run again once its longest class was split.
+Every machine ran the same five suites, 2,269 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side: the build machine and the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own. The counts are of the last full run for 1.3.0-beta.1, on 18 December after the security fixes, with the main suite from its run again on all six once the one fault it found was fixed.
 
 | Machine | Desktop | File system | Passed | Skipped | Failed under load, then passed |
 | --- | --- | --- | ---: | ---: | ---: |
-| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 2,202 | 30 | 0 |
-| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 2,202 | 30 | 0 |
-| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 2,203 | 29 | 0 |
-| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 2,214 | 18 | 0 |
-| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 2,210 | 22 | 1 |
-| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 2,214 | 18 | 0 |
+| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 2,238 | 31 | 0 |
+| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 2,238 | 31 | 1 |
+| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 2,239 | 30 | 0 |
+| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 2,251 | 18 | 1 |
+| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 2,247 | 22 | 0 |
+| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 2,251 | 18 | 0 |
 
-In the main suite's run again on five machines, one test failed once on CachyOS: a test of a put-back version whose upload stalls counted on the upload's second block being asked for within the test's two seconds; on a loaded machine the upload was given up from the first block's progress before that, as it should be. The test now asks only that some of it went up. The runs before, and their failures, are under [Since 1.2.0-beta.1](#since-120-beta1). The keyring and mount-namespace runs below were not repeated for this release.
+In the full run, a test of a Proton Doc's placeholder failed on every machine: a real fault of a fix made the day before (the placeholder was compared with the empty document and taken for an edit), fixed and passing since. On the second Mint machine an archive overwrite case also failed once; its message was lost, and twelve runs of its class there, and the next full run of the main suite, passed. In the main suite's run again, one test failed on Fedora: it slept ten seconds and then looked for a refused upload, which a loaded machine had not tried yet; it now waits for it, and passed three times there. The runs before, and their failures, are under [Since 1.2.0-beta.1](#since-120-beta1). The keyring and mount-namespace runs below were not repeated for this release.
 
 | Suite | Tests | What it exercises |
 | --- | ---: | --- |
 | [Linux file layer](../tests/DADrive.Sync.Linux.Tests) | 183 | Real files, directory events, names and permissions, replacing files, and desktop Trash. |
 | [Sync engine](../tests/DADrive.Sync.EngineTests) | 224 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
 | [Secrets](../tests/DADrive.Secrets.Tests) | 32 | Storing and reopening accounts and keys, handling damaged vault data, and dealing with a locked or unavailable keyring. |
-| [Core service](../tests/DADrive.Core.Tests) | 1,479 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
+| [Core service](../tests/DADrive.Core.Tests) | 1,516 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
 | [Desktop app](../tests/DADrive.App.Tests) | 314 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
 
 **Failures under load** (in the runs for beta.1). No test failed on either Mint machine. On the four virtual machines, a few tests failed when all five suites ran at once while the two Mint-hosted VMs also shared their host with that host’s own run: a wait ran out, or the service answered late. Every test that failed passed when its class ran again alone on the same machine. A first run on all six at once had more such failures (up to 26 on Ubuntu). Three of them were faults in the tests themselves, and were fixed before the run above: one gave a sync of 120 files a fixed 90 seconds although it was still progressing steadily, one compared a time stamped when its helper was loaded, and one wrote to a program that read nothing. A few tests fail this way on more than one machine and are being made to wait for what they need rather than for a time. [Test runner](../tests/run-all.sh)
