@@ -130,7 +130,7 @@ public abstract class ArchiveOverwriteTestsBase : ArchiveMoveTestsBase
 
             await A.WaitUntilAsync(() => (Card(a).Paused && Card(a).Archive!.DoneUtc > date) ||
                 Card(a).Status is FolderStatus.Incomplete or FolderStatus.Failed, () => $"update ended - {Card(a)}");
-            Assert.True(Card(a).Paused, $"Update held {Card(a)}");
+            if (!Card(a).Paused) Assert.Fail($"Update held {Card(a)} log={await A.KeepLogAsync()}");
             Assert.True(string.IsNullOrEmpty(Card(a).NotSynced), Card(a).NotSynced);
             var into = Directory.CreateDirectory(A.Folder.Combine(where)).FullName;
             var id = a.StartDownloadFolder(card.RemoteFolderId, "Box", into);
