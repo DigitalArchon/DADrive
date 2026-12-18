@@ -820,6 +820,16 @@ internal sealed class LateAdoption : IDisposable
                 return (checkingMove ? Finding.MoveUnverified : Finding.None, 0);
             }
 
+            // A Proton Doc or Sheet's placeholder (see Adoption.IsDocumentPlaceholder): the document has nothing stored and
+            // no signed details, and here is the line DA Drive gives it. There is nothing to compare: fetched, the empty
+            // document differed from the line, and the placeholder went up as an edit, refused every minute, so that the
+            // folder never said it was up to date (a test run of 18 December). Left to the engine, as before.
+            if (fetch && counterpart is { Size: <= 0, SizeOnStorage: null or 0 }
+                && await Task.Run(() => Adoption.IsDocumentPlaceholder(Path.Combine(_localRoot, relativePath), Path.GetFileName(relativePath), size), both.Token).ConfigureAwait(false))
+            {
+                return (Finding.None, 0);
+            }
+
             // Without a digest the content is fetched and compared, moved or not: a file with no record to vouch for it is
             // judged only after Delete checksums, or until a transfer or this comparison has recorded it, so this is once
             // for each such file. Fetched only when it looked moved, an edit stayed here when the names agreed again (a

@@ -394,15 +394,18 @@ internal sealed class Adoption
     /// Whether a local file is a document's placeholder as DA Drive made it: the ending, and exactly the line it is
     /// given; or empty, as builds before the line made it (and as nothing of a file's content is, to be lost).
     /// </summary>
-    private static bool IsDocumentPlaceholder(string path, NodeInfo<long> file)
+    private static bool IsDocumentPlaceholder(string path, NodeInfo<long> file) => IsDocumentPlaceholder(path, file.Name, file.Size);
+
+    /// <inheritdoc cref="IsDocumentPlaceholder(string, NodeInfo{long})"/>
+    internal static bool IsDocumentPlaceholder(string path, string name, long size)
     {
         var note = System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note);
-        if (!DocumentPlaceholders.HasEnding(file.Name) || (file.Size != note.Length && file.Size != 0))
+        if (!DocumentPlaceholders.HasEnding(name) || (size != note.Length && size != 0))
         {
             return false;
         }
 
-        if (file.Size == 0)
+        if (size == 0)
         {
             return true;
         }
