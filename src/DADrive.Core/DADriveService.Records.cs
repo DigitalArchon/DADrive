@@ -1396,6 +1396,12 @@ public sealed partial class DADriveService
             SaveRecords();
             Interlocked.Exchange(ref _recordsWriteFailures, 0);
             ClearRecordsProblem("written");
+
+            // The folder made again (RestoreRecordsFolderAsync) holds all of this computer's records now: said no more.
+            if (files.Any(f => f.Kind == RecordsFileKind.Base) && records.RecordsFolderId == folderId)
+            {
+                ClearRecordsProblem("folder");
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -1504,7 +1510,7 @@ public sealed partial class DADriveService
             lock (_lock)
             {
                 records.ForgetRead();
-                _recordsProblems["folder"] = $"The \"{RecordsFolderName}\" folder on the Drive was removed, not by DA Drive. DA Drive has made it again and writes this computer's records to it; your other computers do the same.";
+                _recordsProblems["folder"] = $"The \"{RecordsFolderName}\" folder on the Drive was removed, not by DA Drive. DA Drive has made it again and is writing this computer's records to it; your other computers do the same. This is said until they are written.";
             }
 
             OnChanged();

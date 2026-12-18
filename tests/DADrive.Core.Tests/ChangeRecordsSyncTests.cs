@@ -479,7 +479,10 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
         await A.WaitUntilAsync(
             async () => (await a.ListDriveAsync(again!, Ct)).Count(i => i.Name.EndsWith(".base", StringComparison.Ordinal) || i.Name.EndsWith(".recent", StringComparison.Ordinal)) == 2,
             "this computer's records written to it");
-        Assert.Contains("was removed, not by DA Drive", a.GetState().Records!.Problem, StringComparison.Ordinal);
+
+        // Said while they were being written, and no more once they are; the log keeps that it happened.
+        await A.WaitUntilAsync(() => a.GetState().Records!.Problem?.Contains("was removed, not by DA Drive", StringComparison.Ordinal) != true, "the warning taken away");
+        Assert.Contains(A.Log.Lines, l => l.Contains("Warning The folder of record files was not where it was on the Drive", StringComparison.Ordinal));
 
         // And they are whole: another computer joining reads them, and takes this computer's file without asking.
         var (b, bLocal) = await SecondComputerAsync(a, remote);

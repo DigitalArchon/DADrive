@@ -83,6 +83,8 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   first computer of this version that starts with change records on renames it in place; a computer joining finds
   it under either name. A computer still on an earlier version goes on with it, but one of an earlier version that
   joins change records afterwards would not find it: move all your computers to this version together.
+- **The warning that the change records folder was removed goes once this computer's records are back in it.** It
+  stayed on the Account page until DA Drive was restarted, long after the folder had been made again and filled.
 - **Restoring a version on the Drive page is limited.** The version a file has now is not restored (that would only
   make another copy of it). Where your plan keeps no more earlier versions of a file, so that each restore deletes
   the oldest for good, a file's versions are restored at most three times an hour: a program running as you could

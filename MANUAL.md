@@ -1133,7 +1133,8 @@ compressed and locked with AES-256-GCM under a key derived from the code. A reco
 put under another computer's name, or replaced by an older one is not used, and the Account page
 says so. The server sees how many of your computers keep records (each has its own pair of files), when
 each pair changes, and their length, which is padded. Do not
-delete the folder; if it goes, each computer writes its records to it again.
+delete the folder; if it goes, each computer makes it again and writes its records to it, and the
+Account page says the folder was removed until this computer's records are back in it.
 
 **Signing out** forgets the code, and the sync folders that stay are not synced again until you
 enter it again, or choose **Sync without change records…**.
