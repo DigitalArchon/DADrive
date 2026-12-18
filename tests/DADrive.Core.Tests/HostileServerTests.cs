@@ -485,11 +485,14 @@ public sealed class HostileServerKeyTests : HostileServerTestsBase
         using var shownKey = shown;
 
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
-        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
 
+        // Waited for: the upload refused, which is what a try to send it ends in (ten seconds were not always enough for
+        // the try on a loaded machine: the full run of 18 December).
+        await Drive.WaitUntilAsync(
+            () => Drive.Log.Lines.Any(line => line.Contains($"{docsId} could not be verified: its key is not signed", StringComparison.Ordinal)),
+            "the upload refused");
         Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(shownKey, n.NodePassphrase));
         Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));
-        Assert.Contains(Drive.Log.Lines, line => line.Contains($"{docsId} could not be verified: its key is not signed", StringComparison.Ordinal));
     }
 
     [Fact]
