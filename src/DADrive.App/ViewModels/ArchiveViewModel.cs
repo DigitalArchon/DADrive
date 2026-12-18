@@ -22,7 +22,8 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     /// <summary>What the service says of it now; changed in place, so that a code being typed on the card stays.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Name), nameof(LocalPath), nameof(IsRunning), nameof(IsOwnCode), nameof(WhereText), nameof(EncryptionText), nameof(StatusText), nameof(ProblemText), nameof(HasProblem),
-        nameof(ProgressText), nameof(CanUpdate), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy), nameof(NeedsCode), nameof(CanDownload), nameof(RemoveQuestion), nameof(HasDeclined), nameof(NeedsDriveCode))]
+        nameof(ProgressText), nameof(CanUpdate), nameof(CanUnlock), nameof(CanLock), nameof(CanKeepKey), nameof(CanForgetKey), nameof(IsBusy), nameof(NeedsCode), nameof(CanDownload), nameof(RemoveQuestion), nameof(HasDeclined), nameof(NeedsDriveCode),
+        nameof(OffersPutBack))]
     public partial FolderInfo Info { get; set; }
 
     partial void OnInfoChanged(FolderInfo value)
@@ -102,6 +103,17 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
 
     [RelayCommand]
     private Task AskAgainAsync() => _owner.CallAsync(Methods.AskAgain, new FolderIdRequest(Id));
+
+    /// <summary>
+    /// An earlier copy of the archive's folder at its path (a snapshot brought back): the update waits for a choice. Only
+    /// putting the archive back as the folder is, which is what its update does anyway, is taken: DA Drive never changes
+    /// an archive's folder. Not offered, the archive waited for good (manual check of 18 December).
+    /// </summary>
+    public bool OffersPutBack => Info.EarlierCopy is { Working: false };
+
+    [RelayCommand]
+    private Task PutBackAsTheFolderIsAsync() =>
+        _owner.CallAsync(Methods.AnswerEarlierCopy, new EarlierCopyAnswer(Id, EarlierCopyChoice.ToDrive), TimeSpan.FromSeconds(30));
 
     public bool HasProblem => ProblemText is not null;
 

@@ -312,6 +312,8 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "the Drive has it as a Proton Doc or Sheet, which is changed in the browser, so what is in its file here is not uploaded. If the file holds something you want, copy it somewhere else first. To have the document's placeholder back, move the file to the Trash here, then put the document back from the trash on the Drive page"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal, StringComparison.Ordinal)
             ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, an excluded item, or a temporary file). Once they are moved out, it goes to the Trash"
+        : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.ChangedRefusal, StringComparison.Ordinal)
+            ? "it was removed on the Drive while a file in it was being changed here, and stays here until that change has gone up as a file of its own"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Excluded, StringComparison.Ordinal)
             ? "it stays on this computer because your rules exclude it from sync"
         : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.FileRefusal, StringComparison.Ordinal)

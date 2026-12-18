@@ -35,6 +35,25 @@ public sealed class FailingItemsTests
         Assert.Null(failing.WhyFailing(1, "logs/app.log", isFolder: false));
     }
 
+    /// <summary>
+    /// Manual check of 18 December: a folder removed on the Drive while a file in it was being changed here stays, and
+    /// the change goes up as a file of its own; its card said the folder was one "this computer does not allow to be
+    /// read or changed". It says what is happening, in the activity list too.
+    /// </summary>
+    [Fact]
+    public void A_folder_kept_for_a_change_made_in_it_says_so_not_that_it_may_not_be_read()
+    {
+        var failing = new FailingItems(new ManualTime());
+        var refusal = DADrive.Sync.Safety.Refusal.Of(DADrive.Sync.Linux.FileSystem.NeverSynced.ChangedRefusal, NotAllowed, 7L).Message;
+        failing.Record(1, "Projects/Draft", failed: true, ended: true, NotAllowed, refusal, toDrive: false);
+        Assert.Equal(
+            "An item here is not synced: Projects/Draft (it was removed on the Drive while a file in it was being changed here, and stays here until that change has gone up as a file of its own). It is tried again from time to time.",
+            failing.Describe(1));
+        Assert.Equal(
+            "This folder was removed on the Drive while a file in it was being changed here; it stays here, and the change goes up as its own.",
+            Failures.Describe(NotAllowed, refusal, toDrive: false));
+    }
+
     [Fact]
     public void An_item_that_fails_for_a_lasting_reason_is_told_of_until_it_is_synced()
     {

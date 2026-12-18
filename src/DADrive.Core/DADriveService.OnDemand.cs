@@ -1425,7 +1425,9 @@ public sealed partial class DADriveService
         catch (ServiceException ex)
         {
             // Said on the folder's card; the user's "Stop syncing" tries it again.
-            _logger.LogWarning("A removal that went on could not be finished: {Message}", ex.Message);
+            // Not the error's text, which can name a file (an item in the way): the normal log names none.
+            _logger.LogWarning("A removal that went on could not be finished: {ExceptionType}", ex.GetType().Name);
+            _logger.LogDebug("A removal that went on could not be finished: {Said}", ex.Message);
         }
         finally
         {
@@ -1475,7 +1477,8 @@ public sealed partial class DADriveService
                 }
                 catch (ServiceException ex)
                 {
-                    _logger.LogWarning("The removal of sync folder {FolderId}, begun earlier, could not be finished: {Message}", folder.Id, ex.Message);
+                    _logger.LogWarning("The removal of sync folder {FolderId}, begun earlier, could not be finished: {ExceptionType}", folder.Id, ex.GetType().Name);
+                    _logger.LogDebug("The removal of sync folder {FolderId}, begun earlier, could not be finished: {Said}", folder.Id, ex.Message);
                 }
             }
         }

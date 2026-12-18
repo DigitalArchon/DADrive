@@ -21,8 +21,10 @@ public interface IDetailedLog
 /// <remarks>
 /// <para>
 /// The normal log holds nothing private. Proton's components write "&lt;private&gt;" in place of file names and
-/// the account's address unless debug messages are wanted; DA Drive's own messages leave paths out; and the text of
-/// an error is left out when it holds a path, as the system's errors name the file they are about. Routine HTTP
+/// the account's address unless debug messages are wanted; DA Drive's own messages leave paths out, and a value
+/// passed under a name that says it is one (<see cref="NameKeys"/>) is written as "&lt;private&gt;" all the same; and
+/// the text of an error is left out when it holds a path or a quoted name, as the system's errors name the file they
+/// are about and DA Drive's own quote the item's name. Routine HTTP
 /// messages (four for every request) are left out too, so that the log keeps more than the last few minutes.
 /// </para>
 /// <para>
@@ -159,13 +161,13 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
     private static string Line(LogLevel level, string category, string message) =>
         $"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fff} {level,-11} {category}: {message}";
 
-    /// <summary>An error as the normal log shows it: each error's text only where it names no file.</summary>
+    /// <summary>An error as the normal log shows it: each error's text only where it holds no path and no quoted name.</summary>
     private static string Plain(Exception exception)
     {
         var text = string.Empty;
         for (var e = exception; e is not null; e = e.InnerException)
         {
-            var message = e.Message.Contains('/', StringComparison.Ordinal) ? Withheld : WithoutIds(e.Message);
+            var message = e.Message.AsSpan().IndexOfAny("/\"\u201C\u201D") >= 0 ? Withheld : WithoutIds(e.Message);
             text += $"\n    {(e == exception ? string.Empty : "inner: ")}{e.GetType().Name}: {message}";
         }
 
@@ -236,7 +238,47 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
             ? level >= LogLevel.Debug
             : level >= (category.StartsWith(HttpCategories, StringComparison.Ordinal) ? LogLevel.Warning : LogLevel.Information);
 
-    private void Write(LogLevel level, string category, string message, Exception? exception)
+    /// <summary>
+    /// What a message passes under one of these names is a file's path or name: the normal log writes "&lt;private&gt;"
+    /// for it, whoever logs it. A message of DA Drive's own named the file it was about at Information (manual check of
+    /// 18 December); this keeps the next such slip out of the normal log.
+    /// </summary>
+    internal static readonly HashSet<string> NameKeys = new(StringComparer.Ordinal) { "Path", "RelativePath", "LocalPath", "FullPath", "FilePath", "FileName" };
+
+    private static readonly System.Text.RegularExpressions.Regex Hole = new(@"\{\{|\}\}|\{([^{}:,]+)(?:,[^{}:]*)?(?::([^{}]*))?\}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// The message as the normal log writes it, where it passes a value under one of <see cref="NameKeys"/>: made again
+    /// from its template, with "&lt;private&gt;" for those values. Null where it passes none, or has no template.
+    /// </summary>
+    internal static string? WithoutNames<TState>(TState state)
+    {
+        if (state is not IReadOnlyList<KeyValuePair<string, object?>> values || !values.Any(v => NameKeys.Contains(v.Key))
+            || values.FirstOrDefault(v => v.Key == "{OriginalFormat}").Value is not string template)
+        {
+            return null;
+        }
+
+        var byKey = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, value) in values)
+        {
+            byKey.TryAdd(key, value);
+        }
+
+        return Hole.Replace(template, hole => hole.Value switch
+        {
+            "{{" => "{",
+            "}}" => "}",
+            _ when NameKeys.Contains(hole.Groups[1].Value) => "<private>",
+            _ => byKey.GetValueOrDefault(hole.Groups[1].Value) switch
+            {
+                IFormattable formattable when hole.Groups[2].Success => formattable.ToString(hole.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
+                var value => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "(null)",
+            },
+        });
+    }
+
+    private void Write(LogLevel level, string category, string message, string? normalMessage, Exception? exception)
     {
         var shortCategory = category[(category.LastIndexOf('.') + 1)..];
         lock (_lock)
@@ -249,7 +291,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
             }
             else if (IsEnabled(level, category) && Stopwatch.GetTimestamp() >= _quietUntil)
             {
-                WriteLine(ref _writer, _path, Line(level, shortCategory, WithoutIds(message)) + (exception is null ? string.Empty : Plain(exception)));
+                WriteLine(ref _writer, _path, Line(level, shortCategory, WithoutIds(normalMessage ?? message)) + (exception is null ? string.Empty : Plain(exception)));
             }
         }
     }
@@ -265,7 +307,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         {
             if (IsEnabled(logLevel))
             {
-                owner.Write(logLevel, category, formatter(state, exception), exception);
+                owner.Write(logLevel, category, formatter(state, exception), WithoutNames(state), exception);
             }
         }
     }

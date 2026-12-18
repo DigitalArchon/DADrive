@@ -280,9 +280,18 @@ public sealed class OnDemandMount : IAsyncDisposable
         {
             while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                // The helper's own words; it names no file.
+                // The helper's own words name no file, but fusermount3, which it runs, writes to the same place and
+                // names the mount's (manual check of 18 December): such a line only where names may be.
                 _lastError = line.Length > 300 ? line[..300] : line;
-                _logger.LogInformation("Mount: {Line}", _lastError);
+                if (_lastError.Contains('/', StringComparison.Ordinal))
+                {
+                    _logger.LogInformation("Mount: a line that names a place, left out of the normal log");
+                    _logger.LogDebug("Mount: {Line}", _lastError);
+                }
+                else
+                {
+                    _logger.LogInformation("Mount: {Line}", _lastError);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)

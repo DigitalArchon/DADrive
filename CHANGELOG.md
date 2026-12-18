@@ -167,6 +167,16 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   folder with files on demand, when the name asked for was an ordinary one: it took the other item's name, a
   temporary file's say, and its Drive copy went to the trash with nothing left here to download. A swap is now
   checked both ways, as a rename is.
+- **An archive whose folder was put back from a snapshot waited for good.** Its card said nothing would happen until
+  you chose what to do, and offered nothing to choose. It now offers **Put the archive back as this folder is**, the
+  one choice taken for an archive, which goes on with its update.
+- **A folder kept because of a change made in it was said to be unreadable.** When a folder removed on the Drive stays
+  here because a file in it was changed, its card said "this computer does not allow it to be read or changed". It
+  now says why it stays, and that the change goes up first.
+- **The normal log could name a file**: a file that could not be compared with the Drive yet, an item in the way of
+  a folder with files on demand being removed, and the mount's place in an error of the mount program. None does now,
+  and a value a message passes as a path, or an error that quotes a name, is kept out of the normal log whatever
+  writes it. The detailed log has them, as before.
 - **Bring this folder up to date from the Drive** (for a folder brought back from a snapshot) sent temporary files
   here to the Trash, such as `draft.tmp` or an office program's `~$report.docx`, though sync never touches them. They
   now stay, as what your own rules leave out always did.

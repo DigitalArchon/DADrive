@@ -6769,7 +6769,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             catch (ServiceException ex)
             {
                 kept = true;
-                _logger.LogWarning("A folder with files on demand could not be let go of when forgetting it: {Message}", ex.Message);
+                _logger.LogWarning("A folder with files on demand could not be let go of when forgetting it: {ExceptionType}", ex.GetType().Name);
+                _logger.LogDebug("A folder with files on demand could not be let go of when forgetting it: {Said}", ex.Message);
             }
         }
 

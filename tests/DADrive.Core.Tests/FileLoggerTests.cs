@@ -60,6 +60,35 @@ public sealed class FileLoggerTests : IDisposable
         Assert.Contains(nameof(Thrown), log);
     }
 
+    /// <summary>
+    /// Manual check of 18 December: a message of DA Drive's own passed a file's path at Information, and an error of
+    /// its own quoted an item's name without a slash in it; both reached the normal log. A value passed as a path or a
+    /// file's name is written as "&lt;private&gt;" there, whoever logs it, and an error's text that quotes a name is left
+    /// out. The detailed log keeps both.
+    /// </summary>
+    [Fact]
+    public void A_path_passed_to_a_message_or_a_name_quoted_in_an_error_stays_out_of_the_normal_log()
+    {
+        var logger = _log.CreateLogger("DADrive.Core.Sync.LateAdoption");
+        logger.LogInformation("Not compared yet: \"{Path}\" in folder {FolderId} ({Share:P0} done, {{braces}})", "Taxes/2025 return.pdf", 7, 0.5);
+        logger.LogInformation("Set aside: {FileName}", "letter to Sam.odt");
+        logger.LogWarning(Thrown(new InvalidOperationException("\"secret plan.txt\" could not be kept where the folder was shown")), "A removal failed");
+        logger.LogWarning(Thrown(new InvalidOperationException("The keyring did not answer in time")), "A look failed");
+
+        var log = Normal;
+        Assert.DoesNotContain("2025 return", log);
+        Assert.DoesNotContain("letter to Sam", log);
+        Assert.DoesNotContain("secret plan", log);
+        Assert.Contains("Not compared yet: \"<private>\" in folder 7 (50 % done, {braces})", log);
+        Assert.Contains("Set aside: <private>", log);
+        Assert.Contains($"InvalidOperationException: {FileLoggerProvider.Withheld}", log);
+        Assert.Contains("InvalidOperationException: The keyring did not answer in time", log);
+
+        _log.Set(true);
+        logger.LogInformation("Not compared yet: \"{Path}\"", "Taxes/2025 return.pdf");
+        Assert.Contains("Not compared yet: \"Taxes/2025 return.pdf\"", Detailed);
+    }
+
     /// <summary>Proton's internal IDs identify the account to Proton: the normal log leaves them out.</summary>
     [Fact]
     public void Protons_internal_IDs_are_left_out_of_the_normal_log_and_its_folder_is_private()

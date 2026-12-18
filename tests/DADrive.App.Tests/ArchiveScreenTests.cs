@@ -329,4 +329,34 @@ public sealed class ArchiveScreenTests
         Assert.False(drive.IsUnlockingFolder);
         Assert.False(drive.InLockedFolder);
     });
+
+    /// <summary>
+    /// An archive's folder put back from a snapshot: its card offers putting the archive back as the folder is, the one
+    /// choice taken for an archive, and none that would change the folder. No page offered any choice before, and the
+    /// archive waited for good (manual check of 18 December). Checked on the card's model: shown in a window beside
+    /// another test's Archive page, this test's run never ended (not understood; the page alone, and every other pair
+    /// of tests, are fine).
+    /// </summary>
+    [Fact]
+    public Task An_archive_whose_folder_is_an_earlier_copy_offers_putting_it_back_as_the_folder_is() => Headless.RunAsync(async () =>
+    {
+        const string Said = "What is at this folder's path now is an earlier copy of it (a snapshot brought back, it looks like): its files are the ones that were synced, as they were then. Nothing is synced until you choose what is to be done with it.";
+        var service = WithCode();
+        var archive = new FolderInfo(12, "/home/jamie/Old projects", "a12", "Old projects", false, FolderStatus.Missing, Said,
+            Archive: new ArchiveInfo(Now, Now, ArchiveEncryption.None), EarlierCopy: new EarlierCopyInfo(KeepBothOffered: false));
+        service.State = service.State! with { Archives = [archive] };
+        var model = new MainWindowViewModel(service, () => { }, null);
+        Headless.Settle();
+        var card = Assert.Single(model.Archive.Archives);
+
+        Assert.True(card.OffersPutBack);
+        Assert.Contains("earlier copy", card.ProblemText, StringComparison.Ordinal);
+        await card.PutBackAsTheFolderIsCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AnswerEarlierCopy, (object?)new EarlierCopyAnswer(12, EarlierCopyChoice.ToDrive)), LastOf(service, Methods.AnswerEarlierCopy));
+
+        // Being carried out: nothing to choose.
+        service.Set(service.State with { Archives = [archive with { EarlierCopy = new EarlierCopyInfo(KeepBothOffered: false, Working: true) }] });
+        Headless.Settle();
+        Assert.False(Assert.Single(model.Archive.Archives).OffersPutBack);
+    });
 }

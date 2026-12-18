@@ -262,9 +262,8 @@ synced, and its card asks what to do:
 - **Keep both:** what is the same is taken for one file, and every file that differs is kept
   twice. Not for an encrypted folder.
 
-For an [archive](#archive), DA Drive would take only the second, as it never changes an archive's
-folder on this computer, but the Archive page does not offer that choice yet: take the archive
-off the list (**Remove from list…**) and archive the folder again. A snapshot restored *into* a folder (with `rsync` or a file manager's
+For an [archive](#archive) only the second is offered, on its card (**Put the archive back as this
+folder is**): DA Drive never changes an archive's folder on this computer. A snapshot restored *into* a folder (with `rsync` or a file manager's
 copy) is taken as your edits: the older versions go up as new ones.
 
 **Watching for changes.** DA Drive watches every folder in a sync folder, and Linux limits how
@@ -747,7 +746,7 @@ DA Drive's first rule is not to lose your files.
 - **A folder removed on the Drive takes nothing along that was never on it.** If it holds
   anything sync does not carry (another disk, a link, a name that is not valid text, a temporary
   file such as a lock file), it stays, and the window says why. If it holds a change of yours not
-  yet synced, it stays too, and that file goes up first.
+  yet synced, it stays too, the folder's card says so, and that file goes up first.
 - **A removal or newer version from the Drive waits while the file here may hold edits:** the
   file is read and compared with what was synced before it goes to the Trash. If DA Drive cannot
   confirm it, the file stays and the folder says "Not all synced".
@@ -1414,11 +1413,10 @@ Only your user account can open these folders.
 
 ### Logs
 
-DA Drive always keeps a log, `~/.local/state/dadrive/daemon.log`. It does not name your account, and
-mostly no files: Proton's components write file names as `<private>`, an error's text that holds
-a path is left out, and Proton's IDs for your Drive, folders and keys are shown as `[id]`. Some of
-DA Drive's own messages can still name a file in a sync folder, so look at the log before you pass
-it on. Settings has a
+DA Drive always keeps a log, `~/.local/state/dadrive/daemon.log`. It names no files and not your
+account: file names, and any value a message passes as a path or a file's name, are written as
+`<private>`, an error's text that holds a path or a quoted name is left out, and Proton's IDs for
+your Drive, folders and keys are shown as `[id]`. Settings has a
 **detailed log** for tracking down a problem: it has everything, names included, goes to a file of
 its own (`daemon-detailed.log`), and is deleted when you turn it off. Look at it before passing it
 on.

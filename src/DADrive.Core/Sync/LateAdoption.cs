@@ -392,7 +392,9 @@ internal sealed class LateAdoption : IDisposable
 
         if (added)
         {
-            _logger.LogInformation("A synced file here could not be compared with the Drive yet; the folder is read again in a while: \"{Path}\"", relativePath);
+            // Its name only where names may be: the normal log names no file (manual check of 18 December).
+            _logger.LogInformation("A synced file here could not be compared with the Drive yet; the folder is read again in a while");
+            _logger.LogDebug("Not compared with the Drive yet: \"{Path}\"", relativePath);
             UnverifiedChanged?.Invoke();
         }
     }
