@@ -315,6 +315,15 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Whether a folder in it is left out because it cannot be read.</summary>
     public bool HasUnreadable => _skipped?.HasUnreadable == true;
 
+    /// <summary>
+    /// Synced files here not compared with the Drive yet, by their path from the sync folder (see
+    /// <see cref="LateAdoption.Unverified"/>): the folder is not up to date while there are any.
+    /// </summary>
+    public IReadOnlyList<string> Unverified => Volatile.Read(ref _lateAdoption)?.Unverified ?? [];
+
+    /// <summary>Raised when <see cref="Unverified"/> changes.</summary>
+    public event EventHandler? UnverifiedChanged;
+
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
 
     /// <summary>
@@ -573,6 +582,7 @@ public sealed class FolderSync : IAsyncDisposable
                 VerifyArchive = watching.ReadOnly && !firstStart,
             };
             late.Matched = (path, size, unchanged) => FileMatched?.Invoke(path, size, unchanged);
+            late.UnverifiedChanged += () => UnverifiedChanged?.Invoke(this, EventArgs.Empty);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 
             // A folder removed on the Drive stays here while what is new in it is still on its way to the engine.

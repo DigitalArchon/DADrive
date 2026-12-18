@@ -465,12 +465,14 @@ public sealed class LateAdoptionTests : IDisposable
         late.KnownPlace = (_, _) => Task.FromResult<(string Name, long FolderId)?>(("notes.txt", rootId));
         late.SyncedRevision = (_, _, _, _) => Task.FromResult<(string Id, string Revision)?>(("source", "rev0"));
 
-        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => ListAsync(listing));
-        Assert.Equal(FileSystemErrorCode.IntegrityFailure, refused.ErrorCode);
+        var waiting = Assert.Single(await ListAsync(listing));
+        Assert.Equal(0, waiting.ContentVersionHint);
+        Assert.Equal(["notes.txt"], late.Unverified);
         unreadable = false;
         var moved = Assert.Single(await ListAsync(listing));
         Assert.True(moved.ContentVersionHintForKnown);
         Assert.False(witness.Has(moved.Id));
+        Assert.Empty(late.Unverified);
     }
 
     [Fact]
@@ -718,8 +720,11 @@ public sealed class LateAdoptionTests : IDisposable
         late.UtcNow = () => DateTime.UtcNow + LateAdoption.SettleFor;
         late.MappedLink = (_, _) => throw new TimeoutException();
 
-        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => ListAsync(listing));
-        Assert.Equal(FileSystemErrorCode.IntegrityFailure, refused.ErrorCode);
+        // Not told: passed on as it is and named as not yet compared, never certified as the Drive's (and never refused,
+        // which stopped the listing of the whole folder: review of 8daf93c).
+        var waiting = Assert.Single(await ListAsync(listing));
+        Assert.Equal(0, waiting.ContentVersionHint);
+        Assert.Equal(["other.txt"], late.Unverified);
         Assert.False(witness.Has(Stat("other.txt").Id));
 
         late.MappedLink = (_, _) => Task.FromResult<string?>("source");
@@ -727,6 +732,7 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.True(moved.ContentVersionHintForKnown);
         Assert.NotEqual(Adoption.VersionOf("target", "rev1"), moved.ContentVersionHint);
         Assert.False(witness.Has(moved.Id));
+        Assert.Empty(late.Unverified);
         Assert.Equal(moved.ContentVersionHint, Assert.Single(await ListAsync(listing)).ContentVersionHint);
     }
 

@@ -333,8 +333,104 @@ internal sealed class LateAdoption : IDisposable
 
     public void Dispose()
     {
+        lock (_lock)
+        {
+            _recheck?.Dispose();
+            _recheck = null;
+        }
+
         _stopping.Cancel();
         _stopping.Dispose();
+    }
+
+    /// <summary>
+    /// Synced files here that could not be compared with the Drive yet (the Drive did not answer for the file, or the file
+    /// was caught changing as it was read), with no record to vouch for them: by their path from the sync folder. Each
+    /// went to the engine as it was, so that the rest of its folder, and its move, went on; while any is here the
+    /// folder is not up to date, and the engine is had read the folder again now and then (see
+    /// <see cref="RecheckUnverifiedEvery"/>) until each is compared. Refused, the listing of its folder stopped at it
+    /// and nothing after it synced; passed as unchanged, an edit in it stayed here, called up to date (review of
+    /// 8daf93c). Not kept across a start: one without a record is compared at every start until it is.
+    /// </summary>
+    public IReadOnlyList<string> Unverified
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _unverified.Values.OrderBy(p => p, StringComparer.Ordinal)];
+            }
+        }
+    }
+
+    /// <summary>Raised when <see cref="Unverified"/> changes.</summary>
+    public event Action? UnverifiedChanged;
+
+    /// <summary>How often the engine is had read the folder again while a file waits to be compared.</summary>
+    internal TimeSpan RecheckUnverifiedEvery { get; init; } = TimeSpan.FromMinutes(1);
+
+    private readonly Dictionary<long, string> _unverified = [];
+    private Timer? _recheck;
+
+    private void Defer(long id, string relativePath)
+    {
+        bool added;
+        lock (_lock)
+        {
+            if (_stopping.IsCancellationRequested)
+            {
+                return;
+            }
+
+            added = !_unverified.TryGetValue(id, out var was) || was != relativePath;
+            _unverified[id] = relativePath;
+            _recheck ??= new Timer(_ => RecheckUnverified(), null, RecheckUnverifiedEvery, RecheckUnverifiedEvery);
+        }
+
+        if (added)
+        {
+            _logger.LogInformation("A synced file here could not be compared with the Drive yet; the folder is read again in a while: \"{Path}\"", relativePath);
+            UnverifiedChanged?.Invoke();
+        }
+    }
+
+    private void Settle(long id)
+    {
+        bool removed;
+        lock (_lock)
+        {
+            removed = _unverified.Remove(id);
+            if (_unverified.Count == 0)
+            {
+                _recheck?.Dispose();
+                _recheck = null;
+            }
+        }
+
+        if (removed)
+        {
+            UnverifiedChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Has the engine read the folder again, so that each file still waiting to be compared is judged anew.</summary>
+    private void RecheckUnverified()
+    {
+        List<HereEventLog> logs;
+        lock (_lock)
+        {
+            if (_unverified.Count == 0 || _stopping.IsCancellationRequested)
+            {
+                return;
+            }
+
+            logs = [.. _logs];
+        }
+
+        foreach (var log in logs)
+        {
+            log.RequestReread();
+        }
     }
 
     public IRemoteFileSystemClientFactory OverDrive(IRemoteFileSystemClientFactory inner) => new DriveFiles(inner, this);
@@ -580,6 +676,12 @@ internal sealed class LateAdoption : IDisposable
         /// Refused, it stopped the listing of its whole folder.
         /// </summary>
         Unread,
+
+        /// <summary>
+        /// A synced file with no record to vouch for it that could not be compared just now (see <see cref="Unverified"/>):
+        /// passed to the engine as it is, and compared again when the folder is next read.
+        /// </summary>
+        Deferred,
     }
 
     /// <summary>
@@ -600,6 +702,27 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     /// <param name="replaced">The file ID of a synced file this one was put in the place of; 0 if none.</param>
     private async Task<(Finding Finding, long Version)> JudgeAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken, long replaced = 0)
+    {
+        var mapped = new System.Runtime.CompilerServices.StrongBox<string?>();
+        var judged = await JudgeOnceAsync(relativePath, id, size, lastWriteTimeUtc, cancellationToken, replaced, mapped).ConfigureAwait(false);
+
+        // Not to be told just now, of a file the engine has as synced (or one whose mapping could not be asked): in a sync
+        // folder, passed on as it is and compared again later (see Unverified). An archive's update refuses it instead,
+        // as it may not end with old bytes in the archive.
+        if (!VerifyArchive && id != 0 && (judged.Finding == Finding.MoveUnverified || (judged.Finding == Finding.NotTold && mapped.Value is not null)))
+        {
+            Defer(id, relativePath);
+
+            return (Finding.Deferred, 0);
+        }
+
+        Settle(id);
+
+        return judged;
+    }
+
+    private async Task<(Finding Finding, long Version)> JudgeOnceAsync(
+        string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken, long replaced, System.Runtime.CompilerServices.StrongBox<string?> mappedOut)
     {
         if (relativePath.Length == 0 || id == 0 || Excluded(relativePath))
         {
@@ -629,6 +752,7 @@ internal sealed class LateAdoption : IDisposable
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var mapped = MappedLink is { } lookup ? await lookup(id, both.Token).ConfigureAwait(false) : null;
+            mappedOut.Value = mapped;
 
             checkingMove = mapped is not null;
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
@@ -652,6 +776,14 @@ internal sealed class LateAdoption : IDisposable
                     if (withLinked == Finding.Same)
                     {
                         return (Finding.None, 0);
+                    }
+
+                    // Not told just now (the Drive did not answer, the file was caught changing): compared again, not sent
+                    // up as different. Sent up, a file only moved here had a second version of the same bytes, fetched
+                    // again by the other computers (review of 8daf93c).
+                    if (linked is not null && withLinked == Finding.NotTold)
+                    {
+                        return (Finding.MoveUnverified, 0);
                     }
 
                     // Not to be read here: named, not refused, or the listing of the folder stopped at it and what came
@@ -684,13 +816,11 @@ internal sealed class LateAdoption : IDisposable
                 return (checkingMove ? Finding.MoveUnverified : Finding.None, 0);
             }
 
-            // Moved here and on the Drive alike, so that the names agree again: a move all the same. Without a digest
-            // the content is fetched to tell an edit made here; gone by the agreeing names, it stayed here (review of
-            // ec1169c). One that did not move is not fetched: every file of an old Drive would be.
-            if (fetch && !checkingMove && !(mapped is not null && !VerifyArchive && await MovedHereAsync(relativePath, id, both.Token).ConfigureAwait(false)))
-            {
-                return (Finding.None, 0);
-            }
+            // Without a digest the content is fetched and compared, moved or not: a file with no record to vouch for it is
+            // judged only after Delete checksums, or until a transfer or this comparison has recorded it, so this is once
+            // for each such file. Fetched only when it looked moved, an edit stayed here when the names agreed again (a
+            // move here and on the Drive alike, of the file or of a folder above it), or when it had not moved at all
+            // (reviews of ec1169c and 8daf93c).
 
             // Compared before, to the end, with this version of the Drive's file: a new version of it is compared anew.
             var key = (id, size, lastWriteTimeUtc.Ticks, remoteId, revision);
@@ -1094,20 +1224,6 @@ internal sealed class LateAdoption : IDisposable
         var (finding, _) = await CompareAsync(relativePath, id, size, lastWriteTimeUtc, linked, (id, size, lastWriteTimeUtc.Ticks, linkId, revision), fetch).ConfigureAwait(false);
 
         return finding;
-    }
-
-    /// <summary>
-    /// Whether the engine last had the file here elsewhere (another name, or another folder): moved here, or here and on
-    /// the Drive alike. False when it cannot tell.
-    /// </summary>
-    private async Task<bool> MovedHereAsync(string relativePath, long id, CancellationToken token)
-    {
-        if (KnownPlace is not { } place || await place(id, token).ConfigureAwait(false) is not { } known)
-        {
-            return false;
-        }
-
-        return known.Name != Path.GetFileName(relativePath) || known.FolderId != FolderIdOf(Path.GetDirectoryName(relativePath) ?? string.Empty);
     }
 
     /// <summary>The Drive's item of that name in that place, below the sync folder's Drive folder; null if there is none.</summary>
@@ -1668,6 +1784,29 @@ internal sealed class LateAdoption : IDisposable
             }
         }
 
+        /// <summary>1 while a reading of the whole folder asked for by <see cref="RequestReread"/> waits to be passed on.</summary>
+        private int _rereadQueued;
+
+        /// <summary>
+        /// Has the engine read the whole folder again, after what is queued: as when the watcher's changes came too fast,
+        /// so that a file still to be compared with the Drive is judged anew (see <see cref="Unverified"/>). At most one
+        /// waits at a time.
+        /// </summary>
+        public void RequestReread()
+        {
+            if (Interlocked.Exchange(ref _rereadQueued, 1) != 0)
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref _outstanding);
+            if (!_queue.Writer.TryWrite(new EventLogEntriesReceivedEventArgs<long>([new EventLogEntry<long>(EventLogChangeType.Skipped)], null)))
+            {
+                Done();
+                Volatile.Write(ref _rereadQueued, 0);
+            }
+        }
+
         /// <summary>Has what is kept back looked at again soon: at most one such look waits at a time.</summary>
         private void Tick()
         {
@@ -1709,6 +1848,7 @@ internal sealed class LateAdoption : IDisposable
                                 if (entry.ChangeType == EventLogChangeType.Skipped)
                                 {
                                     Volatile.Write(ref _overflowed, 0);
+                                    Volatile.Write(ref _rereadQueued, 0);
                                 }
 
                                 // A synced file and the file put in its place, told of together, are kept back together.

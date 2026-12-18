@@ -157,6 +157,13 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   DA Drive now follows each file's original Drive link through a folder move. This also covers a local
   edit made while another computer renamed the file or its folder, or renamed it as you did here, including a
   file whose Drive version has no checksum, which is fetched to be compared.
+- **After Delete checksums, an edit to an old file without a Drive checksum could stay off the Drive.** When the
+  file or a folder above it was renamed alike here and on the Drive, or it was not moved at all, or one look at
+  the Drive failed, the edit stayed here with the folder up to date. Such a file is now downloaded once to be
+  compared. And a file that cannot be compared just then is named on the folder's card and compared again every
+  minute, instead of stopping the rest of the folder or being taken as it was.
+- **A file the damage check could not read was not said.** It is now named on the folder's card until it can be
+  read and checked.
 - **A file that could not be read could hide an edit or stop its folder after Delete checksums.** A synced file
   this computer did not let DA Drive read (its permissions, a bad block) while it was moved, here or on another
   computer, was either called up to date with an edit still only here, or stopped the folder's other files from

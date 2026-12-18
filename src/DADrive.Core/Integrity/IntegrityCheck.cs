@@ -349,6 +349,12 @@ internal sealed class IntegrityCheck(
 
     public async ValueTask DisposeAsync()
     {
+        lock (_notReadLock)
+        {
+            _notReadTimer?.Dispose();
+            _notReadTimer = null;
+        }
+
         await _stopping.CancelAsync().ConfigureAwait(false);
         try
         {
@@ -559,6 +565,139 @@ internal sealed class IntegrityCheck(
         }
     }
 
+    /// <summary>
+    /// Synced files whose record says they are as they were (their size and time) that could not be read to be checked
+    /// (no permission), by file ID, with their path from the folder: nothing shows they hold what the record says, so the
+    /// folder names them and is not up to date, and they are tried again now and then (see <see cref="NotReadRecheck"/>).
+    /// Read once more, a difference is reported as damage, as ever. Unsaid, an edit with its size and time put back sat
+    /// in such a file with the folder up to date until a restart after it could be read (review of 8daf93c).
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> _notRead = new();
+    private readonly Lock _notReadLock = new();
+    private Timer? _notReadTimer;
+    private int _notReadRechecking;
+
+    /// <summary>See <see cref="_notRead"/>: by their path from the folder.</summary>
+    public IReadOnlyCollection<string> NotRead => [.. _notRead.Values];
+
+    /// <summary>How often the files that could not be read are tried again.</summary>
+    internal TimeSpan NotReadRecheck { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>A file could not be read: kept as one not read, if its record says it should hold what it held.</summary>
+    private void NoteNotRead(string path)
+    {
+        try
+        {
+            using var handle = LinuxFs.OpenPath(Libc.AT_FDCWD, path);
+            var stat = LinuxFs.Describe(handle);
+            if (stat.Kind == NodeKind.Directory || !records.TryGet(stat.Id, out var record) || !Same(record, stat))
+            {
+                return;
+            }
+
+            var relative = Path.GetRelativePath(root, path);
+            if (_notRead.TryGetValue(stat.Id, out var was) && was == relative)
+            {
+                return;
+            }
+
+            _notRead[stat.Id] = relative;
+            lock (_notReadLock)
+            {
+                if (!_stopping.IsCancellationRequested)
+                {
+                    _notReadTimer ??= new Timer(_ => RecheckNotRead(), null, NotReadRecheck, NotReadRecheck);
+                }
+            }
+
+            Progressed?.Invoke();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Gone meanwhile, or not to be looked at at all: nothing to keep.
+        }
+    }
+
+    /// <summary>Tries each file that could not be read again, where it is now (found by its ID if it moved).</summary>
+    private void RecheckNotRead()
+    {
+        if (Interlocked.Exchange(ref _notReadRechecking, 1) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var token = _stopping.Token;
+                foreach (var (id, relative) in _notRead.ToArray())
+                {
+                    token.ThrowIfCancellationRequested();
+                    var path = Path.Combine(root, relative);
+                    if (IdAt(path) != id)
+                    {
+                        // Moved or renamed meanwhile (by the Drive, say): looked for by its ID.
+                        string? found = null;
+                        if (RootDevice() is { } device)
+                        {
+                            foreach (var (each, stat) in FilesToCheck(device, static () => { }))
+                            {
+                                if (stat.Id == id)
+                                {
+                                    found = each;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (found is null)
+                        {
+                            _notRead.TryRemove(id, out _);
+                            Progressed?.Invoke();
+                            continue;
+                        }
+
+                        path = found;
+                        _notRead[id] = Path.GetRelativePath(root, path);
+                    }
+
+                    Check(path, token);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+            {
+                // Stopped, or the folder not to be looked at now: the next try says.
+            }
+            finally
+            {
+                Volatile.Write(ref _notReadRechecking, 0);
+                lock (_notReadLock)
+                {
+                    if (_notRead.IsEmpty)
+                    {
+                        _notReadTimer?.Dispose();
+                        _notReadTimer = null;
+                    }
+                }
+            }
+        });
+    }
+
+    private static long IdAt(string path)
+    {
+        try
+        {
+            using var handle = LinuxFs.OpenPath(Libc.AT_FDCWD, path);
+
+            return LinuxFs.Describe(handle).Id;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
     /// <summary>Checks one file; false if it could not be looked at.</summary>
     private bool Check(string path, CancellationToken cancellationToken)
     {
@@ -571,11 +710,17 @@ internal sealed class IntegrityCheck(
         catch (IOException ex)
         {
             logger.LogInformation("A file could not be checked: {ExceptionType}", ex.GetType().Name);
+            NoteNotRead(path);
 
             return false;
         }
 
         var stat = reading.Stat;
+        if (_notRead.TryRemove(stat.Id, out _))
+        {
+            Progressed?.Invoke();
+        }
+
         switch (reading.Outcome)
         {
             case ReadOutcome.NotAFile or ReadOutcome.Changed:

@@ -2814,7 +2814,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         || _failing.Describe(folderId) is not null
         || WaitingForWritersIn(folderId) is not null
         || _listingFailures.Any(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
-        || (_engines.TryGetValue(folderId, out var engine) && engine.HasUnreadable);
+        || (_engines.TryGetValue(folderId, out var engine) && (engine.HasUnreadable || engine.Unverified.Count > 0))
+        || _checks.GetValueOrDefault(folderId)?.NotRead.Count > 0;
 
     /// <summary>Why a folder cannot be synced with a Drive folder, or null if it can.</summary>
     /// <summary>
@@ -4535,6 +4536,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             OnChanged();
         };
         engine.SkippedChanged += (_, _) => OnChanged();
+        engine.UnverifiedChanged += (_, _) => OnChanged();
         engine.BeginListing = () => BeginListing(folder.Id);
         engine.ComparingWithDriveChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
@@ -6870,6 +6872,23 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_trashProblems.TryGetValue(folderId, out var trashProblem))
         {
             parts.Add(trashProblem);
+        }
+
+        // A synced file not compared with the Drive yet, with no record to vouch for it (see FolderSync.Unverified), and
+        // one the damage check could not read (see IntegrityCheck.NotRead): named, as nothing yet shows they are synced.
+        if (_engines.TryGetValue(folderId, out var waiting) && waiting.Unverified is { Count: > 0 } unverified)
+        {
+            parts.Add(unverified.Count == 1
+                ? $"A file here has not been compared with the Drive yet: {unverified[0]}. It is compared again every minute."
+                : $"{unverified.Count} files here have not been compared with the Drive yet, among them {unverified[0]}. They are compared again every minute.");
+        }
+
+        if (_checks.GetValueOrDefault(folderId)?.NotRead is { Count: > 0 } notRead)
+        {
+            var first = notRead.Order(StringComparer.Ordinal).First();
+            parts.Add(notRead.Count == 1
+                ? $"A file here could not be read to check it for damage: {first} (this computer does not allow it to be read). It is checked again from time to time."
+                : $"{notRead.Count} files here could not be read to check them for damage, among them {first}. They are checked again from time to time.");
         }
 
         if (_engines.TryGetValue(folderId, out var engine) && engine.Skipped is { } skipped)
