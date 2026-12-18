@@ -118,12 +118,27 @@ for suite in "$@"; do
     log=$results/$suite.log
     [ "$(cat "$results/$suite.status" 2>/dev/null)" = 0 ] || status=1
     echo "== $suite ($(cat "$results/$suite.seconds" 2>/dev/null) s): $(grep -E '^ +(total|failed|succeeded|skipped):' "$log" | tr -s ' \n' ' ')"
-    # On failure: which tests, and the start of what the first one said; and any test still running after five minutes.
+    # On failure: which tests, and the start of what each said; and any test still running after five minutes.
     # A test's line can follow another program's message on the same line (a test's own "ln: failed to create hard
     # link" without its line end): found wherever it starts, or a failure was counted and never named.
     grep -oE 'failed DADrive\..*' "$log"
     grep -F '[Long Running Test]' "$log" | awk -F"'" '{ last[$2] = $0 } END { for (t in last) print "   " last[t] }' | cut -c1-240 | head -20
-    grep -m1 -A40 -E 'failed DADrive\.' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
+    # What each failure said, from the results file: in the log, the messages of two tests that failed together are
+    # mixed, and one of them was lost (the full run of 18 December).
+    if [ -f "$results/$suite.xml" ] && command -v python3 >/dev/null; then
+        python3 - "$results/$suite.xml" <<'FAILURES' || true
+import sys
+import xml.etree.ElementTree as ET
+for test in ET.parse(sys.argv[1]).iter("test"):
+    if test.get("result") == "Fail":
+        print("   " + (test.get("name") or "?")[:220])
+        said = [line for line in (test.findtext("failure/message") or "").splitlines() if " Information " not in line]
+        for line in said[:12]:
+            print("     " + line[:220])
+FAILURES
+    else
+        grep -m1 -A40 -E 'failed DADrive\.' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
+    fi
     if [ "$slowest" -gt 0 ] && [ -f "$results/$suite.xml" ]; then
         # A class's tests run one after another, so the slowest class is how long the suite takes at best.
         grep -o '<collection [^>]*' "$results/$suite.xml" \
