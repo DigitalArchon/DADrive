@@ -488,6 +488,61 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
         Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
     }
 
+    /// <summary>
+    /// The folder of record files was called "DA Drive records" before 1.3.0-beta.1. A computer of this version taking its
+    /// records up gives it its new name in place, with the same ID, so that a computer of an earlier version (which keeps
+    /// to the ID) goes on with it; and records go on as before.
+    /// </summary>
+    [Fact]
+    public async Task The_folder_of_record_files_under_its_old_name_is_renamed_in_place_at_the_next_start()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        var folder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == DADriveService.RecordsFolderName);
+
+        // As an earlier version left it, while A is not running.
+        await a.DisposeAsync();
+        await using (var web = await A.SignInAsync())
+        {
+            await web.Browser.RenameAsync(folder.Id, DADriveService.OldRecordsFolderName, Ct);
+        }
+
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _ = a;
+        await A.WaitUntilAsync(
+            async () => (await a.ListDriveAsync(a.DriveRoot(), Ct)).Any(i => i.Id == folder.Id && i.Name == DADriveService.RecordsFolderName),
+            "the folder renamed in place");
+
+        // Records go on into the same folder: B joins and takes a file made on A since without asking.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "made after");
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var __ = b;
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "after.txt")), "the file on B");
+        Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
+        Assert.Equal([folder.Id], (await a.ListDriveAsync(a.DriveRoot(), Ct)).Where(i => DADriveService.IsRecordsFolderName(i.Name)).Select(i => i.Id));
+    }
+
+    /// <summary>A computer joining while the folder still has its old name (no computer of this version has started yet) finds it, and renames it.</summary>
+    [Fact]
+    public async Task A_computer_joining_finds_the_folder_of_record_files_under_its_old_name_and_renames_it()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        var folder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == DADriveService.RecordsFolderName);
+        await using (var web = await A.SignInAsync())
+        {
+            await web.Browser.RenameAsync(folder.Id, DADriveService.OldRecordsFolderName, Ct);
+        }
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "made after");
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var __ = b;
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "after.txt")), "the file on B");
+        Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
+        await A.WaitUntilAsync(
+            async () => (await a.ListDriveAsync(a.DriveRoot(), Ct)).Where(i => DADriveService.IsRecordsFolderName(i.Name)).Select(i => (i.Id, i.Name)).SequenceEqual([(folder.Id, DADriveService.RecordsFolderName)]),
+            "the folder renamed by the computer joining, and no other made");
+    }
+
     [Fact]
     public async Task A_change_held_before_its_record_was_read_goes_through_when_the_record_is_there_though_nothing_said_so()
     {

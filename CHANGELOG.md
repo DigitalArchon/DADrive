@@ -79,6 +79,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 
 ### Changed
 
+- **The folder of change records on your Drive is now called `DADrive-Records`** (it was `DA Drive records`). The
+  first computer of this version that starts with change records on renames it in place; a computer joining finds
+  it under either name. A computer still on an earlier version goes on with it, but one of an earlier version that
+  joins change records afterwards would not find it: move all your computers to this version together.
 - **Restoring a version on the Drive page is limited.** The version a file has now is not restored (that would only
   make another copy of it). Where your plan keeps no more earlier versions of a file, so that each restore deletes
   the oldest for good, a file's versions are restored at most three times an hour: a program running as you could

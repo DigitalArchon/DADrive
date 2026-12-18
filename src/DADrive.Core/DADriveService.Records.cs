@@ -21,7 +21,19 @@ namespace DADrive.Core;
 public sealed partial class DADriveService
 {
     /// <summary>The Drive folder, at the top of "My files", the record files are kept in.</summary>
-    internal const string RecordsFolderName = "DA Drive records";
+    /// <summary>
+    /// The folder at the top of the Drive that holds the record files. Called <see cref="OldRecordsFolderName"/> before
+    /// 1.3.0-beta.1: it is found under either name, and the first computer of this version that takes its records up
+    /// renames it in place (<see cref="RenameOldRecordsFolderAsync"/>). Computers of earlier versions go on with it, as
+    /// they keep to its ID.
+    /// </summary>
+    internal const string RecordsFolderName = "DADrive-Records";
+
+    /// <summary>What the folder of record files was called before 1.3.0-beta.1.</summary>
+    internal const string OldRecordsFolderName = "DA Drive records";
+
+    /// <summary>Whether a folder at the top of the Drive is called as the folder of record files is, or was.</summary>
+    internal static bool IsRecordsFolderName(string? name) => name is RecordsFolderName or OldRecordsFolderName;
 
     /// <summary>Where the code was kept before it became the DA Drive code, with a card of its own (<see cref="TakeUpCode"/>).</summary>
     private const string RecordsCodeItemBefore = "records-code";
@@ -892,6 +904,7 @@ public sealed partial class DADriveService
                 try
                 {
                     await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
+                    await RenameOldRecordsFolderAsync(records, backend, _stopping.Token).ConfigureAwait(false);
                     await ReadRecordsAsync(_stopping.Token).ConfigureAwait(false);
                     await WriteRecordsAsync(_stopping.Token).ConfigureAwait(false);
 
@@ -1964,15 +1977,36 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>The records folder at the top of "My files": found, or made (when not joining).</summary>
-    private static async Task<string?> FindRecordsFolderAsync(IFileSystemClient<string> client, IDriveBackend backend, bool create, CancellationToken cancellationToken)
+    /// <summary>
+    /// The records folder at the top of "My files": found (under its name, or the one it had before 1.3.0-beta.1, which it
+    /// is then given), or made (when not joining).
+    /// </summary>
+    private async Task<string?> FindRecordsFolderAsync(IFileSystemClient<string> client, IDriveBackend backend, bool create, CancellationToken cancellationToken)
     {
+        NodeInfo<string>? old = null;
         await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(backend.RootFolderId), cancellationToken).ConfigureAwait(false))
         {
-            if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Name == RecordsFolderName && child.Id is { Length: > 0 } id)
+            if (child.IsHeld || !child.Attributes.HasFlag(FileAttributes.Directory) || child.Id is not { Length: > 0 } id)
+            {
+                continue;
+            }
+
+            if (child.Name == RecordsFolderName)
             {
                 return id;
             }
+
+            if (child.Name == OldRecordsFolderName)
+            {
+                old ??= child;
+            }
+        }
+
+        if (old is { Id: { } oldId })
+        {
+            await RenameRecordsFolderAsync(client, old, cancellationToken).ConfigureAwait(false);
+
+            return oldId;
         }
 
         if (!create)
@@ -1983,6 +2017,49 @@ public sealed partial class DADriveService
         var made = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(backend.RootFolderId).WithName(RecordsFolderName), cancellationToken).ConfigureAwait(false);
 
         return made.Id;
+    }
+
+    /// <summary>
+    /// The folder of record files, where it has the name it had before 1.3.0-beta.1, given its name now: in place, by its
+    /// ID, so that a computer of an earlier version, which keeps to that ID, goes on with it. One that cannot be renamed
+    /// (something of that name is there already, Proton does not answer) is used as it is, and tried again at the next start.
+    /// </summary>
+    private async Task RenameOldRecordsFolderAsync(ChangeRecords records, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        if (records.RecordsFolderId is not { } id)
+        {
+            return;
+        }
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DriveChecksLimit);
+            var client = RawClient(backend);
+            var folder = await client.GetInfoAsync(NodeInfo<string>.Empty().WithId(id), limit.Token).ConfigureAwait(false);
+            if (folder.ParentId == backend.RootFolderId && folder.Name == OldRecordsFolderName)
+            {
+                await RenameRecordsFolderAsync(client, folder, limit.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Whether the folder of record files has its name from before 1.3.0-beta.1 could not be told: {ExceptionType}", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>Gives the folder of record files its name now; a rename that fails leaves it under the one it has.</summary>
+    private async Task RenameRecordsFolderAsync(IFileSystemClient<string> client, NodeInfo<string> folder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await client.MoveAsync(folder, NodeInfo<string>.Empty().WithParentId(folder.ParentId).WithName(RecordsFolderName), cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("The folder of record files was given its name from 1.3.0-beta.1 on");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("The folder of record files could not be given its new name, and is used under its old one: {ExceptionType}", ex.GetType().Name);
+        }
     }
 
     /// <summary>A Drive client with no records layer: the record files themselves are not recorded.</summary>

@@ -272,10 +272,10 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         return true;
     }
 
-    /// <summary>The folder DA Drive keeps its record files in: a folder of that name at the top of the Drive.</summary>
+    /// <summary>The folder DA Drive keeps its record files in: a folder of that name (or its name before 1.3.0-beta.1) at the top of the Drive.</summary>
     private bool IsRecordsFolder(string? listedFolderId, NodeInfo<string> child) =>
         _driveRootId is not null && listedFolderId == _driveRootId && IsFolder(child.Attributes)
-        && string.Equals(child.Name, DADriveService.RecordsFolderName, StringComparison.Ordinal);
+        && DADriveService.IsRecordsFolderName(child.Name);
 
     /// <summary>
     /// Whether a change in the feed is the folder of record files itself, or something in it, as known by its name at
@@ -288,7 +288,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             return false;
         }
 
-        if (entry.ParentId == _driveRootId && IsFolder(entry.Attributes) && string.Equals(entry.Name, DADriveService.RecordsFolderName, StringComparison.Ordinal)
+        if (entry.ParentId == _driveRootId && IsFolder(entry.Attributes) && DADriveService.IsRecordsFolderName(entry.Name)
             && entry.Id is { Length: > 0 } id)
         {
             _recordsFolderSeen = id;

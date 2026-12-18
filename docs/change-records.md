@@ -54,7 +54,8 @@ the server never sees, so they can tell their own changes from anyone else's.
 - **Entry** (`RecordEntry`): item, parent and version as 128-bit truncated SHA-256 of their
   Drive IDs (only equality is asked of them); name; folder or file; removed; SHA-256 of the
   content (when known); change count; time recorded (informational only).
-- **Per computer**, in the `DA Drive records` folder at the top of "My files":
+- **Per computer**, in the `DADrive-Records` folder at the top of "My files" (`DA Drive records` before 1.3.0-beta.1:
+  found under either name, and renamed in place, by its ID, by the first computer of 1.3 that takes its records up):
   `<guid>.base` (all its entries) and `<guid>.recent` (its changes since that base). A new base
   is written when the changes since outgrow a quarter of it (at least 2,000); removals older
   than 90 days are dropped then (see "Removals" below). Every file takes the next sequence

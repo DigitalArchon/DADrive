@@ -108,8 +108,10 @@ public sealed class RecordsGateTests
         Assert.Equal(FileSystemErrorCode.ObjectNotFound, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => ListAsync(Root))).ErrorCode);
     }
 
-    [Fact]
-    public async Task The_folder_of_record_files_is_never_an_engines_business_with_change_records_on_or_off()
+    [Theory]
+    [InlineData(DADriveService.RecordsFolderName)]
+    [InlineData(DADriveService.OldRecordsFolderName)]
+    public async Task The_folder_of_record_files_is_never_an_engines_business_with_change_records_on_or_off(string recordsFolderName)
     {
         // A sync folder that is the top of the Drive, on a computer that keeps no change records.
         _inUse = null;
@@ -118,9 +120,9 @@ public sealed class RecordsGateTests
         var client = gate.Wrap(new Factory(_drive)).CreateClient(default);
         _drive.Children[DriveTop] =
         [
-            Folder("records", parent: DriveTop, DADriveService.RecordsFolderName),
+            Folder("records", parent: DriveTop, recordsFolderName),
             Folder("mine", parent: DriveTop, "Documents"),
-            File("note", parent: DriveTop, DADriveService.RecordsFolderName, "v1"),
+            File("note", parent: DriveTop, recordsFolderName, "v1"),
         ];
 
         var listed = new List<NodeInfo<string>>();
@@ -137,7 +139,7 @@ public sealed class RecordsGateTests
         var passed = new List<string?>();
         gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
         feed.Raise(
-            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "records", ParentId = DriveTop, Name = DADriveService.RecordsFolderName, Attributes = FileAttributes.Directory },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "records", ParentId = DriveTop, Name = recordsFolderName, Attributes = FileAttributes.Directory },
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "a-record-file", ParentId = "records", Name = "0123.base" },
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "mine", ParentId = DriveTop, Name = "Documents", Attributes = FileAttributes.Directory });
 

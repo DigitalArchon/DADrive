@@ -1120,7 +1120,9 @@ other computers take it without asking; an answer counts only for the change as 
 **Accept all** accepts the ones listed. Look at a change before you accept it: the name shown is
 the Drive's, which a server with your password can choose.
 
-**Where they are kept.** In `DA Drive records` at the top of your Drive, two files per computer,
+**Where they are kept.** In `DADrive-Records` at the top of your Drive (called `DA Drive records` before
+1.3.0-beta.1, and renamed in place by the first computer of this version that starts with records on),
+two files per computer,
 compressed and locked with AES-256-GCM under a key derived from the code. A record file altered,
 put under another computer's name, or replaced by an older one is not used, and the Account page
 says so. The server sees how many of your computers keep records (each has its own pair of files), when

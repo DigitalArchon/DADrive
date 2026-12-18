@@ -718,7 +718,7 @@ public sealed partial class DADriveService
         var records = _records?.RecordsFolderId;
         var top = backend.RootFolderId;
 
-        return (id, parent, name) => id == records || (parent == top && name == RecordsFolderName);
+        return (id, parent, name) => id == records || (parent == top && IsRecordsFolderName(name));
     }
 
     /// <summary>
