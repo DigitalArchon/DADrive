@@ -698,9 +698,22 @@ internal sealed class IntegrityCheck(
         }
     }
 
+    /// <summary>
+    /// Whether a file, by ID, is not to be opened now: one being put back from the Drive. The restore holds a lease on
+    /// it, which any open breaks, and the restore then stops as if a program had opened the file: a damaged file is
+    /// checked again and again (review of c844157, finding 1).
+    /// </summary>
+    public Func<long, bool>? LeftAlone { get; init; }
+
     /// <summary>Checks one file; false if it could not be looked at.</summary>
     private bool Check(string path, CancellationToken cancellationToken)
     {
+        // Known by a handle that does not open the file's content (O_PATH), which a lease does not count.
+        if (LeftAlone is { } leftAlone && leftAlone(IdAt(path)))
+        {
+            return true;
+        }
+
         ContentReading reading;
         try
         {

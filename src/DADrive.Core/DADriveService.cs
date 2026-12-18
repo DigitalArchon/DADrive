@@ -363,6 +363,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private readonly Dictionary<int, Task> _restoresLetGo = [];
 
+    /// <summary>Files being put back from the Drive, by folder and file ID: the damage check does not open them meanwhile.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int FolderId, long FileId), byte> _leftAlone = new();
+
     /// <summary>For tests: run once a restore is past the point where Stop can end it, before the file is put right.</summary>
     internal Func<Task>? PastRestoreStopPoint { get; set; }
 
@@ -4817,6 +4820,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                         _checkRate)
                     {
                         Exclude = ExclusionsOf(folder),
+                        LeftAlone = fileId => !_leftAlone.IsEmpty && _leftAlone.ContainsKey((folder.Id, fileId)),
                         Progressed = OnChanged,
                         Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
                         ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,
@@ -6271,8 +6275,22 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     // Not waited for without end, holding every other change: on the failing disk a restore is for, the
                     // write can stop answering. Let go of then; the folder starts syncing again once it has ended.
+                    // The folder's damage check, whichever runs, leaves the file alone for as long as this runs, even let
+                    // go of: its looks would break the restore's lease (review of c844157, finding 1).
+                    var fileId = finding.SavedOverBy ?? finding.FileId;
                     var restoring = Task.Run(
-                        () => ContentRestorer.Restore(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
+                        () =>
+                        {
+                            _leftAlone[(folder.Id, fileId)] = 0;
+                            try
+                            {
+                                return ContentRestorer.Restore(folder.LocalPath, path, fileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash());
+                            }
+                            finally
+                            {
+                                _leftAlone.TryRemove((folder.Id, fileId), out _);
+                            }
+                        },
                         CancellationToken.None);
                     long unreadable;
                     try
@@ -6370,10 +6388,16 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = restoring.ContinueWith(
             async done =>
             {
-                _ = done.Exception;
                 if (done.IsCompletedSuccessfully)
                 {
+                    _logger.LogInformation("A restore that was let go of ended: the file is put back");
                     restored();
+                }
+                else if (done.Exception?.InnerException is { } failed)
+                {
+                    // The file stays held as damaged. Why, in the detailed log: the refusals say no names, but other errors may.
+                    _logger.LogWarning("A restore that was let go of ended without putting the file back ({ExceptionType})", failed.GetType().Name);
+                    _logger.LogDebug("The restore that was let go of: {Message}", failed.Message);
                 }
 
                 DeleteRestoreDownload(download);

@@ -62,66 +62,74 @@ internal static class ContentRestorer
 
         using var target = new SafeFileHandle(targetFd.DangerousGetHandle(), ownsHandle: false);
 
-        // From here to the end no other program opens the file without waiting: a write lease, which the kernel grants
-        // only while no other program has the file open, and breaks when one tries to, making it wait (up to the system's
-        // lease-break-time, 45 seconds by default). A program that wrote into the file while the Drive's copy went in
-        // lost what it wrote, under the Drive's copy, and the check of the content found nothing amiss, so the hold was
-        // lifted without a word (review of 2e7d00a, finding 1). Taken before anything is done, and looked at before each
-        // piece is written: one broken while a large file is copied or written is seen at once, before anything more is
-        // written, not once the file is written whole and cut to length (review of c844157, finding 1).
-        var leased = (takeLease ?? TakeWriteLease)(targetFd.Value);
-        if (leased == false)
+        // While the Drive's copy goes in, no other program opens the file without waiting: a write lease, which the
+        // kernel grants only while no other program has the file open, and breaks when one tries to, making it wait (up
+        // to the system's lease-break-time, 45 seconds by default). A program that wrote into the file while the Drive's
+        // copy went in lost what it wrote, under the Drive's copy, and the check of the content found nothing amiss, so
+        // the hold was lifted without a word (review of 2e7d00a, finding 1). Asked for once before anything is done: a
+        // file a program has open, or one no lease can be had on, is refused with nothing changed (review of c844157,
+        // finding 1). Let go of again for the copy to the Trash, which takes long on the failing disk a restore is for:
+        // any look at the file meanwhile (DA Drive's own damage check, a file manager's) would break it, and a save
+        // meanwhile is seen by the file's change time below.
+        var take = takeLease ?? TakeWriteLease;
+        var asked = take(targetFd.Value);
+        if (asked == false)
         {
             throw new RefusedException("A program has the file open, so the Drive's copy was not put into it: what the program writes would have been lost. Nothing was changed. Close the file there, then choose again.");
         }
 
-        if (leased is null)
+        if (asked is null)
         {
             // Another user's file, or a disk that gives no leases: nothing would keep a program from saving into it while
             // the Drive's copy goes in, and what it saved would be lost (review of c844157, finding 1).
             throw new RefusedException("DA Drive cannot keep other programs out of this file while the Drive's copy goes in (it is another user's, or on a disk that does not allow it), so nothing was changed. Download the Drive's copy from the Drive page, and put it in place yourself.");
         }
 
+        _ = Libc.Fcntl(targetFd.Value, Libc.F_SETLEASE, Libc.F_UNLCK);
+
+        // The damaged copy goes to the Trash first: if anything below fails, it is still there to look at. Its own name is
+        // only for the moment it takes, and is cut to fit beside a long name (the Trash shows the file's own); a name in
+        // a script of two or three bytes a character made it too long, and the repair failed (sync-failure review of
+        // 6 December, item 78).
+        var suffix = $".damaged-{Guid.NewGuid():N}";
+        var copyName = $".~{Client.NameValidator.CutToBytes(name, Client.NameValidator.MaxNameBytes - 2 - suffix.Length)}{suffix}";
+        long unreadable;
         try
         {
-            // The damaged copy goes to the Trash first: if anything below fails, it is still there to look at. Its own name is
-            // only for the moment it takes, and is cut to fit beside a long name (the Trash shows the file's own); a name in
-            // a script of two or three bytes a character made it too long, and the repair failed (sync-failure review of
-            // 6 December, item 78).
-            var suffix = $".damaged-{Guid.NewGuid():N}";
-            var copyName = $".~{Client.NameValidator.CutToBytes(name, Client.NameValidator.MaxNameBytes - 2 - suffix.Length)}{suffix}";
-            long unreadable;
-            try
+            using (var copyFd = LinuxFs.Open(parent.Value, copyName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "open", 0b110_000_000))
+            using (var copy = new SafeFileHandle(copyFd.DangerousGetHandle(), ownsHandle: false))
             {
-                using (var copyFd = LinuxFs.Open(parent.Value, copyName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "open", 0b110_000_000))
-                using (var copy = new SafeFileHandle(copyFd.DangerousGetHandle(), ownsHandle: false))
-                {
-                    unreadable = CopyReadable((buffer, offset) => RandomAccess.Read(target, buffer.Span, offset), copy, stat.Size);
+                unreadable = CopyReadable((buffer, offset) => RandomAccess.Read(target, buffer.Span, offset), copy, stat.Size);
 
-                    // On the disk, name and all, before the file it was copied from is written over.
-                    RandomAccess.FlushToDisk(copy);
-                }
-
-                using (var folder = LinuxFs.Open(parent.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open"))
-                {
-                    if (Libc.FSync(folder.Value) != 0)
-                    {
-                        throw new LinuxIoException(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), "fsync");
-                    }
-                }
-
-                // Under the file's own name in the Trash: under the copy's, which begins with a dot, file managers that hide
-                // such names hid it there too (live test of 8 December).
-                trash.MoveToTrash(parent, copyName, path, stat.Device, trashedAs: name);
-            }
-            catch
-            {
-                Libc.UnlinkAt(parent.Value, copyName, 0);
-                throw;
+                // On the disk, name and all, before the file it was copied from is written over.
+                RandomAccess.FlushToDisk(copy);
             }
 
-            ThrowIfLeaseBroken(targetFd, "A program opened the file while its damaged version was copied to the Trash, so nothing was put into it. Its damaged version is in the Trash. Choose again once the program is done with the file.");
+            using (var folder = LinuxFs.Open(parent.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open"))
+            {
+                if (Libc.FSync(folder.Value) != 0)
+                {
+                    throw new LinuxIoException(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), "fsync");
+                }
+            }
 
+            // Under the file's own name in the Trash: under the copy's, which begins with a dot, file managers that hide
+            // such names hid it there too (live test of 8 December).
+            trash.MoveToTrash(parent, copyName, path, stat.Device, trashedAs: name);
+        }
+        catch
+        {
+            Libc.UnlinkAt(parent.Value, copyName, 0);
+            throw;
+        }
+
+        if (take(targetFd.Value) != true)
+        {
+            throw new RefusedException("A program opened the file while its damaged version was copied to the Trash, so nothing was put into it. Its damaged version is in the Trash. Choose again once the program is done with the file.");
+        }
+
+        try
+        {
             // Saved into meanwhile (another program does not stop with the sync engine): what was saved stays, and so
             // does the hold (second check of the public beta review, 7 December). The damaged copy is in the Trash.
             if (LinuxFs.ChangeTime(targetFd.Value) != changed)
