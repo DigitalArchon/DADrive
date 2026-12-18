@@ -131,10 +131,10 @@ import sys
 import xml.etree.ElementTree as ET
 for test in ET.parse(sys.argv[1]).iter("test"):
     if test.get("result") == "Fail":
-        print("   " + (test.get("name") or "?")[:220])
+        print("   " + (test.get("name") or "?")[:300])
         said = [line for line in (test.findtext("failure/message") or "").splitlines() if " Information " not in line]
         for line in said[:12]:
-            print("     " + line[:220])
+            print("     " + line[:2000])
 FAILURES
     else
         grep -m1 -A40 -E 'failed DADrive\.' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
