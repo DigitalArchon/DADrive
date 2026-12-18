@@ -333,7 +333,8 @@ in `~/.local/share/dadrive/ondemand/` and syncs as any sync folder.
   stays unmounted until **Mount again** on its card.
 - **Stopping such a folder** asks whether to keep what was downloaded. Kept, those files stay
   where the folder was shown, as ordinary files. Not kept, they are deleted, except files you
-  changed or made that had not reached your Drive: those always stay. Each file is read before
+  changed or made that had not reached your Drive: those always stay, as do symbolic links and
+  empty folders made there. Each file is read before
   it is deleted, and one that is not the Drive's version is kept, whatever its size and time
   say. If removing it is cut short, DA Drive finishes when it next starts.
 - **Signing out** unmounts the folder; what was downloaded stays, and the folder is back when
@@ -769,9 +770,11 @@ DA Drive's first rule is not to lose your files.
   through; only your answer does. A held removal is dropped only once sync has run for a day
   without asking for it again (you put the files back). If that record cannot be read, or DA
   Drive stopped with a change to it not yet saved (a full disk, then a crash), every removal is
-  held until you answer, as what was held cannot be known.
+  held until you answer, as what was held cannot be known, even one you let through just
+  before. So is every removal while that record cannot be written when DA Drive starts.
 - **A file that arrives from the Drive is never made executable** here (a new version of a file
-  you made executable keeps that permission).
+  you made executable keeps that permission). A new version keeps the file's permissions and its
+  access control list (ACL), and opens it to no one more.
 
 ### Ransomware and other harmful programs
 
@@ -978,9 +981,12 @@ the good version on your Drive. DA Drive checks for this:
   - **Restore from Drive:** downloads the Drive's copy, checks it against the record, puts a copy
     of the damaged file in the desktop Trash, and writes the good content back into the file. A
     file with other names on the disk (hard links) is not written into: download the Drive's
-    copy and put it in place yourself.
+    copy and put it in place yourself. Nor is a file a program has open: close it there, then
+    choose again. A program that opens it while it is being written waits until DA Drive is
+    done, and the file then stays held, as it may hold what that program wrote.
   - **Keep this version:** for when the change was yours (some tools put back a file's old time
-    after changing it). The file is then synced as an edit.
+    after changing it). The file is then synced as an edit. A file moved or renamed since it was
+    found stays held: put it back where it was, then choose again.
 - **It never takes a folder it cannot see properly as one whose files are gone.** A missing sync
   folder is waited for, a file it cannot read is passed over, and records are dropped only after
   a pass that looked at everything.

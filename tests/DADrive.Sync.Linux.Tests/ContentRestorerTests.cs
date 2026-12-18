@@ -124,6 +124,65 @@ public sealed class ContentRestorerTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 2e7d00a, finding 1: a program with the file open could write into it while the Drive's copy went in, and
+    /// what it wrote was lost under the Drive's copy without a word. With the file open, the Drive's copy is not put in.
+    /// </summary>
+    [Fact]
+    public void A_file_a_program_has_open_is_not_written_into()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+
+        ContentRestorer.RefusedException refused;
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+        {
+            refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash));
+        }
+
+        Assert.Contains("A program has the file open", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("damaged", File.ReadAllText(path));
+        Assert.Equal("damaged", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder.Combine("Trash", "files")))));
+    }
+
+    /// <summary>
+    /// Review of 2e7d00a, finding 1: a program opening the file while the Drive's copy goes in waits until it is in, and
+    /// then writes as it meant to; the file stays held, and nothing the program wrote is lost.
+    /// </summary>
+    [Fact]
+    public void A_program_opening_the_file_while_it_is_put_right_waits_and_the_file_stays_held()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy\n");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+        System.Diagnostics.Process? appender = null;
+
+        var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
+        {
+            // Another program appends to the file: its open waits for the lease.
+            appender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added by a program\n' >> \"$1\"", "sh", path]));
+            // Waited for until it is in its open of the file (openat, 257 on x86-64), held there by the lease.
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(20);
+            }
+
+            Assert.True(InOpen(appender.Id), "the program held in its open of the file");
+        }));
+
+        Assert.Contains("A program opened the file", refused.Message, StringComparison.Ordinal);
+        Assert.True(appender!.WaitForExit(TimeSpan.FromSeconds(30)));
+        Assert.Equal("the Drive's copy\nadded by a program\n", File.ReadAllText(path));
+    }
+
+    /// <summary>
     /// Second check of the public beta review, 7 December: a file with another name outside the sync folder (a hard link
     /// in a backup folder) was written into, and changed under that name too. It is refused, and nothing is touched.
     /// </summary>
@@ -146,6 +205,19 @@ public sealed class ContentRestorerTests : IDisposable
         Assert.Equal("damaged", File.ReadAllText(backup));
         Assert.False(Directory.Exists(_folder.Combine("Trash", "files")) && Directory.GetFiles(_folder.Combine("Trash", "files")).Length > 0);
         Assert.Equal(["notes.txt"], Directory.GetFiles(sync).Select(Path.GetFileName));
+    }
+
+    /// <summary>Whether a process is in an openat call now (its first field in /proc, the call's number).</summary>
+    private static bool InOpen(int pid)
+    {
+        try
+        {
+            return File.ReadAllText($"/proc/{pid}/syscall").StartsWith("257 ", StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]

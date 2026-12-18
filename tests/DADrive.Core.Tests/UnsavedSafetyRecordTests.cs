@@ -21,6 +21,8 @@ public sealed class UnsavedSafetyRecordTests : IDisposable
 
     private string Mark => _drive.Paths.SafetyFile + ".unsaved";
 
+    private string SpareMark => _drive.Paths.SafetyUnsavedSpareMark;
+
     private async Task<int> PausedFolderAsync(DADriveService service)
     {
         var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
@@ -81,6 +83,68 @@ public sealed class UnsavedSafetyRecordTests : IDisposable
 
         // And a restart changes nothing until then.
         await using (service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.NotNull(await LocalRemoval(service.Gate, 2, folder));
+            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal), folder, 2);
+            Assert.Null(await LocalRemoval(service.Gate, 2, folder));
+        }
+    }
+
+    /// <summary>
+    /// Review of 2e7d00a, finding 4: the mark was made beside the record, so a disk that would not take the record (full,
+    /// or not writable) would not take the mark either, and a restart held nothing of what had been held. A second mark is
+    /// kept in the runtime folder.
+    /// </summary>
+    [Fact]
+    public async Task A_hold_whose_mark_could_not_be_made_beside_the_record_holds_every_removal_at_the_next_start()
+    {
+        var service = await _drive.StartServiceAsync();
+        var folder = await PausedFolderAsync(service);
+        await _drive.WaitUntilAsync(() => !File.Exists(Mark) && !File.Exists(SpareMark), "what the folder changed saved");
+
+        // Neither the record nor the mark beside it can be written.
+        var blocked = Directory.CreateDirectory(_drive.Paths.SafetyFile + ".new");
+        var markBlocked = Directory.CreateDirectory(Mark);
+        Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects", folder));
+        await _drive.WaitUntilAsync(() => File.Exists(SpareMark), "the change marked in the runtime folder");
+        await service.DisposeAsync();
+        Assert.True(File.Exists(SpareMark));
+        Assert.DoesNotContain("folder-1", await File.ReadAllTextAsync(_drive.Paths.SafetyFile, Ct), StringComparison.Ordinal);
+        blocked.Delete();
+        markBlocked.Delete();
+
+        await using (service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.NotNull(await LocalRemoval(service.Gate, 1, folder));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects", folder));
+            await _drive.WaitUntilAsync(() => !File.Exists(Mark) && !File.Exists(SpareMark), "the holds saved, and both marks gone");
+        }
+    }
+
+    /// <summary>
+    /// Review of 2e7d00a, finding 4: after the computer is turned off the runtime folder's mark is gone too. A record that
+    /// still cannot be written at the start could not have taken the last change either: every removal is held.
+    /// </summary>
+    [Fact]
+    public async Task A_record_that_cannot_be_written_at_the_start_holds_every_removal()
+    {
+        int folder;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            folder = await PausedFolderAsync(service);
+            await _drive.WaitUntilAsync(() => !File.Exists(Mark) && !File.Exists(SpareMark), "what the folder changed saved");
+        }
+
+        var blocked = Directory.CreateDirectory(_drive.Paths.SafetyFile + ".new");
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.NotNull(await LocalRemoval(service.Gate, 1, folder));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects", folder));
+        }
+
+        // With room again, and nothing answered: still held, by the mark that could be made this time.
+        blocked.Delete();
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
         {
             Assert.NotNull(await LocalRemoval(service.Gate, 2, folder));
             service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal), folder, 2);

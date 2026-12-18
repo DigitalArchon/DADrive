@@ -90,6 +90,11 @@ internal static class StoreRemoval
                         Unsynced = found.Unsynced + (content == Content.Unsynced ? 1 : 0),
                     };
                 }
+                else if ((entry.Mode & Libc.S_IFMT) == Libc.S_IFLNK)
+                {
+                    // Never synced, so only here: kept, as Keep keeps it.
+                    found = found with { Here = found.Here + 1, Unsynced = found.Unsynced + 1 };
+                }
             }, () => found = found with { Unnamed = found.Unnamed + 1 }, cancellationToken);
         }
     }
@@ -143,6 +148,10 @@ internal static class StoreRemoval
                 {
                     using var inner = LinuxFs.OpenDirectory(folder.Value, name);
                     Own(inner, device);
+
+                    // A folder with nothing in it may be one made here and not yet on the Drive: kept, as it costs
+                    // nothing (review of 2e7d00a, finding 3). One whose files are all on the Drive goes, as before.
+                    var empty = !LinuxFs.ReadNames(inner, cancellationToken: cancellationToken).Any();
                     var made = Libc.MkdirAt(target.Value, name, 0x1C0) == 0;
                     if (!made && Marshal.GetLastPInvokeError() != Libc.EEXIST)
                     {
@@ -166,7 +175,11 @@ internal static class StoreRemoval
                     }
 
                     count += kept;
-                    if (kept == 0)
+                    if (empty)
+                    {
+                        count++;
+                    }
+                    else if (kept == 0)
                     {
                         // Nothing of it stays: neither does the folder, unless it was there with something in it.
                         _ = Libc.UnlinkAt(target.Value, name, Libc.AT_REMOVEDIR);
@@ -188,6 +201,14 @@ internal static class StoreRemoval
                     }
 
                     Move(folder, name, file, target, ref copyBuffer, ref parentsSynced, cancellationToken, beforeDirectorySync, renameAnswered);
+                    count++;
+                    afterEach?.Invoke(name);
+                }
+                else if ((entry.Mode & Libc.S_IFMT) == Libc.S_IFLNK)
+                {
+                    // A symbolic link is never synced, so it is only here: kept, whatever else is (review of 2e7d00a,
+                    // finding 3). It was deleted with the store.
+                    KeepLink(folder, name, target);
                     count++;
                     afterEach?.Invoke(name);
                 }
@@ -313,6 +334,64 @@ internal static class StoreRemoval
         var stat = LinuxFs.Describe(file);
 
         return state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc) ? Content.Synced : Content.Unsynced;
+    }
+
+    /// <summary>
+    /// Moves a symbolic link to where the folder was shown, or (on another disk) makes it there anew with what it holds.
+    /// Nothing is written over: a link there already that holds the same is one kept in an earlier go, anything else
+    /// stops it.
+    /// </summary>
+    private static unsafe void KeepLink(SafeFd folder, string name, SafeFd target)
+    {
+        if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
+        {
+            return;
+        }
+
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == Libc.EEXIST)
+        {
+            if (LinkHolds(target, name) is { } there && LinkHolds(folder, name) is { } here && there.AsSpan().SequenceEqual(here))
+            {
+                return;
+            }
+
+            throw new KeptPlaceTakenException(name);
+        }
+
+        if (errno != Libc.EXDEV)
+        {
+            throw new LinuxIoException(errno, "rename");
+        }
+
+        var holds = LinkHolds(folder, name) ?? throw new LinuxIoException(Marshal.GetLastPInvokeError(), "readlink");
+        var terminated = new byte[holds.Length + 1];
+        holds.CopyTo(terminated, 0);
+        fixed (byte* value = terminated)
+        {
+            if (Libc.SymlinkAt(value, target.Value, name) != 0)
+            {
+                var made = Marshal.GetLastPInvokeError();
+                if (made == Libc.EEXIST && LinkHolds(target, name) is { } there && there.AsSpan().SequenceEqual(holds))
+                {
+                    return;
+                }
+
+                throw made == Libc.EEXIST ? new KeptPlaceTakenException(name) : new LinuxIoException(made, "symlink");
+            }
+        }
+    }
+
+    /// <summary>What the symbolic link <paramref name="name"/> holds, or null if it is not one (or is gone).</summary>
+    private static unsafe byte[]? LinkHolds(SafeFd folder, string name)
+    {
+        var buffer = new byte[4096];
+        fixed (byte* value = buffer)
+        {
+            var length = Libc.ReadLinkAt(folder.Value, name, value, (nuint)buffer.Length);
+
+            return length < 0 ? null : buffer[..(int)length];
+        }
     }
 
     private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Func<int>? beforeDirectorySync, Func<int>? renameAnswered)

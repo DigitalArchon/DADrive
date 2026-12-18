@@ -192,6 +192,14 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "fsetxattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int FSetXAttr(int fd, string name, byte* value, nuint size, int flags);
 
+    /// <summary>What a symbolic link holds, as bytes (it need not be text).</summary>
+    [LibraryImport(LibraryName, EntryPoint = "readlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint ReadLinkAt(int dirFd, string path, byte* buffer, nuint size);
+
+    /// <summary>Makes a symbolic link holding <paramref name="target"/> (bytes, ending in a zero).</summary>
+    [LibraryImport(LibraryName, EntryPoint = "symlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int SymlinkAt(byte* target, int newDirFd, string linkPath);
+
     [LibraryImport(LibraryName, EntryPoint = "fgetxattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint FGetXAttr(int fd, string name, byte* value, nuint size);
 
@@ -221,7 +229,9 @@ internal static unsafe partial class Libc
 
     public const int F_SETSIG = 10;
     public const int F_SETLEASE = 1024;
+    public const int F_GETLEASE = 1025;
     public const int F_RDLCK = 0;
+    public const int F_WRLCK = 1;
     public const int F_UNLCK = 2;
 
     /// <summary>Urgent data on a socket: a signal nothing in DA Drive asks for, so the system ignores it.</summary>

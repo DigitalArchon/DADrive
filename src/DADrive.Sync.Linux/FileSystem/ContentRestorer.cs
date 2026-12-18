@@ -35,8 +35,9 @@ internal static class ContentRestorer
     /// content nor the temporary copy can be written outside the sync folder, wherever the file itself has been moved.
     /// </param>
     /// <param name="expectedId">The damaged file's ID: nothing is done if the path now names another file.</param>
+    /// <param name="whileWriting">For tests: called once the Drive's copy has begun to go in.</param>
     /// <returns>How many bytes of the damaged file could not be read, and are blank in its copy in the Trash.</returns>
-    public static long Restore(string syncRoot, string path, long expectedId, string goodContent, DateTime lastWriteTimeUtc, DesktopTrash trash)
+    public static long Restore(string syncRoot, string path, long expectedId, string goodContent, DateTime lastWriteTimeUtc, DesktopTrash trash, Action? whileWriting = null)
     {
         var directory = Path.GetDirectoryName(path)!;
         var name = Path.GetFileName(path);
@@ -97,40 +98,96 @@ internal static class ContentRestorer
             throw;
         }
 
-        // Saved into meanwhile (another program does not stop with the sync engine): what was saved stays, and so does
-        // the hold (second check of the public beta review, 7 December). The damaged copy is in the Trash all the same.
-        if (LinuxFs.ChangeTime(targetFd.Value) != changed)
+        // From here to the end no other program opens the file without waiting: a write lease, which the kernel grants
+        // only while no other program has the file open, and breaks when one tries to, making it wait (up to the system's
+        // lease-break-time, 45 seconds by default). A program that wrote into the file while the Drive's copy went in
+        // lost what it wrote, under the Drive's copy, and the check of the content found nothing amiss, so the hold was
+        // lifted without a word (review of 2e7d00a, finding 1). A system that gives no lease (the file is another user's)
+        // is put right as before, with the checks below.
+        var leased = TakeWriteLease(targetFd);
+        if (leased == false)
         {
-            throw new RefusedException("The file was saved into while it was being put right, so it was left as it is, with what was saved. Its damaged version is in the Trash. Look at it again, then choose.");
+            throw new RefusedException("A program has the file open, so the Drive's copy was not put into it: what the program writes would have been lost. Its damaged version is in the Trash. Close the file there, then choose again.");
         }
 
-        // Into the same file: written whole from the start, cut to length, flushed to disk, given its time.
-        using (var source = File.OpenRead(goodContent))
+        try
         {
-            var buffer = new byte[ChunkSize];
-            long offset = 0;
-            int read;
-            while ((read = source.Read(buffer)) > 0)
+            // Saved into meanwhile (another program does not stop with the sync engine): what was saved stays, and so
+            // does the hold (second check of the public beta review, 7 December). The damaged copy is in the Trash.
+            if (LinuxFs.ChangeTime(targetFd.Value) != changed)
             {
-                RandomAccess.Write(target, buffer.AsSpan(0, read), offset);
-                offset += read;
+                throw new RefusedException("The file was saved into while it was being put right, so it was left as it is, with what was saved. Its damaged version is in the Trash. Look at it again, then choose.");
             }
 
-            RandomAccess.SetLength(target, offset);
+            // Into the same file: written whole from the start, cut to length, flushed to disk, given its time.
+            using (var source = File.OpenRead(goodContent))
+            {
+                var buffer = new byte[ChunkSize];
+                long offset = 0;
+                int read;
+                while ((read = source.Read(buffer)) > 0)
+                {
+                    RandomAccess.Write(target, buffer.AsSpan(0, read), offset);
+                    offset += read;
+                    if (whileWriting is { } hook)
+                    {
+                        whileWriting = null;
+                        hook();
+                    }
+                }
+
+                RandomAccess.SetLength(target, offset);
+            }
+
+            RandomAccess.FlushToDisk(target);
+            File.SetLastWriteTimeUtc(target, lastWriteTimeUtc);
+
+            // Written into by something else in the moment between the look above and the end of the write: not the
+            // Drive's copy, and not that program's either. Said, and the file stays held.
+            if (!SameContent(target, goodContent))
+            {
+                throw new RefusedException("Something else wrote to the file while the Drive's copy was being put into it, so it is neither. Its damaged version is in the Trash; look at the file, then choose again.");
+            }
+
+            // A program tried to open the file meanwhile: it waits for the lease, or (past the system's wait) went on and
+            // may have written. Either way not said to be the Drive's copy: the file stays held, to be looked at.
+            if (leased == true && !StillLeased(targetFd))
+            {
+                throw new RefusedException("A program opened the file while the Drive's copy was being put into it, so it may hold what that program wrote. Its damaged version is in the Trash; look at the file, then choose again.");
+            }
         }
-
-        RandomAccess.FlushToDisk(target);
-        File.SetLastWriteTimeUtc(target, lastWriteTimeUtc);
-
-        // Written into by something else in the moment between the look above and the end of the write: not the Drive's
-        // copy, and not that program's either. Said, and the file stays held.
-        if (!SameContent(target, goodContent))
+        finally
         {
-            throw new RefusedException("Something else wrote to the file while the Drive's copy was being put into it, so it is neither. Its damaged version is in the Trash; look at the file, then choose again.");
+            if (leased == true)
+            {
+                _ = Libc.Fcntl(targetFd.Value, Libc.F_SETLEASE, Libc.F_UNLCK);
+            }
         }
 
         return unreadable;
     }
+
+    /// <summary>
+    /// A write lease on the file: true if granted, false if another program has the file open, null if the system gives
+    /// none for it. The kernel signals a break with the signal named here, which the system ignores (see <see cref="Writers"/>).
+    /// </summary>
+    private static bool? TakeWriteLease(SafeFd file)
+    {
+        if (Libc.Fcntl(file.Value, Libc.F_SETSIG, Libc.SIGURG) != 0)
+        {
+            return null;
+        }
+
+        if (Libc.Fcntl(file.Value, Libc.F_SETLEASE, Libc.F_WRLCK) == 0)
+        {
+            return true;
+        }
+
+        return System.Runtime.InteropServices.Marshal.GetLastPInvokeError() == Libc.EAGAIN ? false : null;
+    }
+
+    /// <summary>Whether the write lease is still whole: no program has tried to open the file since it was taken.</summary>
+    private static bool StillLeased(SafeFd file) => Libc.Fcntl(file.Value, Libc.F_GETLEASE, 0) == Libc.F_WRLCK;
 
     private static bool SameContent(SafeFileHandle file, string other)
     {

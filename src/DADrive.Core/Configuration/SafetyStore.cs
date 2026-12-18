@@ -80,13 +80,20 @@ internal sealed class SafetyStore : IAsyncDisposable
 
     /// <param name="snapshot">What to save, taken when the save happens.</param>
     /// <param name="saveDelay">How long after a change it is saved; a second if not given (tests shorten it).</param>
-    public SafetyStore(string path, Func<SafetyRecord> snapshot, ILogger logger, TimeSpan? saveDelay = null)
+    /// <param name="spareMark">
+    /// Where a second mark of a change not saved is kept, on another disk than the record (the runtime folder): a disk
+    /// that will not take the record will not take a mark beside it either (review of 2e7d00a, finding 4).
+    /// </param>
+    public SafetyStore(string path, Func<SafetyRecord> snapshot, ILogger logger, TimeSpan? saveDelay = null, string? spareMark = null)
     {
         _path = path;
         _snapshot = snapshot;
         _logger = logger;
         SaveDelay = saveDelay ?? TimeSpan.FromSeconds(1);
+        _marks = spareMark is null ? [UnsavedMarker(path)] : [UnsavedMarker(path), spareMark];
     }
+
+    private readonly string[] _marks;
 
     private static string UnsavedMarker(string path) => path + ".unsaved";
 
@@ -94,29 +101,40 @@ internal sealed class SafetyStore : IAsyncDisposable
     /// Whether the last run ended with a change to the record not saved: killed, a crash or a power cut before a save, or
     /// a save that failed (a full disk, a folder that could not be written), which is only tried again. The record may
     /// then hold less than was held, so what was held is not known, as for a damaged record (security review of 18
-    /// December). The mark is made at a change and taken away once the record is saved with nothing changed since.
+    /// December). The mark is made at a change and taken away once the record is saved with nothing changed since; either
+    /// of its two places says so.
     /// </summary>
-    public static bool EndedUnsaved(string path) => File.Exists(UnsavedMarker(path));
+    public static bool EndedUnsaved(string path, string? spareMark = null) =>
+        File.Exists(UnsavedMarker(path)) || (spareMark is not null && File.Exists(spareMark));
 
-    /// <summary>Makes or takes away the mark of a change not saved. Called holding <see cref="_lock"/>.</summary>
+    /// <summary>
+    /// Whether the record could be saved now. One that cannot (a full disk, a folder that cannot be written) loses what is
+    /// held at a restart: nothing held since the last save can be kept, nor can the mark that says so beside it.
+    /// </summary>
+    public static bool CanSave(string path) => JsonFile.CanWrite(path);
+
+    /// <summary>Makes or takes away the mark of a change not saved, in each of its places. Called holding <see cref="_lock"/>.</summary>
     private void MarkUnsaved(bool unsaved)
     {
-        try
+        foreach (var mark in _marks)
         {
-            if (unsaved)
+            try
             {
-                using (File.Create(UnsavedMarker(_path)))
+                if (unsaved)
                 {
+                    using (File.Create(mark))
+                    {
+                    }
+                }
+                else
+                {
+                    File.Delete(mark);
                 }
             }
-            else
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                File.Delete(UnsavedMarker(_path));
+                _logger.LogWarning("The mark of a change not saved could not be {Done} {Where} ({ExceptionType})", unsaved ? "made" : "taken away", mark == _marks[0] ? "beside the record" : "in the runtime folder", ex.GetType().Name);
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning("The mark of a change not saved could not be {Done} ({ExceptionType})", unsaved ? "made" : "taken away", ex.GetType().Name);
         }
     }
 

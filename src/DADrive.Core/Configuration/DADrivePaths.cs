@@ -63,6 +63,12 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>What is held for the user's answer (removals, damaged files, Drive items), kept across restarts.</summary>
     public string SafetyFile => Path.Combine(DataDirectory, "safety.json");
 
+    /// <summary>
+    /// The second mark of a change to <see cref="SafetyFile"/> not saved, in the runtime folder: one that is made where the
+    /// first could not be (the same disk as the record, full or not writable). It lasts until the computer is turned off.
+    /// </summary>
+    public string SafetyUnsavedSpareMark => Path.Combine(RuntimeDirectory, "safety.json.unsaved");
+
     /// <summary>Where the Drive's copy of a damaged file is downloaded before it is put back; emptied at each start.</summary>
     public string RestoreDirectory => Path.Combine(DataDirectory, "restore");
 

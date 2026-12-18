@@ -38,4 +38,34 @@ internal static class JsonFile
         File.Move(temporary, path, overwrite: true);
         DADrive.Secrets.DurableDirectory.Sync(Path.GetDirectoryName(Path.GetFullPath(path))!);
     }
+
+    /// <summary>
+    /// Whether <see cref="Write{T}"/> could write <paramref name="path"/> now: its temporary file is made, given a byte
+    /// and flushed to the disk (which a full disk refuses), then taken away. Nothing is said of why not.
+    /// </summary>
+    public static bool CanWrite(string path)
+    {
+        var temporary = path + ".new";
+        try
+        {
+            using (var stream = new FileStream(temporary, new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            }))
+            {
+                stream.WriteByte(0);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Delete(temporary);
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 }

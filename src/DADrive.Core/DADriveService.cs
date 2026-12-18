@@ -643,13 +643,22 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void TakeUpSafetyRecord()
     {
         var record = SafetyStore.Load(_paths.SafetyFile, _logger, out var damaged);
-        var unsaved = SafetyStore.EndedUnsaved(_paths.SafetyFile);
+        var unsaved = SafetyStore.EndedUnsaved(_paths.SafetyFile, _paths.SafetyUnsavedSpareMark);
         if (unsaved)
         {
             _logger.LogWarning("DA Drive stopped last time with a change to what it holds not saved: every removal is held until the user answers");
         }
 
-        _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger, _folderOptions.SafetySaveDelay);
+        // A record that cannot be written now (a disk that is still full) could not have taken the last change either,
+        // nor the mark of it, if the computer was turned off since (the runtime folder's mark goes with it): what was
+        // held is not known (review of 2e7d00a, finding 4).
+        var cannotSave = !SafetyStore.CanSave(_paths.SafetyFile);
+        if (cannotSave)
+        {
+            _logger.LogWarning("What DA Drive holds cannot be saved (its folder cannot be written, or the disk is full): every removal is held until the user answers");
+        }
+
+        _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger, _folderOptions.SafetySaveDelay, _paths.SafetyUnsavedSpareMark);
 
         Gate.Restore(record.Removals ?? RemovalGateState.Empty);
 
@@ -689,7 +698,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
         }
 
-        if (damaged || unsaved)
+        if (damaged || unsaved || cannotSave)
         {
             Gate.HoldAllRemovals(_folders.Folders.Select(f => f.Id));
         }
@@ -6470,14 +6479,22 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         // The file's new time first, and within a limit: reached from the sync folder without following any link, and
         // only if it is still the file that was listed. A disk that does not answer leaves the file held, and says so.
+        bool touched;
         try
         {
-            await Task.Run(() => ContentRestorer.Touch(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, DateTime.UtcNow), CancellationToken.None)
+            touched = await Task.Run(() => ContentRestorer.Touch(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, DateTime.UtcNow), CancellationToken.None)
                 .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             throw new ServiceException("The file's folder did not answer in time, so the file is left as it is. Try again in a moment.");
+        }
+
+        // Not given its new time (moved or renamed since, or its time could not be changed): it would not go up, and with
+        // its size and time as recorded nothing would say so. It stays held (review of 2e7d00a, finding 6).
+        if (!touched)
+        {
+            throw new ServiceException("The file is not where it was found any more (moved or renamed), or its time could not be changed, so it was left held as it is. Put it back where it was, then choose again.");
         }
 
         lock (_lock)

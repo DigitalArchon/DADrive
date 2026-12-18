@@ -210,9 +210,11 @@ internal sealed class RemovalBrake
     {
         PruneAdmitted(now);
 
-        if (_admitted.TryGetValue(key, out var admitted) && now - admitted.At <= YesStandsFor)
+        // Asked again (the engine retries): the answer stays yes, for a while. Not while every removal is held: what was
+        // let through is then of a record that may be older than what was held since, and the user is told that every
+        // removal waits for them (review of 2e7d00a, finding 5).
+        if (!_holdingAll && _admitted.TryGetValue(key, out var admitted) && now - admitted.At <= YesStandsFor)
         {
-            // Asked again (the engine retries): the answer stays yes, for a while.
             return true;
         }
 

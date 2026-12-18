@@ -578,6 +578,54 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Review of 2e7d00a, finding 2: a file with an ACL (one colleague may write, the group only read) lost it to a new
+    /// version, which took the mode's group bits, the ACL's mask, as the group's own: the whole group could then write.
+    /// The new version has the ACL the file had.
+    /// </summary>
+    [Fact]
+    public async Task A_new_version_keeps_the_files_ACL_and_opens_it_to_no_one_more()
+    {
+        WriteText(In("shared.txt"), "old");
+        File.SetUnixFileMode(In("shared.txt"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        Assert.SkipUnless(Run("setfacl", "-m", "u:65534:rw", In("shared.txt")).Code == 0, "No ACLs here (setfacl missing, or a file system without them).");
+        var acl = Run("getfacl", "--omit-header", "--absolute-names", In("shared.txt"));
+        Assert.Contains("group::r--", acl.Output, StringComparison.Ordinal);
+        Assert.Contains("mask::rw-", acl.Output, StringComparison.Ordinal);
+        var before = await _client.GetInfoAsync(FileAt(In("shared.txt")), Ct);
+
+        await using (var revision = await _client.CreateRevisionAsync(Known(before, In("shared.txt")), 11, SomeTime, ".~s.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("new version"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.Equal("new version", File.ReadAllText(In("shared.txt")));
+        Assert.Equal(acl.Output, Run("getfacl", "--omit-header", "--absolute-names", In("shared.txt")).Output);
+    }
+
+    private static (int Code, string Output) Run(string program, params string[] arguments)
+    {
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+
+            return (process.ExitCode, output);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return (-1, string.Empty);
+        }
+    }
+
     [Theory]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead)]

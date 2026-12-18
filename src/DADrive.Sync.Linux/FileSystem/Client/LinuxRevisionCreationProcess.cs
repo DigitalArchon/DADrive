@@ -297,6 +297,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         else if (!_replacesPlaceholder)
         {
             Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
+
+            // And its ACL, where it has one, after the mode: the mode's group bits are then the ACL's mask, and given to
+            // a file without the ACL they grant the whole group what the mask allows (review of 2e7d00a, finding 2).
+            CopyAccessAcl(original);
         }
 
         if (!BackupInfo.IsEmpty)
@@ -511,6 +515,52 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         }
         catch (LinuxIoException)
         {
+        }
+    }
+
+    private const string AccessAcl = "system.posix_acl_access";
+
+    /// <summary>
+    /// Gives the new version the access ACL of the file it replaces, if that has one. One that cannot be read or given
+    /// fails the new version (the engine tries again later), rather than leave it open to more than the file was.
+    /// </summary>
+    private unsafe void CopyAccessAcl(NodeStat original)
+    {
+        var fd = Libc.OpenAt(_parent.Value, _finalName, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | Libc.O_CLOEXEC, 0);
+        if (fd < 0)
+        {
+            throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "open"), FileInfo.Id);
+        }
+
+        using var file = new SafeFd(fd);
+        if (LinuxFs.Describe(file).Id != original.Id)
+        {
+            throw new FileSystemClientException<long>("The file to replace is no longer the one it was", FileSystemErrorCode.Unknown, FileInfo.Id);
+        }
+
+        var size = Libc.FGetXAttr(file.Value, AccessAcl, null, 0);
+        if (size < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno is Libc.ENODATA or Libc.EOPNOTSUPP)
+            {
+                // None: the mode says all there is.
+                return;
+            }
+
+            throw Errors.Map(new LinuxIoException(errno, "getxattr"), FileInfo.Id);
+        }
+
+        var acl = new byte[size];
+        fixed (byte* value = acl)
+        {
+            size = Libc.FGetXAttr(file.Value, AccessAcl, value, (nuint)acl.Length);
+            if (size < 0)
+            {
+                throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "getxattr"), FileInfo.Id);
+            }
+
+            Check(Libc.FSetXAttr(_file.Value, AccessAcl, value, (nuint)size, 0), "setxattr");
         }
     }
 

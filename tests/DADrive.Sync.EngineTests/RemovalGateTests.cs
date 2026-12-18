@@ -766,6 +766,24 @@ public sealed class RemovalGateTests : IDisposable
         Assert.NotNull(await LocalFile(1));
     }
 
+    /// <summary>
+    /// Review of 2e7d00a, finding 5: every removal held (what was held before is not known), a removal let through within
+    /// the hour before, and tried again by the engine, went through on that old yes. It is held with the rest.
+    /// </summary>
+    [Fact]
+    public async Task Holding_everything_holds_a_removal_let_through_within_the_hour_too()
+    {
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.Null(await LocalFile(1));
+
+        var restarted = NewGate();
+        restarted.Restore(RoundTrip(_gate.Export()));
+        restarted.HoldAllRemovals([1]);
+
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-1", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetLocalRemovalRefusalAsync(1, 1, isFolder: false, (_, _) => Task.FromResult(0), Ct));
+    }
+
     [Fact]
     public async Task Only_a_change_is_announced_for_saving()
     {
