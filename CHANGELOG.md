@@ -79,6 +79,11 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 
 ### Changed
 
+- **Restoring a version on the Drive page is limited.** The version a file has now is not restored (that would only
+  make another copy of it). Where your plan keeps no more earlier versions of a file, so that each restore deletes
+  the oldest for good, a file's versions are restored at most three times an hour: a program running as you could
+  otherwise empty a file's history by restoring again and again, where deleting for good waits three days.
+  Putting a folder back to a moment is not limited this way; its look already says where that pushes versions out.
 - **Moving something on the Drive page into a folder you share says so.** The move picker says, under its list,
   when the folder chosen is one you share or is inside one: those it is shared with can then see what you move
   there. It asks nothing, and says nothing where the items are in that shared folder already.
@@ -132,6 +137,36 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 
 ### Fixed
 
+- **A hostile Drive server could hand over a file other than the one signed, on a computer that had not seen it
+  before.** When the server left out a version's signed details, nothing said where its thumbnails ended and its
+  content began: a thumbnail could be served as the file's first block, or a small file's only block as a
+  thumbnail, and the file came through every check with other content (security reviews of 18 December). This
+  was so for downloads, earlier versions, **Restore** and **A copy as it was…**, on any computer that had not seen
+  the file's details before. Such a version must now be laid out as Proton's apps write it (each block but the
+  last 4 MiB, at most a thumbnail and a preview, each fetched and found to be one, none on a file with no
+  content), or it is refused (Proton SDK patch 16). And photos, files shared with you and videos played from the
+  Drive were compared with the whole file's signed SHA-1 only where the server said it had checked it: they now
+  are whenever the uploader signed one.
+- **A folder above a sync folder could be moved to the Drive's trash unnoticed.** The Drive page refused only the
+  sync folder's own Drive folder, and a folder above it trashed elsewhere was not noticed: sync went on saying
+  **Up to date** while what it sent up went into the trash, to be deleted for good with that folder. The Drive page
+  now refuses a folder that holds a sync folder or an archive of this computer, and a sync folder whose Drive
+  folder is in the trash, by itself or below another, stops and says so (at every start, and within ten minutes
+  while it syncs), and syncs again by itself once that folder is put back.
+- **What was held could be lost after a save that failed and a crash.** If the record of held removals could not
+  be written (a full disk) and DA Drive was then killed or lost power, the next start held none of them. A change
+  not yet saved is now marked, and a start that finds the mark holds every removal until you answer, as for a
+  damaged record.
+- **Export as Markdown could write into a sync folder**, from where the document went up to your Drive as a new
+  file, in plain where the Doc was in an encrypted folder. A sync folder and DA Drive's own folders are refused.
+- **The choices for an earlier copy of a folder were taken for an archive.** For an archive's folder put back
+  from a snapshot, **Bring this folder up to date from the Drive** moved its files to the Trash and **Keep both**
+  threw away its records, where DA Drive never changes an archive's folder. Only putting the archive back as the
+  folder is is taken.
+- **A file on the Drive only could leave sync by a swap of two names** (`renameat2` with `RENAME_EXCHANGE`) in a
+  folder with files on demand, when the name asked for was an ordinary one: it took the other item's name, a
+  temporary file's say, and its Drive copy went to the trash with nothing left here to download. A swap is now
+  checked both ways, as a rename is.
 - **Bring this folder up to date from the Drive** (for a folder brought back from a snapshot) sent temporary files
   here to the Trash, such as `draft.tmp` or an office program's `~$report.docx`, though sync never touches them. They
   now stay, as what your own rules leave out always did.

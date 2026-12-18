@@ -369,7 +369,7 @@ internal sealed class ProtonPhotos(ProtonApi api)
         var favourite = entry.Favourite || (node as PhotoNode)?.Tags.Contains(PhotoTag.Favorite) == true;
 
         var match = name is not null && file.ActiveRevision is
-            { ClaimedSize: > 0, ClaimedDigests: { Sha1Verified: true, Sha1: { Length: 20 } digest } }
+            { ClaimedSize: > 0, ClaimedDigests: { Sha1: { Length: 20 } digest } }
             ? Convert.ToHexString(HMACSHA256.HashData(_matchKey, digest.Span).AsSpan(0, 16))
             : null;
 
@@ -450,7 +450,9 @@ internal sealed class ProtonPhotos(ProtonApi api)
 
                 var sha1 = written.Digest();
                 digest = Convert.ToHexStringLower(sha1);
-                if (revision.ClaimedDigests is { Sha1Verified: true, Sha1: { } signed } && !Sha1WriteStream.Matches(sha1, signed))
+                // Whenever the uploader signed one: not only where the server's own, unsigned "checksum verified" flag says so,
+                // which a server could leave out to skip this (security review of 18 December).
+                if (revision.ClaimedDigests is { Sha1: { } signed } && !Sha1WriteStream.Matches(sha1, signed))
                 {
                     throw new ServiceException("The content that came is not what was signed for this photo, so it was not kept.");
                 }

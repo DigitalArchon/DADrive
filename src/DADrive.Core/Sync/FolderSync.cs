@@ -93,6 +93,9 @@ public sealed record FolderSyncOptions
     /// <summary>How often the Drive is asked whether a sync folder's Drive folder, found gone from the Drive, is back; two minutes if not given.</summary>
     public TimeSpan? DriveFolderLookEvery { get; init; }
 
+    /// <summary>How often each syncing folder's Drive folder is asked whether a folder above it is in the trash; ten minutes if not set.</summary>
+    public TimeSpan? DriveFolderAboveLookEvery { get; init; }
+
     /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
     internal Func<string, Task>? BeforeEngineStart { get; init; }
 

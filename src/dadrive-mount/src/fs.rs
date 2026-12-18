@@ -1204,7 +1204,10 @@ impl Filesystem for Mount {
             // rules. Keep it independent of the length or spelling of the parent path.
             // Nor without rules to a name Proton's engine leaves out (a temporary file's, as "x.tmp"): that takes the item
             // out of sync as a rule would (live-readiness review of 16 December, finding 2).
+            // Nor a swap of two names (RENAME_EXCHANGE): the item at the new name takes the old one, which may be a name
+            // Proton's engine leaves out, so both directions are checked (security review of 18 December).
             let same_scope = parent == newparent
+                && !flags.contains(RenameFlags::RENAME_EXCHANGE)
                 && name.to_str().is_some()
                 && newname.to_str().is_some_and(|new| !engine_leaves_out(new))
                 && !checks_by_rules();

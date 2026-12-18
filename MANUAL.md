@@ -871,7 +871,12 @@ may be versions Proton keeps that are not shown.
 - **Restore** makes an earlier version the file's newest again, after asking. DA Drive
   downloads the old version and puts it on your Drive as a *new* version: the ones in between
   stay, so a restore can itself be undone, and the file changes in every sync folder that
-  holds it as after any edit.
+  holds it as after any edit. The version the file has now is not restored: that would only
+  make another copy of it. Where your plan keeps no more earlier versions of the file, each
+  restore deletes the oldest for good, so a file's versions are then restored at most three
+  times an hour (download the version you want meanwhile): a program running as you could
+  otherwise empty the file's history by restoring again and again. A folder put back to a
+  moment is not limited this way: its look says first where that pushes versions out.
 - In an [encrypted folder](#encrypted-folders) every version is encrypted as the file is.
   Here they are listed, downloaded decrypted and restored like any others; a computer that
   does not have the folder's key gets none of them.
@@ -941,6 +946,14 @@ rather than show a trash that looks whole.
   [Ransomware and other harmful programs](#ransomware-and-other-harmful-programs). The same
   is shown across the top of DA Drive's window until you press **I have seen this**, so it
   is not missed where the desktop shows no notifications.
+- **A folder that holds a sync folder or an archive of this computer is not moved to the
+  trash from the Drive page**, nor is the sync folder's own Drive folder: take the folder off
+  the list first. Moved to the trash elsewhere (Proton's web app, another computer), by itself
+  or with a folder above it, the sync folder stops and says that its folder on your Drive is
+  no longer there, at the next start or within ten minutes while it syncs, and syncs again by
+  itself once that is put back. Nothing is removed from this computer because of it. (Until
+  1.3.0-beta.1, a folder above was not noticed: sync went on saying "Up to date" while what
+  it sent up went into the trash, to be deleted for good with that folder.)
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
@@ -1019,7 +1032,9 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   (`[Image: …](https://…)`), not as a picture: a Markdown reader would fetch it as soon as the
   file is opened, from a server anyone who can edit the document chose, which would learn when
   and from where you read it. Nothing is sent back to Proton, and nothing is written over: a file of
-  that name already there is refused. A Sheet is not written as Markdown (download it from the
+  that name already there is refused, and so is a place inside a sync folder (it would be
+  synced to your Drive as a new file, in plain where the Doc is in an encrypted folder) or one
+  of DA Drive's own folders. A Sheet is not written as Markdown (download it from the
   browser), nor is a document shared with you (open it in the browser).
   - *What is checked.* A document is kept as the list of changes made to it, each encrypted
     with a key made from the document's own key and the change's author and time, and signed
@@ -1555,6 +1570,9 @@ DA Drive's first rule is not to lose your files.
   - **Keep both**, as when a folder is added again: what is the same is taken for one file, and
     every file that differs is kept twice, on both sides ("Name clash"). Not for an encrypted
     folder.
+  For an [archive](#archive) only **Put the Drive back as this folder is** is taken: DA Drive
+  never changes an archive's folder on this computer, and the archive's next **Update** makes
+  it as the folder is anyway.
   A snapshot *restored into* the folder (`rsync`, snapper undochange, a file manager's copy)
   is still taken as your edits: the older versions go up as new ones, and files made since go
   to Proton's trash, held above the limit. Nothing is lost (Proton keeps versions and its trash).
@@ -1567,7 +1585,10 @@ DA Drive's first rule is not to lose your files.
   any more (you put the files back); time the computer is off, asleep or offline, or the folder
   paused, or you signed out, does not count towards that day, and nor does time another sync
   folder is missing (nothing is removed from the Drive then, but sync goes on asking). Should that record itself be unreadable, it is set aside and every removal waits
-  for you until you answer, as what was held before cannot be known. Signing out keeps it
+  for you until you answer, as what was held before cannot be known. The same is done when
+  DA Drive stopped last time with a change to that record not yet saved (it could not be
+  written, as on a full disk, and then a crash or a power cut): a mark beside the record says
+  so until it is saved. Signing out keeps it
   with the sync folders, and forgets it if you have them taken off the list too.
 
 ### Ransomware and other harmful programs
@@ -2140,8 +2161,17 @@ not trusted, or does not match the blocks that arrived is refused, and nothing o
 in your sync folder. So is one that is not as its signed details say: each block as long as
 its uploader made it, and the whole file as long, and with the same SHA-1. (The block list's
 signature covers a picture's thumbnails and then its blocks, in one run, so without this a
-server could list a thumbnail as the first block and have it put in front of the file.) This
-holds for downloads by sync, downloads from the Drive page and downloads of earlier versions.
+server could list a thumbnail as the first block and have it put in front of the file.) A
+version whose signed details are missing (a very old upload, or a server that leaves them
+out) has nothing signed to say how long each block was: it must then be laid out as Proton's
+apps write it, each block but the last 4 MiB, at most a thumbnail and a preview, each fetched
+and found to be one, and none on a file with no content, or it is refused. (Before
+1.3.0-beta.1 that held only on a computer that had seen the file's details before: on a new
+one, a server could pass a thumbnail off as a block, or a small file's only block as a
+thumbnail.) The whole file is compared with the SHA-1 its uploader signed whenever there is
+one, whatever the server says of having checked it. This holds for downloads by sync,
+downloads from the Drive page, downloads of earlier versions, photos, files shared with you
+and videos played from the Drive.
 
 **Streaming video** checks the signed manifest and the size and hash of each block
 it reads. A complete sequential pass also checks the signed whole-file SHA-1.

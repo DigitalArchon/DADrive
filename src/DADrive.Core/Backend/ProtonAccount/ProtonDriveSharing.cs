@@ -675,7 +675,9 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
 
                 var sha1 = written.Digest();
                 digest = Convert.ToHexStringLower(sha1);
-                if (revision.ClaimedDigests is { Sha1Verified: true, Sha1: { } signed } && !Sha1WriteStream.Matches(sha1, signed))
+                // Whenever the uploader signed one: not only where the server's own, unsigned "checksum verified" flag says so,
+                // which a server could leave out to skip this (security review of 18 December).
+                if (revision.ClaimedDigests is { Sha1: { } signed } && !Sha1WriteStream.Matches(sha1, signed))
                 {
                     throw new ServiceException("The content that came is not what was signed for this version of the shared file, so it was not kept.");
                 }

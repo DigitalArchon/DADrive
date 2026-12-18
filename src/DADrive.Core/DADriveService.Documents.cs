@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Core.Configuration;
 using DADrive.Core.Sync;
 using DADrive.Ipc;
 
@@ -75,7 +76,17 @@ public sealed partial class DADriveService
             var bytes = System.Text.Encoding.UTF8.GetBytes(content.Markdown.Length > 0 ? content.Markdown + "\n" : "");
 
             // On a thread of its own, and let go of past the limit: the folder may be on a share that no longer answers.
-            var writing = Task.Run(() => WriteNewFile(target, bytes, limited.Token), CancellationToken.None);
+            List<SyncFolder> folders;
+            lock (_lock)
+            {
+                folders = [.. _folders.Folders];
+            }
+
+            var writing = Task.Run(() =>
+            {
+                CheckExportPlace(Path.GetDirectoryName(target) ?? target, folders);
+                WriteNewFile(target, bytes, limited.Token);
+            }, CancellationToken.None);
             _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             await writing.WaitAsync(limited.Token).ConfigureAwait(false);
 
@@ -84,6 +95,30 @@ public sealed partial class DADriveService
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new ServiceException("Reading the document, or writing its file, took too long, so it was given up. Try again, or write it to another folder.");
+        }
+    }
+
+    /// <summary>
+    /// Refuses to write a document's Markdown into a sync folder, or into DA Drive's own folders: sync would send it up as a new file, in plain where the Doc sat in an encrypted folder.
+    /// A copy and the CSV list already refused such places; the export did not (security review of 18 December).
+    /// Touches the disk: off the lock, within the export's limit.
+    /// </summary>
+    private void CheckExportPlace(string place, IReadOnlyList<SyncFolder> folders)
+    {
+        foreach (var own in (string[])[_paths.DataDirectory, _paths.ConfigDirectory, _paths.LogDirectory, _paths.RuntimeDirectory])
+        {
+            if (IsWithin(place, own))
+            {
+                throw new ServiceException("The folder you chose is one of DA Drive's own folders or inside one. Choose another.");
+            }
+        }
+
+        foreach (var other in folders)
+        {
+            if (PlacesOf(other).Any(its => IsWithin(place, its)))
+            {
+                throw new ServiceException($"The folder you chose is inside a sync folder ({other.ShownPath}): the document would be synced to the Drive as a new file. Choose a folder outside your sync folders.");
+            }
         }
     }
 

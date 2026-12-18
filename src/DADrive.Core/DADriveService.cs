@@ -43,7 +43,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The most folders that failed to list kept track of, over all sync folders.</summary>
     private const int ListingFailuresKept = 1000;
 
-    private const string DriveFolderGoneText = "The folder on your Drive that this one is synced with is no longer there: it was deleted on the Drive, or moved to the Drive's trash. Nothing is removed from this computer because of that. Restore it from the trash in Proton's web app and syncing goes on by itself, or remove this folder from the list.";
+    private const string DriveFolderGoneText = "The folder on your Drive that this one is synced with is no longer there: it was deleted on the Drive, or it or a folder above it was moved to the Drive's trash. Nothing is removed from this computer because of that. Restore it from the trash in Proton's web app and syncing goes on by itself, or remove this folder from the list.";
 
     private const string RecordDamagedText = "DA Drive's own record of what is synced in this folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. To sync it again, take it off the list and add it again: the files that are on both sides are compared first, and those that are the same are not sent again.";
 
@@ -614,6 +614,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = WatchProgressAsync();
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();
+        _ = LookAboveDriveFoldersRegularlyAsync();
         _ = ReadRecordsWhileHeldAsync();
 
         if (_provider.Kind != "test")
@@ -642,6 +643,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void TakeUpSafetyRecord()
     {
         var record = SafetyStore.Load(_paths.SafetyFile, _logger, out var damaged);
+        var unsaved = SafetyStore.EndedUnsaved(_paths.SafetyFile);
+        if (unsaved)
+        {
+            _logger.LogWarning("DA Drive stopped last time with a change to what it holds not saved: every removal is held until the user answers");
+        }
+
         _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger, _folderOptions.SafetySaveDelay);
 
         Gate.Restore(record.Removals ?? RemovalGateState.Empty);
@@ -682,7 +689,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
         }
 
-        if (damaged)
+        if (damaged || unsaved)
         {
             Gate.HoldAllRemovals(_folders.Folders.Select(f => f.Id));
         }
@@ -2293,6 +2300,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 : $"That Drive folder is synced with {synced.LocalPath} on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).");
         }
 
+        await ThrowIfHoldsSyncFolderAsync(id, cancellationToken).ConfigureAwait(false);
         await Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -2341,6 +2349,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         ThrowIfClockHeld();
         if (!ProtonDriveBrowser.IsSharedWithMe(id)) throw new ServiceException("Choose a file shared with you.");
         var browser = Browser();
+        // A file shared with you keeps its owner's history, under the owner's plan, which is not known here: not guarded
+        // (see ThrowIfRestoreWouldEmptyHistoryAsync).
         return StartTransfer(Path.GetFileName(path), TransferDirection.Upload,
             (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct), interactive: true);
     }
@@ -2600,6 +2610,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             var fetched = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
             try
             {
+                await ThrowIfRestoreWouldEmptyHistoryAsync(browser, id, versionId, ct).ConfigureAwait(false);
+
                 // Watched as any download is: a block that stalls gave up nothing, and the row said "Uploading" until Stop.
                 await WatchedAsync(new Progress<double>(p => progress.Report(p / 2)), ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, fetched, watched, limited), restoring: true).ConfigureAwait(false);
 
@@ -2620,6 +2632,72 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
         });
+    }
+
+    /// <summary>
+    /// Restores of one file's versions on the Drive page that may each have pushed its oldest version out for good, an
+    /// hour at most: Proton keeps only so many versions, and drops the oldest at a new one. Restored again and again,
+    /// by any program running as you, versions emptied the file's history of what it held before, with nothing to wait
+    /// out, where deleting for good waits three days (security review of 18 December). A person picking a version, and
+    /// then another, is not kept waiting. Kept while DA Drive runs.
+    /// </summary>
+    private const int RestoresPushingOutPerHour = 3;
+
+    private readonly Dictionary<string, List<long>> _restoresPushingOut = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Refuses a version restored from the Drive page that is the file's version now (only another copy of it, pushing
+    /// the oldest out where the file has as many as the plan keeps), and more than <see cref="RestoresPushingOutPerHour"/>
+    /// restores of a file in an hour that may each push its oldest out. Versions that cannot be listed are not risked; a
+    /// Drive that keeps none is not asked.
+    /// </summary>
+    private async Task ThrowIfRestoreWouldEmptyHistoryAsync(IDriveBrowser browser, string id, string restoring, CancellationToken cancellationToken)
+    {
+        DriveVersionList? listed;
+        try
+        {
+            listed = await browser.ListVersionsAsync(id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            throw new ServiceException("The file's versions could not be listed, so no new version was made: one could have pushed its oldest version out for good. Try again in a moment.");
+        }
+
+        if (listed is null)
+        {
+            return;
+        }
+
+        if (listed.FirstOrDefault(v => v.Current)?.Id == restoring)
+        {
+            throw new ServiceException("That is the file's version now: restoring it would only make another copy of it.");
+        }
+
+        // Whether a new version pushes the oldest out: by the plan's limit, as last read (a plan with none: never; not
+        // known: taken as so).
+        var limits = await LimitsAsync(cancellationToken).ConfigureAwait(false);
+        var most = limits?.MaxVersions;
+        if (limits is { MaxVersions: null } || (most is { } kept && listed.Complete && listed.Count(v => !v.Current) < kept))
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (!_restoresPushingOut.TryGetValue(id, out var times))
+            {
+                _restoresPushingOut[id] = times = [];
+            }
+
+            times.RemoveAll(at => System.Diagnostics.Stopwatch.GetElapsedTime(at) >= TimeSpan.FromHours(1));
+            if (times.Count >= RestoresPushingOutPerHour)
+            {
+                var plan = most is { } limit ? $"Your plan keeps at most {limit} earlier versions of a file" : "Proton keeps only so many earlier versions of a file";
+                throw new ServiceException($"Versions of this file were restored {RestoresPushingOutPerHour} times in the last hour. {plan}, so each restore can delete the oldest for good. Wait an hour before restoring another, or download the version you want instead.");
+            }
+
+            times.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
     }
 
     /// <summary>The versions the Drive lists of a file, for telling the one a restore makes from those there before; null if they cannot be listed.</summary>
@@ -5085,6 +5163,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             await RawClient(backend).GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token)
                 .WaitAsync(DriveFolderAskLimit + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
 
+            // In the trash with a folder above it: the folder itself is not, and Proton takes what is written into it,
+            // but nobody sees it on the Drive, and once that folder above has had its three days in the trash it can be
+            // deleted for good with all of it, however new (security review of 18 December). Gone, as the folder itself
+            // would be.
+            if (await backend.Browser.InTrashOrBelowAsync(remoteFolderId, limit.Token)
+                .WaitAsync(DriveFolderAskLimit + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false))
+            {
+                return DriveFolderState.Gone;
+            }
+
             return DriveFolderState.There;
         }
         catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
@@ -5109,6 +5197,97 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_awaitedOnDrive.Add(folderId))
         {
             _ = Task.Run(() => StartWhenOnDriveAgainAsync(folderId));
+        }
+    }
+
+    /// <summary>
+    /// Refuses to throw away a Drive folder that holds one of this computer's sync folders or archives: sync would go on
+    /// writing into the trash, where nobody sees it, and the folder could later be deleted for good with all of it,
+    /// however new (security review of 18 December). A folder whose place cannot be told is not thrown away either.
+    /// </summary>
+    private async Task ThrowIfHoldsSyncFolderAsync(string id, CancellationToken cancellationToken)
+    {
+        List<Configuration.SyncFolder> folders;
+        lock (_lock)
+        {
+            folders = [.. _folders.Folders];
+        }
+
+        foreach (var folder in folders)
+        {
+            IReadOnlyList<string> above;
+            try
+            {
+                above = await Browse(browser => browser.AncestryAsync(folder.RemoteFolderId, cancellationToken), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("Where a sync folder's Drive folder is could not be told before throwing an item away: {ExceptionType}", ex.GetType().Name);
+                throw new ServiceException("DA Drive could not check that this folder holds none of the folders synced on this computer, so it was not thrown away. Try again in a moment.");
+            }
+
+            if (above.Skip(1).Contains(id, StringComparer.Ordinal))
+            {
+                throw new ServiceException(folder.Archive is not null
+                    ? $"That Drive folder holds the archive of {folder.LocalPath} on this computer. To throw it away, take that archive off the list first (Archive page)."
+                    : $"That Drive folder holds the folder synced with {folder.LocalPath} on this computer. To throw it away, take that folder off the list of sync folders first (Folders page).");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asks now and then whether a folder above each syncing folder's Drive folder was moved to the trash (on the web, or
+    /// by another computer): such a folder is stopped as one whose Drive folder is gone, and syncs again once restored.
+    /// Asked at every start too (see DriveFolderStateAsync).
+    /// </summary>
+    private async Task LookAboveDriveFoldersRegularlyAsync()
+    {
+        var every = _folderOptions.DriveFolderAboveLookEvery ?? TimeSpan.FromMinutes(10);
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(every, _stopping.Token).ConfigureAwait(false);
+                if (_backend is not { } backend || !_backendReady)
+                {
+                    continue;
+                }
+
+                List<(int Id, string Remote, FolderSync Engine)> syncing;
+                lock (_lock)
+                {
+                    syncing = [.. _engines
+                        .Select(e => (Folder: _folders.Folders.FirstOrDefault(f => f.Id == e.Key), Engine: e.Value))
+                        .Where(e => e.Folder is { Archive: null })
+                        .Select(e => (e.Folder!.Id, e.Folder.RemoteFolderId, e.Engine))];
+                }
+
+                foreach (var (id, remote, engine) in syncing)
+                {
+                    bool inTrash;
+                    try
+                    {
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+                        limit.CancelAfter(DriveFolderAskLimit);
+                        inTrash = await backend.Browser.InTrashOrBelowAsync(remote, limit.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                    {
+                        // Not told: asked again next time.
+                        _logger.LogInformation("Whether a folder above a sync folder's Drive folder is in the trash could not be asked: {ExceptionType}", ex.GetType().Name);
+                        continue;
+                    }
+
+                    if (inTrash)
+                    {
+                        await StopWhereDriveFolderGoneAsync(id, engine).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
         }
     }
 

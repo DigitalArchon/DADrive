@@ -203,6 +203,14 @@ public sealed partial class DADriveService
                 throw new ServiceException("A choice for this folder is being carried out already.");
             }
 
+            // An archive's folder here is never changed by DA Drive: bringing it up to date from the Drive would move its
+            // files to the Trash, and keeping both throws away its records (security review of 18 December). Its next
+            // Update makes the archive as the folder is, which is what "the Drive as the folder here is" does.
+            if (folder.Archive is not null && choice != EarlierCopyChoice.ToDrive)
+            {
+                throw new ServiceException("An archive's folder on this computer is never changed by DA Drive. Choose to put the archive back as the folder here is, which its next Update does anyway.");
+            }
+
             if (choice == EarlierCopyChoice.KeepBoth && folder.Encrypted)
             {
                 throw new ServiceException("Keeping both cannot be chosen for an encrypted folder: its files cannot be compared with the Drive's without fetching every one of them.");

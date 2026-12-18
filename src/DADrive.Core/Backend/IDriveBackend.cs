@@ -260,6 +260,9 @@ public interface IDriveBrowser
     /// <summary>As <see cref="AncestryAsync"/>, also where a folder above is in the trash (it is then followed up from there).</summary>
     Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) => AncestryAsync(id, cancellationToken);
 
+    /// <summary>Whether the item, or a folder above it, is in the Drive's trash; false where this Drive does not say.</summary>
+    Task<bool> InTrashOrBelowAsync(string id, CancellationToken cancellationToken) => Task.FromResult(false);
+
     /// <summary>Whether an item is a folder, as the Drive has it now; null if this Drive does not say.</summary>
     Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
 

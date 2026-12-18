@@ -1,0 +1,169 @@
+# DA Drive: a download with no signed list of its blocks' lengths (an old upload, or a server that leaves the
+# version's signed details out) must be laid out as Proton's apps write it: each block but the last 4 MiB, at most a
+# thumbnail and a preview, each fetched and found to be one, and none on a file with no blocks. The manifest's
+# signature covers the thumbnails' digests and the blocks' as one run of bytes, so a thumbnail listed as a block, or a
+# block listed as a thumbnail, otherwise passed every check (security reviews of 18 December).
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
+index c0fd6de..5359eb9 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
+@@ -2,6 +2,7 @@ using System.Security.Cryptography;
+ using Microsoft.Extensions.Logging;
+ using Proton.Cryptography.Pgp;
+ using Proton.Drive.Sdk.Api.Files;
++using Proton.Drive.Sdk.Nodes.Upload;
+ 
+ namespace Proton.Drive.Sdk.Nodes.Download;
+ 
+@@ -28,6 +29,9 @@ internal sealed partial class DownloadState(
+     private long _numberOfBytesWritten;
+     private bool _isCompleted;
+ 
++    // DA Drive (sdk-0016): a block shorter than the block size Proton's apps write was taken; only the last can be.
++    private bool _shortBlockTaken;
++
+     public RevisionUid Uid { get; } = uid;
+     public BlockListingRevisionDto RevisionDto { get; } = revisionDto;
+     public long? ClaimedSize { get; } = claimedSize;
+@@ -84,6 +88,18 @@ internal sealed partial class DownloadState(
+     {
+         if (SignedDetails?.BlockSizes is not { } sizes)
+         {
++            // DA Drive (sdk-0016): with no signed list of the blocks' lengths (an old upload, or a server that leaves the
++            // version's signed details out), the blocks must be laid out as Proton's apps write them: each but the last
++            // as long as the block size, the last not longer. A thumbnail listed as a block (a few kilobytes) in front of
++            // the content otherwise passed every check, as the manifest's signature covers the thumbnails' digests and the
++            // blocks' as one run of bytes (security reviews of 18 December).
++            if (_shortBlockTaken || length <= 0 || length > RevisionWriter.DefaultBlockSize)
++            {
++                throw new DataIntegrityException("The file's blocks are not laid out as Proton's apps write them, and nothing signed says how they were");
++            }
++
++            _shortBlockTaken = length != RevisionWriter.DefaultBlockSize;
++
+             return;
+         }
+ 
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+index d411669..ca5dcaf 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+@@ -6,6 +6,7 @@ using Proton.Drive.Sdk.Api.Files;
+ using Proton.Drive.Sdk.Http;
+ using Proton.Drive.Sdk.IO;
+ using Proton.Sdk.Api;
++using ApiThumbnailType = Proton.Drive.Sdk.Api.Files.ThumbnailType;
+ 
+ namespace Proton.Drive.Sdk.Nodes.Download;
+ 
+@@ -38,6 +39,12 @@ internal sealed partial class RevisionReader
+             var revisionDto = _state.RevisionDto;
+             var downloadedBlockDigests = _state.GetDownloadedBlockDigests();
+ 
++            // DA Drive (sdk-0016): see ThrowIfThumbnailsNotAsAppsMakeThemAsync.
++            if (_state.SignedDetails?.BlockSizes is null && downloadedBlockDigests.Count == 0)
++            {
++                await ThrowIfThumbnailsNotAsAppsMakeThemAsync(revisionDto, cancellationToken).ConfigureAwait(false);
++            }
++
+             var manifestStream = ProtonDriveClient.MemoryStreamManager.GetStream();
+ 
+             await using (manifestStream)
+@@ -433,5 +440,42 @@ internal sealed partial class RevisionReader
+     [LoggerMessage(Level = LogLevel.Warning, Message = "Manifest verification failed for revision \"{RevisionUid}\": {VerificationStatus}")]
+     private partial void LogFailedManifestVerification(RevisionUid revisionUid, PgpVerificationStatus verificationStatus);
+ 
++    /// <summary>
++    /// DA Drive (sdk-0016): with no signed list of the blocks' lengths, the revision's thumbnails must be as Proton's apps
++    /// make them: at most a thumbnail and a preview, each fetched and found to be one (its digest as listed, and no
++    /// larger than a thumbnail can be). A content block listed as a thumbnail, and so left out of the file, otherwise
++    /// passed every check: the manifest's signature covers the thumbnails' digests and the blocks' as one run of bytes
++    /// (security reviews of 18 December). A revision with signed lengths is checked by them (sdk-0005). Nor has a file
++    /// with no blocks a thumbnail: a small file's only block, listed as one, would make it read as empty.
++    /// </summary>
++    private async ValueTask ThrowIfThumbnailsNotAsAppsMakeThemAsync(BlockListingRevisionDto revisionDto, CancellationToken cancellationToken)
++    {
++        if (revisionDto.Thumbnails is not { Count: > 0 } thumbnails)
++        {
++            return;
++        }
++
++        if (thumbnails.Count > 2 || thumbnails.Select(t => t.Type).Distinct().Count() != thumbnails.Count
++            || thumbnails.Any(t => t.Type is not (ApiThumbnailType.Thumbnail or ApiThumbnailType.Preview) || t.HashDigest.Length != 32))
++        {
++            throw new DataIntegrityException("The file's thumbnails are not as Proton's apps make them, and nothing signed says how its blocks were");
++        }
++
++        if (revisionDto.Blocks.Count == 0)
++        {
++            throw new DataIntegrityException("The file is listed with thumbnails but no content, and nothing signed says how its blocks were");
++        }
++
++        foreach (var thumbnail in thumbnails)
++        {
++            var isOne = await _client.IsListedThumbnailAsync(_state.Uid, thumbnail.Type, thumbnail.HashDigest, _state.ContentKey, cancellationToken)
++                .ConfigureAwait(false);
++            if (!isOne)
++            {
++                throw new DataIntegrityException("A thumbnail listed with the file is not one, and nothing signed says how its blocks were");
++            }
++        }
++    }
++
+     private readonly record struct BlockDownloadResult(Stream Stream, ReadOnlyMemory<byte> Sha256Digest);
+ }
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+index 71e2541..d8398e1 100644
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+@@ -69,6 +69,49 @@ public sealed partial class ProtonDriveClient
+         return null;
+     }
+ 
++    /// <summary>
++    /// DA Drive (sdk-0016): whether a revision's thumbnail of this type, fetched by the revision and type, is one: as its
++    /// digest in the revision's list says, and no larger than a thumbnail can be. A content block listed as a thumbnail
++    /// (4 MiB) is not. Used where the revision has no signed list of its blocks to tell them apart.
++    /// </summary>
++    internal async ValueTask<bool> IsListedThumbnailAsync(
++        RevisionUid revision,
++        ApiThumbnailType type,
++        ReadOnlyMemory<byte> listedDigest,
++        PgpSessionKey contentKey,
++        CancellationToken cancellationToken)
++    {
++        var revisionId = revision.RevisionId.ToString();
++        var response = await Api.Files.GetRevisionThumbnailBlocksAsync(revision.NodeUid.VolumeId, [revisionId], type, cancellationToken)
++            .ConfigureAwait(false);
++        if (response.Blocks is not { Count: 1 } || response.Blocks[0].RevisionId != revisionId)
++        {
++            return false;
++        }
++
++        var target = response.Blocks[0];
++        using var plain = new MemoryStream();
++        ReadOnlyMemory<byte> digest;
++        try
++        {
++            digest = await ThumbnailBlockDownloader.DownloadAsync(
++                revision,
++                0,
++                target.BareUrl,
++                target.Token,
++                contentKey,
++                new AtMost(plain, MostThumbnailBytes),
++                null,
++                cancellationToken).ConfigureAwait(false);
++        }
++        catch (FileContentsDecryptionException)
++        {
++            return false;
++        }
++
++        return plain.Length <= MostThumbnailBytes && digest.Span.SequenceEqual(listedDigest.Span);
++    }
++
+     private async ValueTask<byte[]?> ReadVerifiedThumbnailAsync(
+         FileNode file,
+         RevisionUid revision,

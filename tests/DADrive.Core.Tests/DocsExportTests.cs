@@ -152,6 +152,40 @@ public sealed class DocsExportTests : HostileServerTestsBase
         await service.ExportDocumentAsync(document.Id, Target("next.md"), Ct);
     }
 
+    /// <summary>
+    /// Security review of 18 December: the Markdown was written into a sync folder if chosen, and synced to the Drive as a
+    /// new file, in plain where the Doc sat in an encrypted folder. Nor is it written into DA Drive's own folders.
+    /// </summary>
+    [Fact]
+    public async Task A_doc_is_not_written_into_a_sync_folder_or_DA_Drives_own()
+    {
+        var document = await DocumentAsync();
+        await using var service = document.Service;
+        Publish(document, AsTheUser(document, FixtureUpdates("rich")));
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        Directory.CreateDirectory(Path.Combine(local, "Inside"));
+
+        foreach (var (target, said) in new[]
+        {
+            (Path.Combine(local, "Notes.md"), "inside a sync folder"),
+            (Path.Combine(local, "Inside", "Notes.md"), "inside a sync folder"),
+            (Path.Combine(Drive.Paths.DataDirectory, "Notes.md"), "DA Drive's own folders"),
+        })
+        {
+            var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.ExportDocumentAsync(document.Id, target, Ct));
+            Assert.Contains(said, refusal.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(target));
+        }
+
+        // Beside it, outside, it is written.
+        var beside = Target();
+        await service.ExportDocumentAsync(document.Id, beside, Ct);
+        Assert.True(File.Exists(beside));
+    }
+
     [Fact]
     public async Task Nothing_is_written_over_and_a_sheet_or_a_file_is_not_a_doc()
     {

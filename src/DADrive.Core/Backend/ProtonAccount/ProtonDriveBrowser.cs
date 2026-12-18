@@ -505,8 +505,9 @@ internal sealed partial class ProtonDriveBrowser(
             throw new ServiceException("The file has changed. Wait for the folder to sync and open it again.");
         // Without signed attributes the placeholder can contain the storage size. Only a
         // verified full download can establish the plaintext size and correct that placeholder.
+        // Whenever the uploader signed a SHA-1, not only where the server's unsigned flag says it checked one.
         if (file.ActiveRevision.ClaimedSize != size || file.ActiveRevision.ClaimedDigests is not
-            { Sha1Verified: true, Sha1: { Length: 20 } }) return null;
+            { Sha1: { Length: 20 } }) return null;
         return await VideoReader.OpenAsync(sdk, file, token).ConfigureAwait(false);
     }
 
@@ -672,6 +673,41 @@ internal sealed partial class ProtonDriveBrowser(
 
     public Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) =>
         ReadAncestryAsync(id, trash, cancellationToken);
+
+    /// <remarks>
+    /// Each folder is read as it is now, with the sync client's own request, which answers "not found" for one in the
+    /// trash (or deleted for good): not from the SDK's store of what it read before, which went on saying a folder put back
+    /// from the trash was there.
+    /// </remarks>
+    public async Task<bool> InTrashOrBelowAsync(string id, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var chain = new List<string>();
+        for (var current = id; current is { Length: > 0 };)
+        {
+            if (chain.Count == MaxDepth)
+            {
+                throw new InvalidDataException("There are too many folders above this item to check them all");
+            }
+
+            if (chain.Contains(current))
+            {
+                throw new InvalidDataException("The folders above an item lead round in a circle");
+            }
+
+            chain.Add(current);
+            try
+            {
+                current = (await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false)).ParentId;
+            }
+            catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private async Task<IReadOnlyList<string>> ReadAncestryAsync(string id, IDriveTrash? throughTrash, CancellationToken cancellationToken)
     {

@@ -88,6 +88,38 @@ internal sealed class SafetyStore : IAsyncDisposable
         SaveDelay = saveDelay ?? TimeSpan.FromSeconds(1);
     }
 
+    private static string UnsavedMarker(string path) => path + ".unsaved";
+
+    /// <summary>
+    /// Whether the last run ended with a change to the record not saved: killed, a crash or a power cut before a save, or
+    /// a save that failed (a full disk, a folder that could not be written), which is only tried again. The record may
+    /// then hold less than was held, so what was held is not known, as for a damaged record (security review of 18
+    /// December). The mark is made at a change and taken away once the record is saved with nothing changed since.
+    /// </summary>
+    public static bool EndedUnsaved(string path) => File.Exists(UnsavedMarker(path));
+
+    /// <summary>Makes or takes away the mark of a change not saved. Called holding <see cref="_lock"/>.</summary>
+    private void MarkUnsaved(bool unsaved)
+    {
+        try
+        {
+            if (unsaved)
+            {
+                using (File.Create(UnsavedMarker(_path)))
+                {
+                }
+            }
+            else
+            {
+                File.Delete(UnsavedMarker(_path));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The mark of a change not saved could not be {Done} ({ExceptionType})", unsaved ? "made" : "taken away", ex.GetType().Name);
+        }
+    }
+
     /// <summary>How long after a change it is saved. Short, so that a crash loses little; a burst of changes is saved once.</summary>
     internal TimeSpan SaveDelay { get; }
 
@@ -137,6 +169,11 @@ internal sealed class SafetyStore : IAsyncDisposable
     {
         lock (_lock)
         {
+            if (!_dirty)
+            {
+                MarkUnsaved(true);
+            }
+
             _dirty = true;
             if (_saveScheduled || _closing.IsCancellationRequested)
             {
@@ -195,6 +232,13 @@ internal sealed class SafetyStore : IAsyncDisposable
             {
                 var record = _snapshot();
                 await Task.Run(() => JsonFile.Write(_path, record), CancellationToken.None).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    if (!_dirty)
+                    {
+                        MarkUnsaved(false);
+                    }
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

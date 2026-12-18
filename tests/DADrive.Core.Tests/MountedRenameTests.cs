@@ -291,6 +291,37 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
     }
 
     /// <summary>
+    /// Security review of 18 December: a swap of two names (renameat2 with RENAME_EXCHANGE) to an ordinary name went
+    /// ahead without the check, as a rename within one folder does, while the other item took the name asked from: a
+    /// file on the Drive only, swapped with a temporary file of the user's, took its name and left sync as a rename to it
+    /// would. A swap is checked both ways now.
+    /// </summary>
+    [Fact]
+    public async Task A_swap_of_names_that_gives_a_file_on_the_Drive_only_a_temporary_files_name_is_refused()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var shown = await MountAsync(service, rules: null);
+        var path = Path.Combine(shown.Top, "file.txt");
+        var temporary = Path.Combine(shown.Top, "file.tmp");
+        await File.WriteAllTextAsync(temporary, "scratch", Ct);
+
+        const int atCwd = -100;
+        var swapped = DADrive.Sync.Linux.Interop.Libc.RenameAt2(atCwd, temporary, atCwd, path, DADrive.Sync.Linux.Interop.Libc.RENAME_EXCHANGE);
+        var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+
+        Assert.True(swapped == -1 && error is 1 or 13, $"the swap: {swapped}, error {error}");
+        Assert.Contains("\"file.tmp\" is a temporary file's name", Newest(service).Why, StringComparison.Ordinal);
+        Assert.Equal(0, new FileInfo(Path.Combine(shown.Store, "file.txt")).Length);
+        Assert.Equal("scratch", await File.ReadAllTextAsync(temporary, Ct));
+
+        // Here, it may: the swap goes, both ways.
+        await DownloadAsync(path, "data");
+        Assert.Equal(0, DADrive.Sync.Linux.Interop.Libc.RenameAt2(atCwd, temporary, atCwd, path, DADrive.Sync.Linux.Interop.Libc.RENAME_EXCHANGE));
+        Assert.Equal("scratch", await File.ReadAllTextAsync(path, Ct));
+        Assert.Equal("data", await File.ReadAllTextAsync(temporary, Ct));
+    }
+
+    /// <summary>
     /// A name in the sync engine's own pattern for a download under way (".~name-Temp-abcdef.tmp") is never given to a
     /// file of the user's on the mount: renamed to it, or given it as a second name, the file would leave sync as any
     /// temporary file's name does, while the download cache and a folder stopped without its downloads take such a name
