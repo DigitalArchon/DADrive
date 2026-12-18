@@ -437,8 +437,19 @@ public sealed class ProgramFilesTests
         using var child = DADrive.Sync.Linux.Tests.Programs.Start("sleep", ["30"]);
         try
         {
+            // The start returns once the child's exec has begun, but the system can show the program that started it
+            // a moment longer (a 7.2 kernel: 4 children in 2,000, with nothing else running; a full run on 18 December
+            // read it so). DA Drive asks of a program that is asking for a file, so running its own code by then.
+            var limit = System.Diagnostics.Stopwatch.StartNew();
             var started = ProgramFiles.Of(child.Id);
+            while (started?.Executable?.EndsWith("/sleep", StringComparison.Ordinal) != true && limit.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Thread.Sleep(10);
+                started = ProgramFiles.Of(child.Id);
+            }
+
             Assert.NotNull(started);
+            Assert.EndsWith("/sleep", started.Value.Executable);
             Assert.Equal(Environment.ProcessId, started.Value.Parent);
             Assert.True(started.Value.StartTime >= self.Value.StartTime);
             Assert.Equal(started, ProgramFiles.Of(child.Id));
