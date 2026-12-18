@@ -352,16 +352,18 @@ internal sealed class LateAdoption : IDisposable
     /// and nothing after it synced; passed as unchanged, an edit in it stayed here, called up to date (review of
     /// 8daf93c). Not kept across a start: one without a record is compared at every start until it is.
     /// </summary>
-    public IReadOnlyList<string> Unverified
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return [.. _unverified.Values.OrderBy(p => p, StringComparer.Ordinal)];
-            }
-        }
-    }
+    /// <remarks>
+    /// Read without the lock, from a list made anew at each change: the service reads it holding its own lock, and a
+    /// listing made holding this one asks the service (whether a name opens with a key here). Taken under both, each
+    /// waited for the other for good, and the service's state no longer answered (seen in a test run, 18 December).
+    /// </remarks>
+    public IReadOnlyList<string> Unverified => Volatile.Read(ref _unverifiedShown);
+
+    private IReadOnlyList<string> _unverifiedShown = [];
+
+    /// <summary>Makes the list <see cref="Unverified"/> gives anew. Called holding <see cref="_lock"/>.</summary>
+    private void ShowUnverified() =>
+        Volatile.Write(ref _unverifiedShown, [.. _unverified.Values.OrderBy(p => p, StringComparer.Ordinal)]);
 
     /// <summary>Raised when <see cref="Unverified"/> changes.</summary>
     public event Action? UnverifiedChanged;
@@ -384,6 +386,7 @@ internal sealed class LateAdoption : IDisposable
 
             added = !_unverified.TryGetValue(id, out var was) || was != relativePath;
             _unverified[id] = relativePath;
+            ShowUnverified();
             _recheck ??= new Timer(_ => RecheckUnverified(), null, RecheckUnverifiedEvery, RecheckUnverifiedEvery);
         }
 
@@ -400,6 +403,7 @@ internal sealed class LateAdoption : IDisposable
         lock (_lock)
         {
             removed = _unverified.Remove(id);
+            ShowUnverified();
             if (_unverified.Count == 0)
             {
                 _recheck?.Dispose();
