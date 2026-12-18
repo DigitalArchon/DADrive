@@ -161,6 +161,13 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   be written (a full disk) and DA Drive was then killed or lost power, the next start held none of them. A change
   not yet saved is now marked, and a start that finds the mark holds every removal until you answer, as for a
   damaged record.
+- **A change made here could be undone by the Drive's report from just before it** (engine patch 48, a fault Proton's
+  own app has too). The engine reads the Drive's reports in batches, and one made just before an upload or a rename of
+  its own could be taken in just after it: the file went back to its earlier version or name in the engine's records,
+  and the change's own report was then taken for a change made elsewhere. An archive stopped for good, saying its copy
+  on the Drive had been changed when it had not; a sync folder brought the older version or name back for a while.
+  Such a report is now taken as the change left the file, and anything else it says (a rename made on another
+  computer, say) is kept.
 - **Restore from Drive could write over a program's save.** A file a program had open, or opened while the Drive's
   copy was being written into it, was written into all the same, and what the program saved could be lost or
   mixed with the Drive's copy. A file a program has open is now refused (close it, then choose again), and a

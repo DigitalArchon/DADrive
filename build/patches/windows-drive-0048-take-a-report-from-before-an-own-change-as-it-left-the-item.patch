@@ -1,0 +1,368 @@
+# DA Drive: take a Drive report asked for before a change of the engine's own, and taken in after that change is in
+# the tree, as the change left the item.
+#
+# The engine reads the Drive's reports in batches. A batch that comes while one of its own changes is being made waits
+# until the change is done, an upload runs beside the reading of reports, and the Drive's answer to a request can come
+# after the change's own. So a batch the Drive made from before the change can be taken in after the change is in the
+# tree, and it showed the item as it was: a file uploaded at a new revision was put back at the revision before, a
+# renamed file at its old name. The change's own report, coming later, was then taken for a change made elsewhere: an
+# archive refused to bring it here for good and said its copy on the Drive had been changed (archive overwrite tests on
+# loaded machines, 18 December 2026); a sync folder brought the older state back here for a while.
+#
+# Each report now says when it was asked for (EventLogEntry.RequestedAt, set by RemoteEventLogClient). For the Drive's
+# side only, the engine keeps what each of its own edits, moves and removals found and left, from when it is in the
+# tree until a later request's reports are taken in. A report asked for before such a change, showing the item as the
+# change found it, is taken as the change left it: the new revision (content unchanged) after an upload, the new name and
+# parent after a move; one of an item the engine removed is passed over. What else the report says is kept (a report of
+# new content says nothing of the name, so a rename made elsewhere before an upload is told only by the report from
+# before it). Changes are applied in the order they were made. A report asked for after the change is taken as ever, so
+# a rename made elsewhere just after one of the engine's own is not lost. Patch 0040 holds the opposite order (the
+# report of a new version before its upload is in the tree).
+#
+# Check StaleReportTests, UploadEchoTests and the archive overwrite tests on engine upgrades. Retire this patch when
+# the engine orders reports against its own changes.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -150,7 +150,8 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+ 
+         _syncActivity = new SyncActivity<TId>();
+ 
+-        var updateDetectionSequencer = new UpdateDetectionSequencer();
++        // DA Drive: the Drive's side keeps what its own changes replaced (UpdateDetectionSequencer.OwnChangeRecorded).
++        var updateDetectionSequencer = new UpdateDetectionSequencer { KeepsOwnChanges = replica == Replica.Remote };
+         var fileVersionMapping = new FileVersionMapping<TId, TAltId>();
+         _accessRateLimiter = new FileSystemAccessRateLimiter<TId>(clock, maxFileAccessRetryInterval, maxFileRevisionCreationInterval);
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/OperationExecutionPipeline.cs
+@@ -195,6 +195,25 @@ internal sealed class OperationExecutionPipeline<TId, TAltId> : IOperationExecut
+ 
+         _success.Execute(operation, finalNodeInfo);
+ 
++        // DA Drive: what this change found and left, so that a report from before it, taken in after it, does not undo it
++        // in the tree (see UpdateDetectionSequencer.OwnChangeRecorded).
++        if ((operation.Type is OperationType.Edit or OperationType.Move or OperationType.Delete) && nodeInfo.Root is not null)
++        {
++            _updateDetectionSequencer.OwnChangeRecorded(
++                nodeInfo.GetCompoundId(),
++                nodeInfo.Root.VolumeId,
++                new UpdateDetectionSequencer.OwnChange(
++                    operation.Type,
++                    FoundName: nodeInfo.Name,
++                    FoundParentId: nodeInfo.ParentId,
++                    FoundRevisionId: nodeInfo.RevisionId,
++                    Name: operation.Type is OperationType.Move && destinationInfo is not null ? destinationInfo.Name : nodeInfo.Name,
++                    ParentId: operation.Type is OperationType.Move && destinationInfo is not null ? destinationInfo.ParentId : nodeInfo.ParentId,
++                    RevisionId: finalNodeInfo.RevisionId,
++                    Size: finalNodeInfo.Size >= 0 ? finalNodeInfo.Size : null,
++                    LastWriteTimeUtc: finalNodeInfo.LastWriteTimeUtc));
++        }
++
+         return ExecutionResult<TId>.Success();
+     }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+@@ -6,6 +6,7 @@ using Proton.Drive.Sdk.Sync.Shared;
+ using Proton.Drive.Sdk.Sync.Shared.ExecutionStatistics;
+ using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+ using Proton.Drive.Sdk.Sync.Shared.Logging;
++using Proton.Drive.Sdk.Sync.Shared.Trees.Operations;
+ using Proton.Drive.Shared;
+ using Proton.Drive.Shared.Logging;
+ using Proton.Drive.Shared.Threading;
+@@ -250,11 +251,26 @@ internal class LogBasedUpdateDetection<TId, TAltId> : IExecutionStatisticsProvid
+             return false;
+         }
+ 
++        if (_logEntries.Entries.Count > 0 && _logEntries.Entries.Max(entry => entry.RequestedAt) is var requestedAt and > 0)
++        {
++            _updateDetectionSequencer.ForgetOwnChangesBefore(volumeId, requestedAt);
++        }
++
+         foreach (var entry in _logEntries.Entries)
+         {
+             cancellationToken.ThrowIfCancellationRequested();
+ 
+-            _eventLogProcessingStep.Execute(_logEntries.VolumeId, _logEntries.Scope, entry);
++            // DA Drive: a report from before a change of this side's own, taken in after that change is in the tree,
++            // would undo it there (UpdateDetectionSequencer.OwnChangeRecorded): it is taken as the change left the item.
++            var taken = entry.ChangeType is EventLogChangeType.Error or EventLogChangeType.Skipped || entry.Id is null
++                ? entry
++                : AsOwnChangesLeftIt(entry, volumeId);
++            if (taken is null)
++            {
++                continue;
++            }
++
++            _eventLogProcessingStep.Execute(_logEntries.VolumeId, _logEntries.Scope, taken);
+ 
+             switch (entry.ChangeType)
+             {
+@@ -292,6 +308,67 @@ internal class LogBasedUpdateDetection<TId, TAltId> : IExecutionStatisticsProvid
+         return true;
+     }
+ 
++    /// <summary>
++    /// DA Drive: <paramref name="entry"/> as this side's own changes to its item, recorded after it was asked for, left
++    /// it, where it shows the item as one of them found it: the new revision (the content as it was uploaded) after an
++    /// upload that found the revision it shows; the new name and parent after a move that found the name and parent it
++    /// shows. What else it says is kept: a rename made elsewhere before an upload, a new version made elsewhere before a
++    /// rename, is told only by this report (a report of new content says nothing of the name, nor one of a rename of the
++    /// content). Null, to pass it over, if a removal of this side's own found the item it shows. Each change is looked
++    /// at in the order they were made, so that a report from before two of them is taken as the later one left it.
++    /// </summary>
++    private EventLogEntry<TAltId>? AsOwnChangesLeftIt(EventLogEntry<TAltId> entry, int volumeId)
++    {
++        var changes = _updateDetectionSequencer.OwnChangesAfter(
++            Proton.Drive.Sdk.Sync.Adapter.Shared.CompoundIdentityExtensions.GetCompoundId(entry, volumeId),
++            entry.RequestedAt);
++        if (changes.Count == 0)
++        {
++            return entry;
++        }
++
++        var taken = entry;
++        var removed = entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom;
++        foreach (var change in changes)
++        {
++            switch (change.Type)
++            {
++                case OperationType.Edit when taken.RevisionId is not null && taken.RevisionId == change.FoundRevisionId && change.RevisionId is not null:
++                    taken = taken with
++                    {
++                        RevisionId = change.RevisionId,
++                        Size = change.Size ?? taken.Size,
++                        LastWriteTimeUtc = change.LastWriteTimeUtc,
++                        ContentUnchanged = true,
++                    };
++                    break;
++
++                case OperationType.Move when !removed && taken.Name == change.FoundName && Equals(taken.ParentId, change.FoundParentId):
++                    taken = taken with { Name = change.Name, ParentId = (TAltId?)change.ParentId };
++                    break;
++
++                case OperationType.Delete when !removed:
++                    _logger.LogInformation(
++                        "{Replica} update detection passes over a report of {Id} from before its own removal of it",
++                        _replica,
++                        entry.Id);
++                    return null;
++            }
++        }
++
++        if (!ReferenceEquals(taken, entry))
++        {
++            _logger.LogInformation(
++                "{Replica} update detection takes a report of {Id} from before its own change to it as that change left it (revision {RevisionId} as {TakenRevisionId})",
++                _replica,
++                entry.Id,
++                entry.RevisionId,
++                taken.RevisionId);
++        }
++
++        return taken;
++    }
++
+     private void Fault()
+     {
+         var faulted = !_isFaulty;
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDetectionSequencer.cs
+@@ -1,4 +1,5 @@
+ using Proton.Drive.Sdk.Sync.Shared;
++using Proton.Drive.Sdk.Sync.Shared.Trees.Operations;
+ using Proton.Drive.Shared.Threading;
+ 
+ namespace Proton.Drive.Sdk.Sync.Adapter.UpdateDetection;
+@@ -12,6 +13,11 @@ internal sealed class UpdateDetectionSequencer
+     // DA Drive: the files a new version of which is being uploaded, each with the revision it had when the upload began.
+     private readonly System.Collections.Concurrent.ConcurrentDictionary<object, string?> _uploading = new();
+ 
++    // DA Drive: what this side's own changes replaced, by item; and, by volume, the items in the order they were recorded.
++    private readonly Lock _ownChangesLock = new();
++    private readonly Dictionary<object, List<OwnChange>> _ownChanges = [];
++    private readonly Dictionary<int, Queue<(long At, object Item)>> _ownChangesInOrder = [];
++
+     /// <summary>
+     /// Raised when one of the requests to postpone update detection is removed.
+     /// </summary>
+@@ -86,11 +92,120 @@ internal sealed class UpdateDetectionSequencer
+         return revisionId is not null && _uploading.TryGetValue(item, out var atStart) && revisionId != atStart;
+     }
+ 
++    /// <summary>
++    /// DA Drive: whether this side keeps what its own changes replaced (see <see cref="OwnChangeRecorded"/>): the Drive's
++    /// side, whose reports are read from the Drive in batches that can be answered from before a change of its own.
++    /// </summary>
++    public bool KeepsOwnChanges { get; init; }
++
++    /// <summary>
++    /// DA Drive: a change of this side's own to <paramref name="change"/>'s item (an edit, a move or rename, a removal) is
++    /// now in the tree. A report asked for before this moment can still be taken in after it: one that came while the
++    /// change was being made waits until it is done, an upload runs beside the reading of reports, and the Drive's answer
++    /// can come after the change's own. The Drive may have made it from before the change, so it shows the item as it
++    /// was: taken in as it stood, that undid the change in the tree, and the change's own report, coming later, was then
++    /// taken for one made elsewhere (an archive refused it for good; a sync folder would have brought the older state
++    /// back here for a while). Seen on 18 December 2026: a file uploaded at a new revision was put back at the revision
++    /// before by such a report. Such a report is taken in as the change left the item (see
++    /// <see cref="OwnChangesAfter"/>); what else it says (a rename made elsewhere before the upload, a new version made
++    /// elsewhere before the rename) is kept, as no later report need say it again.
++    /// </summary>
++    public void OwnChangeRecorded(object item, int volumeId, OwnChange change)
++    {
++        if (!KeepsOwnChanges)
++        {
++            return;
++        }
++
++        change = change with { At = System.Diagnostics.Stopwatch.GetTimestamp() };
++        lock (_ownChangesLock)
++        {
++            if (!_ownChanges.TryGetValue(item, out var changes))
++            {
++                _ownChanges[item] = changes = [];
++            }
++
++            changes.Add(change);
++            if (!_ownChangesInOrder.TryGetValue(volumeId, out var inOrder))
++            {
++                _ownChangesInOrder[volumeId] = inOrder = new Queue<(long At, object Item)>();
++            }
++
++            inOrder.Enqueue((change.At, item));
++        }
++    }
++
++    /// <summary>
++    /// DA Drive: the changes of this side's own to <paramref name="item"/> recorded after <paramref name="requestedAt"/>,
++    /// in the order they were made: a report asked for then may show the item as any of them found it. None for a report
++    /// that does not say when it was asked for.
++    /// </summary>
++    public IReadOnlyList<OwnChange> OwnChangesAfter(object item, long requestedAt)
++    {
++        if (requestedAt == 0)
++        {
++            return [];
++        }
++
++        lock (_ownChangesLock)
++        {
++            return _ownChanges.TryGetValue(item, out var changes) ? [.. changes.Where(change => requestedAt < change.At)] : [];
++        }
++    }
++
++    /// <summary>
++    /// DA Drive: reports of <paramref name="volumeId"/> asked for at <paramref name="requestedAt"/> are being taken in.
++    /// The Drive's reports of a volume are asked for one after another and taken in in that order, so those asked for
++    /// earlier have been: a change recorded before then has no report left that could be from before it.
++    /// </summary>
++    public void ForgetOwnChangesBefore(int volumeId, long requestedAt)
++    {
++        lock (_ownChangesLock)
++        {
++            if (!_ownChangesInOrder.TryGetValue(volumeId, out var inOrder))
++            {
++                return;
++            }
++
++            while (inOrder.TryPeek(out var oldest) && oldest.At < requestedAt)
++            {
++                inOrder.Dequeue();
++                if (_ownChanges.TryGetValue(oldest.Item, out var changes))
++                {
++                    changes.RemoveAll(change => change.At == oldest.At);
++                    if (changes.Count == 0)
++                    {
++                        _ownChanges.Remove(oldest.Item);
++                    }
++                }
++            }
++        }
++    }
++
+     private void OnResumed()
+     {
+         Resumed?.Invoke(this, EventArgs.Empty);
+     }
+ 
++    /// <summary>
++    /// DA Drive: a change of this side's own (see <see cref="OwnChangeRecorded"/>): what it found (the name, parent and
++    /// revision the item had), what it left (its new name and parent, or its new revision with the file's size and time),
++    /// and when it was recorded (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>).
++    /// </summary>
++    internal sealed record OwnChange(
++        OperationType Type,
++        string? FoundName,
++        object? FoundParentId,
++        string? FoundRevisionId,
++        string? Name,
++        object? ParentId,
++        string? RevisionId,
++        long? Size,
++        DateTime LastWriteTimeUtc)
++    {
++        public long At { get; init; }
++    }
++
+     private sealed class HeldNewVersions(UpdateDetectionSequencer sequencer, object item, string? revisionId) : IDisposable
+     {
+         private int _disposed;
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+@@ -1,3 +1,4 @@
++using System.Diagnostics;
+ using System.Security.Cryptography;
+ using Microsoft.Extensions.Logging;
+ using Proton.Drive.Sdk.Sync.Client.Contracts;
+@@ -168,9 +169,11 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+ 
+         try
+         {
++            // DA Drive: each report says when it was asked for (EventLogEntry.RequestedAt).
++            var requestedAt = Stopwatch.GetTimestamp();
+             var events = await GetEvents(cancellationToken).ConfigureAwait(false);
+ 
+-            return await ProcessEventsAsync(events, cancellationToken).ConfigureAwait(false);
++            return await ProcessEventsAsync(events, requestedAt, cancellationToken).ConfigureAwait(false);
+         }
+         catch (Exception ex) when (ex.IsDriveClientException())
+         {
+@@ -192,7 +195,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+             : _shareEventClient.GetEventsAsync(_volumeOrShareId, _resumeToken, cancellationToken);
+     }
+ 
+-    private async Task<bool> ProcessEventsAsync(DriveEvents result, CancellationToken cancellationToken)
++    private async Task<bool> ProcessEventsAsync(DriveEvents result, long requestedAt, CancellationToken cancellationToken)
+     {
+         cancellationToken.ThrowIfCancellationRequested();
+ 
+@@ -212,6 +215,8 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+             return false;
+         }
+ 
++        entries = [.. entries.Select(entry => entry with { RequestedAt = requestedAt })];
++
+         // Even an empty page tells this engine that its poll succeeded. Only its own consumer saves its anchor.
+         OnLogEntriesReceived(entries, result.ResumeToken);
+         _resumeToken = result.ResumeToken;
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+@@ -95,4 +95,10 @@ public sealed record EventLogEntry<TId>(EventLogChangeType ChangeType)
+ 
+     /// <summary>DA Drive: as <see cref="NodeInfo{TId}.ContentUnchanged"/>.</summary>
+     public bool ContentUnchanged { get; init; }
++
++    /// <summary>
++    /// DA Drive: when the request that brought this report was sent (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>):
++    /// the Drive answered it from no earlier than then. 0 where not known (a report of this computer's own files).
++    /// </summary>
++    public long RequestedAt { get; init; }
+ }

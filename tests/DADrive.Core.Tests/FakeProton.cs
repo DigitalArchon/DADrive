@@ -114,6 +114,12 @@ internal sealed partial class FakeProton : HttpMessageHandler
     /// </summary>
     public Func<HttpRequestMessage, Task?>? HoldAnswer { get; set; }
 
+    /// <summary>
+    /// As <see cref="HoldAnswer"/>, for a hold that depends on the answer (which changes it held for the volume, say):
+    /// the request has been done, its answer made from the Drive as it was then, and its sender waits.
+    /// </summary>
+    public Func<HttpRequestMessage, HttpResponseMessage, Task?>? HoldMadeAnswer { get; set; }
+
     /// <summary>The paths of the requests whose senders stopped them while their answers were held (<see cref="HoldAnswer"/>).</summary>
     public ConcurrentQueue<string> StoppedWhileHeld { get; } = new();
 
@@ -195,7 +201,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
 
         // As a real handler does; Refit reads it when it makes an error.
         response.RequestMessage = request;
-        if (HoldAnswer?.Invoke(request) is { } held)
+        if ((HoldAnswer?.Invoke(request) ?? HoldMadeAnswer?.Invoke(request, response)) is { } held)
         {
             try
             {

@@ -1439,12 +1439,12 @@ account.
   3.1.0 (GPLv3), Proton's Drive SDK (MIT) and its cryptography library (MIT), fetched at fixed
   commits and built from source; Proton's Rust crates are pinned by checksum.
 - **Patches to Proton's code** are in [build/patches](build/patches), each with a note on what it
-  changes and why: 47 to the sync engine, 16 to the SDK and one to the cryptography library. They
+  changes and why: 48 to the sync engine, 16 to the SDK and one to the cryptography library. They
   refuse or hold what fails a check, fix faults found in Proton's code, and give DA Drive what it
   needs from the engine (which items are synced, how much is left, the exclusion rules, pausing a
   transfer). [docs/upstream-maintenance-plan.md](docs/upstream-maintenance-plan.md) says how they
   are carried to each new Proton release.
-- <a id="faults-in-protons-code"></a>**Faults in Proton's own code, fixed here.** Two engine
+- <a id="faults-in-protons-code"></a>**Faults in Proton's own code, fixed here.** Three engine
   patches fix faults that Proton's own app has too. Whenever DA Drive moves to newer Proton code,
   each is checked first with its test, and dropped where Proton's own fix covers the case.
   - **Engine patch 40:** the Drive's report of a file's new version, arriving just before the
@@ -1453,6 +1453,12 @@ account.
   - **Engine patch 42:** a file saved into a folder removed on the Drive within a few seconds of
     the save lost the engine's record of it; the engine then stopped with "Database is faulty" and
     synced nothing more in that sync folder. Test: `SavedWhileRemovedTests`.
+  - **Engine patch 48:** a batch of the Drive's reports made just before one of the engine's own
+    changes (an upload, a rename), and taken in just after it, undid that change in the engine's
+    records: the file went back to its earlier version or name, and the change's own report was
+    then taken for a change made elsewhere. An archive stopped for good, saying its copy on the
+    Drive had been changed; a sync folder brought the older state back for a while. Test:
+    `StaleReportTests`.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop Trash), the
   removal gate, the vault, the corruption check, the background service, the window, the trusted
   keys and the network rule; the files-on-demand mount and the Docs reader (Rust); and the file
