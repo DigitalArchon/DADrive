@@ -324,8 +324,12 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
         }
     }
 
-    /// <summary>The answer, with the items to read again added once, to whoever shares it.</summary>
-    private async Task<DriveEvents> WithRechecksAsync(string volumeId, Task<DriveEvents> answer)
+    /// <summary>
+    /// The answer, with the items to read again added once, to whoever shares it, saying when it was asked for: an engine
+    /// that asks later may have changed an item of its own since, and the answer can tell of that item as it was before
+    /// (engine patch 48 takes such a report as the change left the item, knowing when it was asked for).
+    /// </summary>
+    private async Task<DriveEvents> WithRechecksAsync(string volumeId, Task<DriveEvents> answer, long askedAt)
     {
         var events = await answer.ConfigureAwait(false);
         if (events.ResumeToken.IsRefreshRequired)
@@ -366,7 +370,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             }
         }
 
-        return new SharedPage(events.ResumeToken, pending.Count == 0 ? events.Events : [.. events.Events, .. pending]);
+        return new SharedPage(events.ResumeToken, pending.Count == 0 ? events.Events : [.. events.Events, .. pending]) { RequestedAt = askedAt };
     }
 
     /// <summary>
@@ -440,7 +444,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
                 var limit = new CancellationTokenSource(_requestLimit);
                 var request = proton.GetEventsAsync(volumeId, resumeToken, limit.Token);
                 _ = request.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-                shared = (WithRechecksAsync(volumeId, request), now);
+                shared = (WithRechecksAsync(volumeId, request, now), now);
                 _answers[key] = shared;
                 _expiry ??= new Timer(_ => ExpireAnswers(), null, DelayUntilExpiry(now, now), Timeout.InfiniteTimeSpan);
             }

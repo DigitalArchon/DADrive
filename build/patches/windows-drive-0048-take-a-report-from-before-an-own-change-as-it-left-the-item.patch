@@ -9,8 +9,9 @@
 # archive refused to bring it here for good and said its copy on the Drive had been changed (archive overwrite tests on
 # loaded machines, 18 December 2026); a sync folder brought the older state back here for a while.
 #
-# Each report now says when it was asked for (EventLogEntry.RequestedAt, set by RemoteEventLogClient). For the Drive's
-# side only, the engine keeps what each of its own edits, moves and removals found and left, from when it is in the
+# Each report now says when it was asked for (EventLogEntry.RequestedAt, set by RemoteEventLogClient in the decode, so
+# that an answer DA Drive shares between its engines is stamped once: with the time the shared request was sent,
+# DriveEvents.RequestedAt, where that was before the engine asked). For the Drive's side only, the engine keeps what each of its own edits, moves and removals found and left, from when it is in the
 # tree until a later request's reports are taken in. A report asked for before such a change, showing the item as the
 # change found it, is taken as the change left it: the new revision (content unchanged) after an upload, the new name and
 # parent after a move; one of an item the engine removed is passed over. What else the report says is kept (a report of
@@ -19,8 +20,8 @@
 # a rename made elsewhere just after one of the engine's own is not lost. Patch 0040 holds the opposite order (the
 # report of a new version before its upload is in the tree).
 #
-# Check StaleReportTests, UploadEchoTests and the archive overwrite tests on engine upgrades. Retire this patch when
-# the engine orders reports against its own changes.
+# Check StaleReportTests, SharedChangeFeedTests, UploadEchoTests and the archive overwrite tests on engine upgrades.
+# Retire this patch when the engine orders reports against its own changes.
 
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
@@ -313,6 +314,18 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/UpdateDet
      private sealed class HeldNewVersions(UpdateDetectionSequencer sequencer, object item, string? revisionId) : IDisposable
      {
          private int _disposed;
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs
+@@ -20,4 +20,8 @@ internal class DriveEvents
+ 
+     public DriveEventResumeToken ResumeToken { get; }
+     public IReadOnlyList<EventListItem> Events { get; }
++
++    // DA Drive: when the request this answers was sent (Stopwatch.GetTimestamp()), where the answer is shared by several
++    // engines and so may have been asked for before this engine asked; 0 for an answer to this engine's own request.
++    public long RequestedAt { get; init; }
+ }
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
@@ -321,20 +334,25 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/
  using System.Security.Cryptography;
  using Microsoft.Extensions.Logging;
  using Proton.Drive.Sdk.Sync.Client.Contracts;
-@@ -168,9 +169,11 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+@@ -168,9 +169,16 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
  
          try
          {
-+            // DA Drive: each report says when it was asked for (EventLogEntry.RequestedAt).
++            // DA Drive: each report says when it was asked for (EventLogEntry.RequestedAt): when this request was sent,
++            // or the shared one whose answer this is (DriveEvents.RequestedAt), if that was sent before.
 +            var requestedAt = Stopwatch.GetTimestamp();
              var events = await GetEvents(cancellationToken).ConfigureAwait(false);
++            if (events.RequestedAt is > 0 and var shared && shared < requestedAt)
++            {
++                requestedAt = shared;
++            }
  
 -            return await ProcessEventsAsync(events, cancellationToken).ConfigureAwait(false);
 +            return await ProcessEventsAsync(events, requestedAt, cancellationToken).ConfigureAwait(false);
          }
          catch (Exception ex) when (ex.IsDriveClientException())
          {
-@@ -192,7 +195,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+@@ -192,7 +200,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
              : _shareEventClient.GetEventsAsync(_volumeOrShareId, _resumeToken, cancellationToken);
      }
  
@@ -343,15 +361,21 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/
      {
          cancellationToken.ThrowIfCancellationRequested();
  
-@@ -212,6 +215,8 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
-             return false;
+@@ -205,7 +213,13 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+             return result.ResumeToken.HasMoreData;
          }
  
-+        entries = [.. entries.Select(entry => entry with { RequestedAt = requestedAt })];
-+
-         // Even an empty page tells this engine that its poll succeeded. Only its own consumer saves its anchor.
-         OnLogEntriesReceived(entries, result.ResumeToken);
-         _resumeToken = result.ResumeToken;
+-        var entries = await result.DecodeAsync(token => DecodeEntriesAsync(result, token), cancellationToken).ConfigureAwait(false);
++        // DA Drive: stamped in the decode, which an answer shared by several engines makes once for all of them.
++        var entries = await result.DecodeAsync(
++                async token => await DecodeEntriesAsync(result, token).ConfigureAwait(false) is { } decoded
++                    ? [.. decoded.Select(entry => entry with { RequestedAt = requestedAt })]
++                    : null,
++                cancellationToken)
++            .ConfigureAwait(false);
+         cancellationToken.ThrowIfCancellationRequested();
+         if (entries is null)
+         {
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs

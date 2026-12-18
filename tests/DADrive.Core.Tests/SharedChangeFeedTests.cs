@@ -190,6 +190,30 @@ public sealed class SharedChangeFeedTests : IDisposable
     }
 
     /// <summary>
+    /// An answer shared with an engine that asks after it was asked for says when it was asked for: that engine may have
+    /// changed an item of its own in between, and the answer may tell of the item as it was before that change. Engine
+    /// patch 48 takes such a report as the change left the item, knowing when it was asked for; by when the later engine
+    /// asked, it would have taken the report as new.
+    /// </summary>
+    [Fact]
+    public async Task An_answer_shared_with_a_later_asker_says_when_it_was_asked_for()
+    {
+        var proton = new HeldFeed();
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10));
+
+        var before = System.Diagnostics.Stopwatch.GetTimestamp();
+        var first = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        var between = System.Diagnostics.Stopwatch.GetTimestamp();
+        var later = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        Assert.Equal(["event-1"], proton.Asked);
+        proton.Answer("event-1", "event-2");
+
+        var (one, other) = (await first, await later);
+        Assert.Same(one, other);
+        Assert.InRange(one.RequestedAt, before, between);
+    }
+
+    /// <summary>
     /// A change made from here ends the sharing of answers asked for before it: an engine asking right after it was
     /// given the page read moments before the change, took the feed for read, and did not see the change until its next
     /// look (an archive's update ended so, the change on the Drive unseen: a lab machine, 14 December 2026).
