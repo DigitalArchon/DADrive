@@ -604,6 +604,43 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(acl.Output, Run("getfacl", "--omit-header", "--absolute-names", In("shared.txt")).Output);
     }
 
+    /// <summary>
+    /// Review of c844157, finding 2: the new version was written in a file with the old one's mode, whose group bits are
+    /// an ACL's mask, so the group could read the download meanwhile; and in a folder with a default ACL it took that
+    /// ACL, and kept it where the file had none, open to whom it names.
+    /// </summary>
+    [Fact]
+    public async Task A_new_version_is_written_for_the_owner_alone_and_takes_no_ACL_from_its_folder()
+    {
+        WriteText(In("plain.txt"), "old");
+        File.SetUnixFileMode(In("plain.txt"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        Assert.SkipUnless(Run("setfacl", "-d", "-m", "u:65534:rw", _root).Code == 0, "No ACLs here (setfacl missing, or a file system without them).");
+        var before = await _client.GetInfoAsync(FileAt(In("plain.txt")), Ct);
+        var acl = Run("getfacl", "--omit-header", "--absolute-names", In("plain.txt")).Output;
+        Assert.DoesNotContain("user:65534", acl, StringComparison.Ordinal);
+
+        await using (var revision = await _client.CreateRevisionAsync(Known(before, In("plain.txt")), 11, SomeTime, ".~p.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("new version"u8.ToArray()), FileContentChecksum.Empty, Ct);
+
+            // Being written: the owner's alone, whatever the folder's default ACL names.
+            var temporary = Directory.GetFiles(_root, ".~p*").Single();
+            Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(temporary) & (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite));
+            Assert.True(NamedUserCannotRead(temporary), Run("getfacl", "--omit-header", "--absolute-names", temporary).Output);
+
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.Equal("new version", File.ReadAllText(In("plain.txt")));
+        Assert.Equal(acl, Run("getfacl", "--omit-header", "--absolute-names", In("plain.txt")).Output);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(In("plain.txt")));
+    }
+
+    /// <summary>Whether the user the tests' ACLs name (65534) is given nothing by the file's ACL, if it has one.</summary>
+    private static bool NamedUserCannotRead(string path) =>
+        Run("getfacl", "--omit-header", "--absolute-names", path).Output.Split('\n').FirstOrDefault(l => l.StartsWith("user:65534:", StringComparison.Ordinal)) is not { } named
+        || named.Contains("#effective:---", StringComparison.Ordinal) || named.StartsWith("user:65534:---", StringComparison.Ordinal);
+
     private static (int Code, string Output) Run(string program, params string[] arguments)
     {
         try

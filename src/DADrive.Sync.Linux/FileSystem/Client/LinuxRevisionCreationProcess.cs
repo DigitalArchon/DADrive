@@ -296,6 +296,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         }
         else if (!_replacesPlaceholder)
         {
+            // No ACL but the file's: one the folder's default ACL gave the new version goes first, or it stays, open to
+            // whom it names (review of c844157, finding 2).
+            RemoveAccessAcl();
             Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
 
             // And its ACL, where it has one, after the mode: the mode's group bits are then the ACL's mask, and given to
@@ -519,6 +522,15 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     }
 
     private const string AccessAcl = "system.posix_acl_access";
+
+    /// <summary>Takes away the new version's access ACL, if it has one (from its folder's default ACL).</summary>
+    private void RemoveAccessAcl()
+    {
+        if (Libc.FRemoveXAttr(_file.Value, AccessAcl) != 0 && Marshal.GetLastPInvokeError() is var errno && errno is not (Libc.ENODATA or Libc.EOPNOTSUPP))
+        {
+            throw Errors.Map(new LinuxIoException(errno, "removexattr"), FileInfo.Id);
+        }
+    }
 
     /// <summary>
     /// Gives the new version the access ACL of the file it replaces, if that has one. One that cannot be read or given

@@ -55,6 +55,12 @@ public sealed record SafetyRecord
     /// record before this one could not be read. Kept until that check has been made.
     /// </summary>
     public IReadOnlyList<int> RecheckContent { get; init; } = [];
+
+    /// <summary>
+    /// Whether this record is kept with a mark of being whole beside it (see <see cref="SafetyStore.EndedUnsaved"/>): a
+    /// record written by an earlier version has none, and is not taken to be missing what it does not keep.
+    /// </summary>
+    public bool KeepsSavedMark { get; init; }
 }
 
 /// <summary>
@@ -98,14 +104,24 @@ internal sealed class SafetyStore : IAsyncDisposable
     private static string UnsavedMarker(string path) => path + ".unsaved";
 
     /// <summary>
+    /// The mark of a record that holds every change: made after a save with nothing changed since, taken away at the
+    /// first change after it. Taking a file away needs no room, so this is done where the marks of a change not saved
+    /// cannot be made (a full disk): a start that finds no such mark beside a record that keeps one does not know what
+    /// was held. The runtime folder's mark goes at a reboot or a logout; a disk with room again by then let the older
+    /// record be taken up as whole (review of c844157, finding 4).
+    /// </summary>
+    private static string SavedMark(string path) => path + ".saved";
+
+    /// <summary>
     /// Whether the last run ended with a change to the record not saved: killed, a crash or a power cut before a save, or
     /// a save that failed (a full disk, a folder that could not be written), which is only tried again. The record may
     /// then hold less than was held, so what was held is not known, as for a damaged record (security review of 18
     /// December). The mark is made at a change and taken away once the record is saved with nothing changed since; either
     /// of its two places says so.
     /// </summary>
-    public static bool EndedUnsaved(string path, string? spareMark = null) =>
-        File.Exists(UnsavedMarker(path)) || (spareMark is not null && File.Exists(spareMark));
+    public static bool EndedUnsaved(string path, string? spareMark = null, bool keepsSavedMark = false) =>
+        File.Exists(UnsavedMarker(path)) || (spareMark is not null && File.Exists(spareMark))
+        || (keepsSavedMark && !File.Exists(SavedMark(path)));
 
     /// <summary>
     /// Whether the record could be saved now. One that cannot (a full disk, a folder that cannot be written) loses what is
@@ -113,9 +129,24 @@ internal sealed class SafetyStore : IAsyncDisposable
     /// </summary>
     public static bool CanSave(string path) => JsonFile.CanWrite(path);
 
-    /// <summary>Makes or takes away the mark of a change not saved, in each of its places. Called holding <see cref="_lock"/>.</summary>
+    /// <summary>
+    /// Makes or takes away the mark of a change not saved, in each of its places, and takes away or makes the mark of a
+    /// whole record (<see cref="SavedMark"/>). Called holding <see cref="_lock"/>.
+    /// </summary>
     private void MarkUnsaved(bool unsaved)
     {
+        if (unsaved)
+        {
+            try
+            {
+                File.Delete(SavedMark(_path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("The mark of a whole record could not be taken away ({ExceptionType})", ex.GetType().Name);
+            }
+        }
+
         foreach (var mark in _marks)
         {
             try
@@ -134,6 +165,21 @@ internal sealed class SafetyStore : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning("The mark of a change not saved could not be {Done} {Where} ({ExceptionType})", unsaved ? "made" : "taken away", mark == _marks[0] ? "beside the record" : "in the runtime folder", ex.GetType().Name);
+            }
+        }
+
+        if (!unsaved)
+        {
+            try
+            {
+                using (File.Create(SavedMark(_path)))
+                {
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Taken as not whole at the next start: every removal is held then, which is the safe side.
+                _logger.LogWarning("The mark of a whole record could not be made ({ExceptionType})", ex.GetType().Name);
             }
         }
     }

@@ -784,6 +784,33 @@ public sealed class RemovalGateTests : IDisposable
         Assert.NotNull(await restarted.GetLocalRemovalRefusalAsync(1, 1, isFolder: false, (_, _) => Task.FromResult(0), Ct));
     }
 
+    /// <summary>
+    /// Review of c844157, finding 5: the user's "keep them" ended holding everything, and the engine's next try at a
+    /// removal let through within the hour before went through on that old yes. It stays held, and so after a restart.
+    /// </summary>
+    [Fact]
+    public async Task Keep_them_after_everything_was_held_is_not_outweighed_by_a_yes_from_before()
+    {
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.Null(await LocalFile(1));
+
+        var restarted = NewGate();
+        restarted.Restore(RoundTrip(_gate.Export()));
+        restarted.HoldAllRemovals([1]);
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-1", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetLocalRemovalRefusalAsync(1, 1, isFolder: false, (_, _) => Task.FromResult(0), Ct));
+
+        Assert.Equal(1, restarted.DeclineMassRemoval(RemovalDirection.ToDrive, 1, int.MaxValue));
+        Assert.Equal(1, restarted.DeclineMassRemoval(RemovalDirection.ToLocal, 1, int.MaxValue));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-1", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetLocalRemovalRefusalAsync(1, 1, isFolder: false, (_, _) => Task.FromResult(0), Ct));
+
+        var again = NewGate();
+        again.Restore(RoundTrip(restarted.Export()));
+        Assert.NotNull(await again.GetRemoteRemovalRefusalAsync(1, "file-1", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await again.GetLocalRemovalRefusalAsync(1, 1, isFolder: false, (_, _) => Task.FromResult(0), Ct));
+    }
+
     [Fact]
     public async Task Only_a_change_is_announced_for_saving()
     {

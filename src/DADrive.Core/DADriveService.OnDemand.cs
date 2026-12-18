@@ -1262,7 +1262,7 @@ public sealed partial class DADriveService
         // download is read before it is deleted, and one that is not what the Drive has is kept (its size and time were
         // put back after an edit, which the survey cannot tell: see SyncedContent): the place it would go is made ready
         // whenever anything was downloaded.
-        var keeps = keepFetched || found.Unsynced > 0 || found.Here > 0;
+        var keeps = keepFetched || found.Unsynced > 0 || found.Here > 0 || found.EmptyFolders > 0;
         if (keeps)
         {
             try

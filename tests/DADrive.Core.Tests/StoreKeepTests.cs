@@ -65,4 +65,30 @@ public sealed class StoreKeepTests : IDisposable
             }
         }
     }
+
+    /// <summary>
+    /// Review of c844157, finding 3: a link made anew on another disk was not on that disk (its folder not flushed)
+    /// before the store, and the link in it, were deleted: a power cut then could lose it. A flush that fails stops it.
+    /// </summary>
+    [Fact]
+    public void A_link_kept_on_another_disk_is_on_that_disk_before_it_is_let_go_of()
+    {
+        Assert.SkipWhen(!Directory.Exists("/dev/shm"), "Needs a second file system");
+        var store = Directory.CreateDirectory(_folder.Combine("store")).FullName;
+        var shown = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(store, "notes link"), "notes.txt");
+
+            Assert.Throws<IOException>(() => StoreRemoval.Keep(store, shown, false, null, Ct, () => throw new IOException("flush failed")));
+            Assert.Equal("notes.txt", new FileInfo(Path.Combine(store, "notes link")).LinkTarget);
+
+            Assert.Equal(1, StoreRemoval.Keep(store, shown, false, null, Ct));
+            Assert.Equal("notes.txt", new FileInfo(Path.Combine(shown, "notes link")).LinkTarget);
+        }
+        finally
+        {
+            Directory.Delete(shown, recursive: true);
+        }
+    }
 }

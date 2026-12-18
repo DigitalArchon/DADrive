@@ -33,7 +33,8 @@ internal static class StoreRemoval
     /// <param name="Unsynced">Those of them that are not as they were last synced: changed or made here, and not on the Drive (yet).</param>
     /// <param name="Unnamed">Items whose names are not text, which DA Drive can neither move nor delete by name.</param>
     /// <param name="ExcludedPlaceholder">First online-only file stranded outside sync by an earlier move.</param>
-    public readonly record struct Found(int Here, int Unsynced, int Unnamed, string? ExcludedPlaceholder = null);
+    /// <param name="EmptyFolders">Folders with nothing in them: kept, as they may have been made here (see Keep).</param>
+    public readonly record struct Found(int Here, int Unsynced, int Unnamed, string? ExcludedPlaceholder = null, int EmptyFolders = 0);
 
     private enum Content
     {
@@ -73,7 +74,17 @@ internal static class StoreRemoval
                 {
                     using var inner = LinuxFs.OpenDirectory(folder.Value, name);
                     Own(inner, device);
-                    Look(inner, Path.Combine(relative, name));
+
+                    // Counted, so that a store holding nothing else of the user's is not deleted without them (review
+                    // of c844157, finding 3).
+                    if (!LinuxFs.ReadNames(inner, cancellationToken: cancellationToken).Any())
+                    {
+                        found = found with { EmptyFolders = found.EmptyFolders + 1 };
+                    }
+                    else
+                    {
+                        Look(inner, Path.Combine(relative, name));
+                    }
                 }
                 else if (entry.Kind == NodeKind.File)
                 {
@@ -177,6 +188,14 @@ internal static class StoreRemoval
                     count += kept;
                     if (empty)
                     {
+                        // On the disk before the store's is deleted, as a file moved to another disk is.
+                        SyncFolder(target, beforeDirectorySync?.Invoke() ?? 0);
+                        if (!parentsSynced)
+                        {
+                            SyncParents(target);
+                            parentsSynced = true;
+                        }
+
                         count++;
                     }
                     else if (kept == 0)
@@ -208,7 +227,7 @@ internal static class StoreRemoval
                 {
                     // A symbolic link is never synced, so it is only here: kept, whatever else is (review of 2e7d00a,
                     // finding 3). It was deleted with the store.
-                    KeepLink(folder, name, target);
+                    KeepLink(folder, name, target, ref parentsSynced, beforeDirectorySync);
                     count++;
                     afterEach?.Invoke(name);
                 }
@@ -341,7 +360,7 @@ internal static class StoreRemoval
     /// Nothing is written over: a link there already that holds the same is one kept in an earlier go, anything else
     /// stops it.
     /// </summary>
-    private static unsafe void KeepLink(SafeFd folder, string name, SafeFd target)
+    private static unsafe void KeepLink(SafeFd folder, string name, SafeFd target, ref bool parentsSynced, Func<int>? beforeDirectorySync)
     {
         if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
         {
@@ -372,13 +391,20 @@ internal static class StoreRemoval
             if (Libc.SymlinkAt(value, target.Value, name) != 0)
             {
                 var made = Marshal.GetLastPInvokeError();
-                if (made == Libc.EEXIST && LinkHolds(target, name) is { } there && there.AsSpan().SequenceEqual(holds))
+                if (!(made == Libc.EEXIST && LinkHolds(target, name) is { } there && there.AsSpan().SequenceEqual(holds)))
                 {
-                    return;
+                    throw made == Libc.EEXIST ? new KeptPlaceTakenException(name) : new LinuxIoException(made, "symlink");
                 }
-
-                throw made == Libc.EEXIST ? new KeptPlaceTakenException(name) : new LinuxIoException(made, "symlink");
             }
+        }
+
+        // Made anew on another disk: on that disk, with every folder leading to it, before the store's is deleted, as a
+        // file copied there is (review of c844157, finding 3). An earlier go may have made it, so this is done then too.
+        SyncFolder(target, beforeDirectorySync?.Invoke() ?? 0);
+        if (!parentsSynced)
+        {
+            SyncParents(target);
+            parentsSynced = true;
         }
     }
 

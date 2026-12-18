@@ -274,6 +274,26 @@ public sealed class OnDemandRemovalTests : IDisposable
         Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
     }
 
+    /// <summary>
+    /// Review of c844157, finding 3: with downloads not kept and nothing else of the user's in the store but an empty
+    /// folder made there, the survey found nothing to keep, and the store was deleted with the folder in it.
+    /// </summary>
+    [Fact]
+    public async Task An_empty_folder_made_there_is_kept_when_it_is_all_there_is_to_keep()
+    {
+        await SetUpAsync(store => Directory.CreateDirectory(Path.Combine(store, "made here", "and inside")));
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)! with
+        {
+            Folders = [Listed()! with { Removing = SyncFolder.RemovingDiscarding }],
+        });
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
+        Assert.True(Directory.Exists(Path.Combine(Shown, "made here", "and inside")));
+        Assert.Empty(FilesBelow(Shown));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+    }
+
     [Fact]
     public void A_directory_flush_failure_keeps_the_source_even_when_retrying_a_matching_file()
     {

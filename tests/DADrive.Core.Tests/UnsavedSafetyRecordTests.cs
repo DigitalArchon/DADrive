@@ -122,6 +122,39 @@ public sealed class UnsavedSafetyRecordTests : IDisposable
     }
 
     /// <summary>
+    /// Review of c844157, finding 4: the mark beside the record could not be made (a full disk), the runtime folder's
+    /// mark went with a reboot or a logout, and the disk had room again by the next start: the older record was taken up
+    /// as whole. The record's mark of being whole was taken away at the change, which needs no room: its absence says so.
+    /// </summary>
+    [Fact]
+    public async Task A_hold_not_saved_before_a_reboot_holds_every_removal_when_the_disk_has_room_again()
+    {
+        var service = await _drive.StartServiceAsync();
+        var folder = await PausedFolderAsync(service);
+        await _drive.WaitUntilAsync(() => !File.Exists(Mark) && !File.Exists(SpareMark) && File.Exists(_drive.Paths.SafetyFile + ".saved"), "what the folder changed saved, and the record marked whole");
+
+        // Nothing new can be written beside the record: not the record, nor the mark of a change not saved.
+        var blocked = Directory.CreateDirectory(_drive.Paths.SafetyFile + ".new");
+        var markBlocked = Directory.CreateDirectory(Mark);
+        Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects", folder));
+        await _drive.WaitUntilAsync(() => File.Exists(SpareMark), "the change marked in the runtime folder");
+        Assert.False(File.Exists(_drive.Paths.SafetyFile + ".saved"));
+        await service.DisposeAsync();
+
+        // A reboot: the runtime folder is emptied. And the disk has room again.
+        File.Delete(SpareMark);
+        blocked.Delete();
+        markBlocked.Delete();
+
+        await using (service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.NotNull(await LocalRemoval(service.Gate, 1, folder));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects", folder));
+            await _drive.WaitUntilAsync(() => File.Exists(_drive.Paths.SafetyFile + ".saved"), "the holds saved, and the record marked whole");
+        }
+    }
+
+    /// <summary>
     /// Review of 2e7d00a, finding 4: after the computer is turned off the runtime folder's mark is gone too. A record that
     /// still cannot be written at the start could not have taken the last change either: every removal is held.
     /// </summary>

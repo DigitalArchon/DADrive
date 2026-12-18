@@ -172,20 +172,25 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   computer, say) is kept.
 - **Restore from Drive could write over a program's save.** A file a program had open, or opened while the Drive's
   copy was being written into it, was written into all the same, and what the program saved could be lost or
-  mixed with the Drive's copy. A file a program has open is now refused (close it, then choose again), and a
-  program that opens it meanwhile waits until DA Drive is done; the file then stays held, as it may hold what that
-  program wrote.
+  mixed with the Drive's copy. A file a program has open is now refused (close it, then choose again), and so is
+  one DA Drive cannot keep other programs out of while it writes (another user's file, or one on a disk without
+  leases: download the Drive's copy from the Drive page instead). A program that opens the file meanwhile waits,
+  and DA Drive stops writing at once; the file then stays held, as it may hold what that program wrote.
 - **A new version from the Drive dropped the file's access control list (ACL).** The new version kept the file's
   permissions but not its ACL, so the users named in the ACL lost their access, and the file's group was given the
-  most the ACL had allowed anyone in it. The ACL is now kept.
+  most the ACL had allowed anyone in it. The ACL is now kept. And the new version is written for you alone until it
+  is whole: it was written with the file's permissions, so the group could read it meanwhile, and in a folder with a
+  default ACL it took that ACL and kept it, open to whom it names, where the file had none.
 - **Stopping a folder with files on demand deleted the symbolic links and empty folders made there**, which are on
-  no Drive, even when you chose to keep what was downloaded. They are now kept where the folder was shown.
+  no Drive, whether or not you chose to keep what was downloaded. They are now kept where the folder was shown, and
+  are on that disk before the folder's store is deleted.
 - **Held removals could be lost when the disk was full.** The mark of a change not saved was kept beside the record
   of what was held, so a disk that could not take the record could not take the mark either, and a restart held
-  nothing. A second mark is kept in the runtime folder, and a start at which the record cannot be written holds
+  nothing. A second mark is kept in the runtime folder, the record's mark of being whole is taken away at each change
+  (which needs no room on the disk), and a start without that mark, or at which the record cannot be written, holds
   every removal.
-- **After a start that held every removal, one let through in the hour before went through again** without asking.
-  Every removal is now held until you answer.
+- **After a start that held every removal, one let through in the hour before went through again** without asking,
+  and still did after you chose **Keep them**. Every removal is now held until you answer, and **Keep them** stands.
 - **Keep this version on a damaged file moved or renamed since** lifted the hold without the file getting its new
   time, so it was neither held nor sent up, and nothing said so. It now stays held and DA Drive says why.
 - **Export as Markdown could write into a sync folder**, from where the document went up to your Drive as a new

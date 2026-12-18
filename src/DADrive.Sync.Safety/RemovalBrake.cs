@@ -194,9 +194,15 @@ internal sealed class RemovalBrake
         Version++;
     }
 
-    /// <summary>From now until the user answers, every removal is held.</summary>
+    /// <summary>
+    /// From now until the user answers, every removal is held. No yes given before stands: it is of a record that may be
+    /// older than what was held since. Kept through the hold, one went through again on a retry after the user's "keep
+    /// them" (review of c844157, finding 5). What was let through is not counted on either: counting starts afresh at the
+    /// user's answer in any case.
+    /// </summary>
     public void HoldAll()
     {
+        _admitted.Clear();
         _holdingAll = true;
         Version++;
     }
@@ -210,14 +216,8 @@ internal sealed class RemovalBrake
     {
         PruneAdmitted(now);
 
-        // Asked again (the engine retries): the answer stays yes, for a while. Not while every removal is held: what was
-        // let through is then of a record that may be older than what was held since, and the user is told that every
-        // removal waits for them (review of 2e7d00a, finding 5).
-        if (!_holdingAll && _admitted.TryGetValue(key, out var admitted) && now - admitted.At <= YesStandsFor)
-        {
-            return true;
-        }
-
+        // Held (or declined by the user) before anything else: no earlier yes outweighs that (review of c844157,
+        // finding 5).
         if (_held.TryGetValue(key, out var held))
         {
             // Still wanted: it stays held, and shown. Not saved for this alone: a restart restores the time asked and
@@ -225,6 +225,14 @@ internal sealed class RemovalBrake
             _held[key] = held with { LastAskedUtc = now, AskedAtRunning = running };
 
             return false;
+        }
+
+        // Asked again (the engine retries): the answer stays yes, for a while. Not while every removal is held: what was
+        // let through is then of a record that may be older than what was held since, and the user is told that every
+        // removal waits for them (review of 2e7d00a, finding 5).
+        if (!_holdingAll && _admitted.TryGetValue(key, out var admitted) && now - admitted.At <= YesStandsFor)
+        {
+            return true;
         }
 
         return null;
@@ -329,6 +337,7 @@ internal sealed class RemovalBrake
         foreach (var held in declined)
         {
             _held[held.Key] = held with { Declined = true };
+            _admitted.Remove(held.Key);
         }
 
         _holdingAll = false;

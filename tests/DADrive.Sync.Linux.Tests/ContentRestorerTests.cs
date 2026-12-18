@@ -145,7 +145,31 @@ public sealed class ContentRestorerTests : IDisposable
 
         Assert.Contains("A program has the file open", refused.Message, StringComparison.Ordinal);
         Assert.Equal("damaged", File.ReadAllText(path));
-        Assert.Equal("damaged", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder.Combine("Trash", "files")))));
+
+        // Seen before anything is done: no copy of it is made either.
+        Assert.False(Directory.Exists(_folder.Combine("Trash", "files")) && Directory.EnumerateFileSystemEntries(_folder.Combine("Trash", "files")).Any());
+    }
+
+    /// <summary>
+    /// Review of c844157, finding 1: where the system gives no lease (a file of another user's that this one may write,
+    /// a disk without leases), the Drive's copy went in all the same, and a program's save meanwhile was lost under it.
+    /// Nothing is changed then, and the user is told how to put the Drive's copy in place.
+    /// </summary>
+    [Fact]
+    public void A_file_no_lease_can_be_had_on_is_not_written_into()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+
+        var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, takeLease: _ => null));
+
+        Assert.Contains("cannot keep other programs out", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("damaged", File.ReadAllText(path));
+        Assert.False(Directory.Exists(_folder.Combine("Trash", "files")) && Directory.EnumerateFileSystemEntries(_folder.Combine("Trash", "files")).Any());
     }
 
     /// <summary>
@@ -180,6 +204,46 @@ public sealed class ContentRestorerTests : IDisposable
         Assert.Contains("A program opened the file", refused.Message, StringComparison.Ordinal);
         Assert.True(appender!.WaitForExit(TimeSpan.FromSeconds(30)));
         Assert.Equal("the Drive's copy\nadded by a program\n", File.ReadAllText(path));
+    }
+
+    /// <summary>
+    /// Review of c844157, finding 1: the lease was looked at only once the file was written whole and cut to length, so a
+    /// program let in past the system's wait on a large file met it rewritten under it. The writing stops at the next
+    /// piece.
+    /// </summary>
+    [Fact]
+    public void A_program_opening_a_large_file_while_it_is_put_right_stops_the_writing_at_once()
+    {
+        const int piece = 1 << 20;
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "large.bin");
+        File.WriteAllBytes(path, Enumerable.Repeat((byte)'x', 3 * piece).ToArray());
+        var good = _folder.Combine("good");
+        File.WriteAllBytes(good, Enumerable.Repeat((byte)'D', 3 * piece).ToArray());
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+        System.Diagnostics.Process? appender = null;
+
+        var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
+        {
+            appender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added' >> \"$1\"", "sh", path]));
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(20);
+            }
+
+            Assert.True(InOpen(appender.Id), "the program held in its open of the file");
+        }));
+
+        Assert.Contains("DA Drive stopped", refused.Message, StringComparison.Ordinal);
+        Assert.True(appender!.WaitForExit(TimeSpan.FromSeconds(30)));
+
+        // The first piece only was written: the rest is as it was, and what the program wrote follows it.
+        var now = File.ReadAllBytes(path);
+        Assert.Equal((3 * piece) + "added".Length, now.Length);
+        Assert.All(now[..piece], b => Assert.Equal((byte)'D', b));
+        Assert.All(now[piece..(3 * piece)], b => Assert.Equal((byte)'x', b));
+        Assert.Equal("added"u8.ToArray(), now[(3 * piece)..]);
     }
 
     /// <summary>

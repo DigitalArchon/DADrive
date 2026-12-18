@@ -359,7 +359,10 @@ internal sealed partial class LinuxFileSystemClient : IFileSystemClient<long>
             // is made as a new file (0666 less the user's umask), and is made a placeholder again if it is one.
             var replacesPlaceholder = DocumentPlaceholders.HasEnding(name) && IsPlaceholder(parent, name, original);
 
-            return Task.FromResult(CreateProcess(parent, parentStat, tempName, name, initialInfo: info, finalInfo, replacesPlaceholder ? 0x1B6 : original.Mode & 0xFFF, progressCallback, replacesPlaceholder));
+            // The new version is written for the owner alone: given the file's mode, its group bits are the mask of an
+            // ACL it has, so the group could read the download meanwhile; and a folder's default ACL gave others what the
+            // file never had. Its mode and ACL are the file's once it is whole (review of c844157, finding 2).
+            return Task.FromResult(CreateProcess(parent, parentStat, tempName, name, initialInfo: info, finalInfo, replacesPlaceholder ? 0x1B6u : 0x180u, progressCallback, replacesPlaceholder));
         }
         catch
         {

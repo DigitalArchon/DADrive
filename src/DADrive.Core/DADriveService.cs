@@ -643,7 +643,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void TakeUpSafetyRecord()
     {
         var record = SafetyStore.Load(_paths.SafetyFile, _logger, out var damaged);
-        var unsaved = SafetyStore.EndedUnsaved(_paths.SafetyFile, _paths.SafetyUnsavedSpareMark);
+        var unsaved = SafetyStore.EndedUnsaved(_paths.SafetyFile, _paths.SafetyUnsavedSpareMark, record.KeepsSavedMark && !damaged);
         if (unsaved)
         {
             _logger.LogWarning("DA Drive stopped last time with a change to what it holds not saved: every removal is held until the user answers");
@@ -811,6 +811,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             return new SafetyRecord
             {
+                KeepsSavedMark = true,
                 Removals = removals,
                 DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc, d.Value.SavedOverBy)), .. _damagedSetAside],
                 RecheckContent = [.. _recheckContent.Order()],

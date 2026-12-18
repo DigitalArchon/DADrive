@@ -772,9 +772,11 @@ DA Drive's first rule is not to lose your files.
   Drive stopped with a change to it not yet saved (a full disk, then a crash), every removal is
   held until you answer, as what was held cannot be known, even one you let through just
   before. So is every removal while that record cannot be written when DA Drive starts.
+  **Keep them** then stands for what you were shown.
 - **A file that arrives from the Drive is never made executable** here (a new version of a file
   you made executable keeps that permission). A new version keeps the file's permissions and its
-  access control list (ACL), and opens it to no one more.
+  access control list (ACL), and opens it to no one more: while it is being written, only you
+  can read it.
 
 ### Ransomware and other harmful programs
 
@@ -982,8 +984,10 @@ the good version on your Drive. DA Drive checks for this:
     of the damaged file in the desktop Trash, and writes the good content back into the file. A
     file with other names on the disk (hard links) is not written into: download the Drive's
     copy and put it in place yourself. Nor is a file a program has open: close it there, then
-    choose again. A program that opens it while it is being written waits until DA Drive is
-    done, and the file then stays held, as it may hold what that program wrote.
+    choose again. Nor is one DA Drive cannot keep other programs out of while it writes
+    (another user's file, or one on a disk without leases): put the Drive's copy in place
+    yourself. A program that opens the file while it is being written waits, DA Drive stops
+    writing at once, and the file then stays held, as it may hold what that program wrote.
   - **Keep this version:** for when the change was yours (some tools put back a file's old time
     after changing it). The file is then synced as an edit. A file moved or renamed since it was
     found stays held: put it back where it was, then choose again.
