@@ -481,10 +481,14 @@ public sealed class IntegrityTests : IDisposable
     {
         _drive.Integrity = Quick();
         {
-            var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (2 * 4 * 1024 * 1024) + 1000));
+            var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (3 * 4 * 1024 * 1024) + 1000));
             await using var _ = service;
             // The gaps between blocks below (1.5 s) leave 2.5 s to spare under this limit: at 2 s against 3 s, a busy lab
             // machine stretched a gap past it once (8 December, Omarchy), and the restore that kept going was given up.
+            // The limit counts from the restore's start, through the lookup on the Drive and the download's first
+            // requests: the first block comes at once, so they have all of it. Held for one gap too, they had 2.5 s,
+            // which a lab machine running five suites at once went past (19 December, Omarchy; brought about on purpose
+            // by holding one of those requests 2.6 s).
             service.RestoreStallLimit = TimeSpan.FromSeconds(4);
             var film = Path.Combine(local, "Film.mkv");
             var damaged = await DamageAsync(service, film);
@@ -500,8 +504,9 @@ public sealed class IntegrityTests : IDisposable
             Assert.False(Assert.Single(service.GetState().DamagedFiles!).Restoring);
 
             // Each block slower than the one before, all of it longer than the limit, but something comes all the time.
-            _drive.Proton.DelayFor = path => blobs.FindIndex(b => path.EndsWith("/" + b, StringComparison.Ordinal)) is var i and >= 0 ? TimeSpan.FromSeconds(1.5 * (i + 1)) : TimeSpan.Zero;
-            Assert.Equal(ActivityStatus.Done, (await RestoreAsync(service, folderId, film)).Status);
+            _drive.Proton.DelayFor = path => blobs.FindIndex(b => path.EndsWith("/" + b, StringComparison.Ordinal)) is var i and >= 0 ? TimeSpan.FromSeconds(1.5 * i) : TimeSpan.Zero;
+            var restored = await RestoreAsync(service, folderId, film);
+            Assert.True(restored.Status == ActivityStatus.Done, $"{restored.Status}: {restored.Error}");
             Assert.Equal(_contents["Film.mkv"], await File.ReadAllBytesAsync(film, Ct));
             Assert.Empty(service.GetState().DamagedFiles ?? []);
         }
