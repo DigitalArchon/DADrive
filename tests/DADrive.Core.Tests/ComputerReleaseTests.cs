@@ -67,14 +67,21 @@ public sealed class ComputerReleaseTests : ChangeRecordsSyncBase
             Assert.Equal(FolderStatus.Syncing, a.GetState().Folders.Single().Status);
             Assert.NotEqual(OverallStatus.UpToDate, a.GetState().Status);
         }
-        A.Proton.AnswerWith = null;
+                A.Proton.AnswerWith = null;
         await FeedWentOnAsync();
         await FeedWentOnAsync();
         // Give the feed a chance to deliver the file again before testing manual recovery.
-        a.SyncNow();
+                a.SyncNow();
         await FeedWentOnAsync();
+
+        // Then the file, or the folder said up to date without it: what the fault looked like. A download still on its
+        // way is not a dropped change while the folder says it is syncing; a snapshot here took it for one on a busy lab
+        // machine (Omarchy, release run of 19 December; brought about on purpose by slowing the file's download 8 s).
+        await A.WaitUntilAsync(
+            () => File.Exists(copy) || (a.PendingReleaseCount == 0 && a.GetState().Records!.HeldChangeCount == 0 && a.GetState().Status == OverallStatus.UpToDate),
+            "the file, or the Computer up to date without it");
         var s = a.GetState();
-        if (!File.Exists(copy) && a.PendingReleaseCount == 0 && s.Records!.HeldChangeCount == 0)
+        if (!File.Exists(copy))
         {
             // Even successful manual recovery must fail this test. The status was already wrong.
             a.CompareWithDrive(s.Folders.Single().Id);
