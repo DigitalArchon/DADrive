@@ -377,5 +377,5 @@ It builds on other people's work, each under its own licence:
 - **`third-party/`** holds the sources of two MIT libraries compiled into DA Drive, with their
   licences: Konscious.Security.Cryptography (Argon2id) and zxcvbn-cs (the strength estimate
   and its word lists). `third-party/SOURCES.md` says where each came from.
-- The AppImage carries the licences of Proton's code, of `third-party/`, of kosidhar's project
-  and of every Rust crate and .NET package it includes, under `usr/share/doc/dadrive`.
+- The AppImage carries all of these licences, and those of every Rust crate and .NET package it
+  includes, under `usr/share/doc/dadrive`.

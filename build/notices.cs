@@ -74,6 +74,12 @@ entries.TryAdd(
     "Source kosidhar/proton-drive-linux",
     "kosidhar/proton-drive-linux (parts of the mount of folders with files on demand follow it)\n  Licence: MIT\n  Copyright (c) 2026 Gautam Chauhan\n  https://github.com/kosidhar/proton-drive-linux\n  Text: the standard MIT text, at the end\n");
 
+// Lexical states MIT with this copyright: DA Drive's Markdown export of Proton Docs follows its Markdown export
+// ($convertToMarkdownString, packages/lexical-markdown; src/DADrive.Core/Docs/DocsMarkdown.cs).
+entries.TryAdd(
+    "Source facebook/lexical",
+    "Lexical (the Markdown export of Proton Docs follows its Markdown export)\n  Licence: MIT\n  Copyright (c) Meta Platforms, Inc. and affiliates.\n  https://github.com/facebook/lexical\n  Text: the standard MIT text, at the end\n");
+
 // --- Rust crates, from each library's dependency graph.
 foreach (var cargoFile in cargoMetadata)
 {
