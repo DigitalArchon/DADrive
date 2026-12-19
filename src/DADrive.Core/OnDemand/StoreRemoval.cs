@@ -76,8 +76,9 @@ internal static class StoreRemoval
                     Own(inner, device);
 
                     // Counted, so that a store holding nothing else of the user's is not deleted without them (review
-                    // of c844157, finding 3).
-                    if (!LinuxFs.ReadNames(inner, cancellationToken: cancellationToken).Any())
+                    // of c844157, finding 3). A name that is not text is something in it all the same, and counted as
+                    // such below (review of 01a6a8d, finding 8).
+                    if (IsEmpty(inner, cancellationToken))
                     {
                         found = found with { EmptyFolders = found.EmptyFolders + 1 };
                     }
@@ -162,7 +163,7 @@ internal static class StoreRemoval
 
                     // A folder with nothing in it may be one made here and not yet on the Drive: kept, as it costs
                     // nothing (review of 2e7d00a, finding 3). One whose files are all on the Drive goes, as before.
-                    var empty = !LinuxFs.ReadNames(inner, cancellationToken: cancellationToken).Any();
+                    var empty = IsEmpty(inner, cancellationToken);
                     var made = Libc.MkdirAt(target.Value, name, 0x1C0) == 0;
                     if (!made && Marshal.GetLastPInvokeError() != Libc.EEXIST)
                     {
@@ -318,6 +319,15 @@ internal static class StoreRemoval
         }
 
         return stat.Device;
+    }
+
+    /// <summary>Whether a folder holds nothing: no name, whether text or not.</summary>
+    private static bool IsEmpty(SafeFd folder, CancellationToken cancellationToken)
+    {
+        var any = false;
+        LinuxFs.VisitNames(folder, _ => any = true, () => any = true, cancellationToken, stop: () => any);
+
+        return !any;
     }
 
     private static void ThrowIfNotOwn(NodeStat entry, ulong device)

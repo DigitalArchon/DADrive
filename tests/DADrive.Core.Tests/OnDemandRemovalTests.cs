@@ -294,6 +294,28 @@ public sealed class OnDemandRemovalTests : IDisposable
         Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
     }
 
+    /// <summary>
+    /// Review of 01a6a8d, finding 8: a folder holding only a name that is not text (from an older disk) was counted as an
+    /// empty folder, so the survey's refusal of names it cannot keep or delete was passed; the store then could not be
+    /// deleted, and the removal could never finish. It is refused before anything is moved or deleted.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_holding_only_a_name_that_is_not_text_stops_the_removal_before_anything_is_done()
+    {
+        await SetUpAsync(store =>
+        {
+            Directory.CreateDirectory(Path.Combine(store, "from the old disk"));
+            using var touch = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "touch \"$1/from the old disk/$(printf 'r\\351sum\\351.txt')\"", "sh", store]))!;
+            touch.WaitForExit();
+        });
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: false));
+        Assert.Contains("not text", refused.Message, StringComparison.Ordinal);
+        Assert.Single(Directory.GetFiles(Path.Combine(Store, "from the old disk")));
+        Assert.Null(JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)!.Folders.Single().Removing);
+    }
+
     [Fact]
     public void A_directory_flush_failure_keeps_the_source_even_when_retrying_a_matching_file()
     {

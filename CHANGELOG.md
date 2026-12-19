@@ -205,7 +205,8 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   default ACL it took that ACL and kept it, open to whom it names, where the file had none.
 - **Stopping a folder with files on demand deleted the symbolic links and empty folders made there**, which are on
   no Drive, whether or not you chose to keep what was downloaded. They are now kept where the folder was shown, and
-  are on that disk before the folder's store is deleted.
+  are on that disk before the folder's store is deleted. A folder holding only a name that is not text is not taken
+  for an empty one: the removal is refused first, with the advice to rename it, as for any such name.
 - **Held removals could be lost when the disk was full.** The mark of a change not saved was kept beside the record
   of what was held, so a disk that could not take the record could not take the mark either, and a restart held
   nothing. A second mark is kept in the runtime folder, the record's mark of being whole is taken away at each change
