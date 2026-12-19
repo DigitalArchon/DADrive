@@ -104,10 +104,12 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.True(State(local).Free);
         Assert.False(State(local).Keep);
 
+        // Opened as DA Drive opens it: File.OpenHandle takes a shared flock, which fails while freeing space holds the
+        // file's exclusive one.
         static OnDemandState State(string path)
         {
-            using var handle = File.OpenHandle(path);
-            Assert.True(OnDemandState.TryRead((int)handle.DangerousGetHandle(), out var state));
+            using var file = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_NONBLOCK, "open");
+            Assert.True(OnDemandState.TryRead(file.Value, out var state));
             return state;
         }
     }

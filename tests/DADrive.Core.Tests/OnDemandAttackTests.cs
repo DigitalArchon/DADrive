@@ -172,10 +172,11 @@ public abstract class OnDemandAttackTestsBase : HostileServerTestsBase
             f => Assert.True(new FileInfo(f).Length == 0, $"{Path.GetRelativePath(store, f)} holds {new FileInfo(f).Length} bytes"));
     }
 
+    /// <summary>Opened as DA Drive opens it: File.OpenHandle takes a shared flock, which fails while freeing space holds the file's exclusive one.</summary>
     private protected static OnDemandState StateOf(string storeFile)
     {
-        using var handle = File.OpenHandle(storeFile);
-        Assert.True(OnDemandState.TryRead((int)handle.DangerousGetHandle(), out var state));
+        using var file = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, storeFile, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_NONBLOCK, "open");
+        Assert.True(OnDemandState.TryRead(file.Value, out var state));
 
         return state;
     }

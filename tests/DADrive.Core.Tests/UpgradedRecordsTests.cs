@@ -77,10 +77,12 @@ public sealed class UpgradedRecordsTests : HostileServerTestsBase
             "space freed, or refused");
         Assert.True(State(stored).IsPlaceholder, $"Kept: {resumed.GetState().Folders.Single().NotSynced}");
 
+        // Opened as DA Drive opens it: File.OpenHandle takes a shared flock, which fails at once while freeing space holds
+        // the file's exclusive one (an IOException on Fedora, 19 December).
         static DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandState State(string path)
         {
-            using var handle = File.OpenHandle(path);
-            Assert.True(DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandState.TryRead((int)handle.DangerousGetHandle(), out var state));
+            using var file = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_NONBLOCK, "open");
+            Assert.True(DADrive.Sync.Linux.FileSystem.OnDemand.OnDemandState.TryRead(file.Value, out var state));
             return state;
         }
     }
