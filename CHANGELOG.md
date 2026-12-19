@@ -177,6 +177,9 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   removed from the archive's copy in the web app was held by the change records, so the sync engine never refused it,
   and once the hold was past its first moments the update ended and was dated. It now does not end while such a change
   is held, and the archive's card says why and what to do.
+- **A folder could say "Up to date" after a look at the Drive's changes that failed.** The failure was taken for
+  "nothing changed", and an archive's update could end with a change made on the Drive since unseen. A folder is now
+  up to date only once the Drive's changes have been read since it started.
 - **A folder said "Up to date" while a file in it was being written**, for as long as the writing went on (up to ten
   minutes): the change is kept back from the sync engine until the file is left alone, and the engine's own counts did
   not know of it. An archive's update could end, and be dated, without that change. A change kept back now counts as

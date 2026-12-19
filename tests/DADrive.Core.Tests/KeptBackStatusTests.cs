@@ -64,4 +64,51 @@ public sealed class KeptBackStatusTests : IDisposable
             async () => service.GetState().Status == OverallStatus.UpToDate && (await service.ListDriveAsync(remote, Ct)).Single().Size == last.Length,
             "the last write synced");
     }
+
+    /// <summary>
+    /// Review of 01a6a8d, finding 12: a look at the Drive's change feed that failed was taken for "nothing changed", and
+    /// the folder said "Up to date" with nothing known of the Drive since it last synced (an archive's update ended at its
+    /// first idle so, a removal made on the Drive unseen). Not up to date until the feed has been read once.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_is_not_up_to_date_until_the_drives_change_feed_has_been_read()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "notes");
+        var folderId = (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id;
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.UpToDate, "up to date");
+        await service.SetFolderPausedAsync(folderId, true, Ct);
+
+        // Taken up again from where it was in the feed, as at every start, and the feed refuses every look.
+        var failing = true;
+        var refused = 0;
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (!failing || request.Method != HttpMethod.Get
+                || !request.RequestUri!.AbsolutePath.StartsWith("/drive/volumes/volume-1/events/event-", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref refused);
+
+            // Proton's answer for a request it will not do now: the event client logs it and goes on.
+            return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent("{\"Code\":2032,\"Error\":\"Try again later\"}", System.Text.Encoding.UTF8, "application/json"),
+            };
+        };
+        await service.SetFolderPausedAsync(folderId, false, Ct);
+
+        // Looked at twice since, and refused each time: nothing is known of what changed on the Drive meanwhile.
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref refused) >= 2 && service.EngineOf(folderId) is not null, "two looks at the feed");
+        var asked = Volatile.Read(ref refused);
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref refused) >= asked + 1, "one more look at the feed");
+        Assert.NotEqual(FolderStatus.UpToDate, service.GetState().Folders.Single().Status);
+
+        failing = false;
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.UpToDate, "up to date once the feed is read");
+    }
 }

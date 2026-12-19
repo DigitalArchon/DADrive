@@ -410,6 +410,7 @@ public sealed class FolderSync : IAsyncDisposable
         // it out of an encrypted folder found inside it.
         var driveFiles = _backend.FileSystemClients;
         var driveEvents = DriveEventsWatch?.Invoke(_backend.EventLogClients) ?? _backend.EventLogClients;
+        driveEvents = new FeedReadWatch(driveEvents, () => Volatile.Write(ref _driveFeedRead, true));
         if (_folder.Encrypted != (Encrypted is not null) || (Encrypted is not null && Encrypted.RootId != _folder.RemoteFolderId) || Encrypted is { Locked: true })
         {
             // Never the one for the other: a folder set up as encrypted is not synced as a plain one, whoever asks.
@@ -1197,6 +1198,11 @@ public sealed class FolderSync : IAsyncDisposable
     /// date" meanwhile; an archive's update did end, and was dated, without it (review of 01a6a8d, finding 4).
     /// </summary>
     public bool HoldsChangesBack => Volatile.Read(ref _lateAdoption)?.HoldsChangesIn(null) == true;
+
+    /// <summary>Whether the Drive's change feed has been read since this engine started (<see cref="FeedReadWatch"/>).</summary>
+    public bool DriveFeedRead => Volatile.Read(ref _driveFeedRead);
+
+    private bool _driveFeedRead;
 
     /// <summary>Raised when <see cref="LeftWhenIdle"/> has been found out.</summary>
     public event EventHandler? LeftWhenIdleChanged;

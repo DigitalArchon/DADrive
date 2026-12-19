@@ -299,7 +299,8 @@ public sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposa
     {
         if (_timer is not null)
         {
-            Deliver();
+            // Asked by the engine: answered even with nothing, as Proton's client answers every look that worked.
+            Deliver(evenIfNothing: true);
         }
 
         return Task.CompletedTask;
@@ -310,13 +311,13 @@ public sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposa
         Interlocked.Exchange(ref _timer, null)?.Dispose();
     }
 
-    private void Deliver()
+    private void Deliver(bool evenIfNothing = false)
     {
         // One delivery at a time, so events reach the engine in the order they happened.
         lock (_deliveryLock)
         {
             var events = _events.Take();
-            if (events.Count > 0)
+            if (events.Count > 0 || evenIfNothing)
             {
                 LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(events));
             }
