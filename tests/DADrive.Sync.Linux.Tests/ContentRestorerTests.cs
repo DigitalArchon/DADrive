@@ -190,7 +190,7 @@ public sealed class ContentRestorerTests : IDisposable
         var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
         {
             // Another program appends to the file: its open waits for the lease.
-            appender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added by a program\n' >> \"$1\"", "sh", path]));
+            appender = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added by a program\n' >> \"$1\"", "sh", path]));
             // Waited for until it is in its open of the file (openat, 257 on x86-64), held there by the lease.
             var waited = System.Diagnostics.Stopwatch.StartNew();
             while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
@@ -225,7 +225,7 @@ public sealed class ContentRestorerTests : IDisposable
 
         var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
         {
-            appender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added' >> \"$1\"", "sh", path]));
+            appender = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added' >> \"$1\"", "sh", path]));
             var waited = System.Diagnostics.Stopwatch.StartNew();
             while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
             {

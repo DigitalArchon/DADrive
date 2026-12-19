@@ -13,9 +13,11 @@ namespace DADrive.Sync.Linux.Tests;
 /// kernel tells of its closing only when the copy lets go: a moment later, after a watcher started since has begun to
 /// listen. The watcher rightly reports the file as changed, and a test that prepared the file before watching saw a
 /// change it had not made (once in a full run on a busy lab machine; 46 times in 300 with programs started beside it on
-/// purpose, never in 300 without). <see cref="Process.Start()"/> returns only once the copy's exec has closed the files
-/// it held (its exec error pipe is closed with them), so holding <see cref="Gate"/> for the start alone is enough. The
-/// system may show the copy as the program that started it a moment longer (ProgramBrakeTests).
+/// purpose, never in 300 without). A file written holding <see cref="Gate"/> is never open while a copy is made, so no
+/// copy holds it, whenever the copy lets go of what it held (the kernel may finish closing those after
+/// <see cref="Process.Start()"/> has returned). That holds only while every program the tests start is started here:
+/// three started with Process.Start itself beside the watcher's tests brought the failure back (2026-12-19). The system
+/// may show the copy as the program that started it a moment longer (ProgramBrakeTests).
 /// </remarks>
 internal static class Programs
 {

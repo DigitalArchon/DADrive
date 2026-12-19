@@ -87,10 +87,16 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>Uploads an earlier run may not have recorded whose file here was found to be what went up: only these are given a shared content version.</summary>
     private readonly HashSet<(string LinkId, string RevisionId)> _confirmed = [];
     private readonly CancellationTokenSource _stopping = new();
+    /// <summary>
+    /// Guards this object's own fields, and only those: nothing is called out to and no work is started holding it (a
+    /// listing of the Drive, a comparison, the making of a client run through the records gate and the guards, which take
+    /// the service's lock). The service asks <see cref="HoldsChangesBack"/> holding its lock, and that takes no lock here
+    /// at all. Held across a listing's start, this deadlocked against the service's status (found 2026-12-19).
+    /// </summary>
     private readonly Lock _lock = new();
 
-    /// <summary>The watcher's sides made over this (one per time the engine starts its watching).</summary>
-    private readonly List<HereEventLog> _logs = [];
+    /// <summary>The watcher's sides made over this (one per time the engine starts its watching). Replaced whole, read without a lock.</summary>
+    private HereEventLog[] _logs = [];
     private readonly Dictionary<string, (long At, Task<Dictionary<string, NodeInfo<string>>?> Children)> _listings = new(StringComparer.Ordinal);
     /// <summary>
     /// Comparisons made to the end, by the file here as it was (ID, size, time) and the Drive's file and version it was
@@ -120,7 +126,8 @@ internal sealed class LateAdoption : IDisposable
             return _adopted.TryGetValue(id, out var adopted) && adopted.Size == size && adopted.Ticks == lastWriteTimeUtc.Ticks ? adopted.Version : 0;
         }
     }
-    private IFileSystemClient<string>? _client;
+    /// <summary>The Drive as the engine sees it, made once at first need (not under <see cref="_lock"/>).</summary>
+    private readonly Lazy<IFileSystemClient<string>> _client;
 
     /// <summary>Files here kept back to be judged (and for <see cref="QuietFor"/> after): by place, with when they were let go of (0 while kept).</summary>
     private readonly Dictionary<string, long> _waiting = new(StringComparer.Ordinal);
@@ -282,6 +289,7 @@ internal sealed class LateAdoption : IDisposable
         _byContent = byContent;
         _unrecorded = unrecorded ?? new HashSet<(string, string)>();
         _drive = drive;
+        _client = new Lazy<IFileSystemClient<string>>(() => _drive(), LazyThreadSafetyMode.ExecutionAndPublication);
         _remoteRootId = remoteRootId;
         _localRoot = localRoot;
         _known = known;
@@ -422,18 +430,15 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>Has the engine read the folder again, so that each file still waiting to be compared is judged anew.</summary>
     private void RecheckUnverified()
     {
-        List<HereEventLog> logs;
         lock (_lock)
         {
             if (_unverified.Count == 0 || _stopping.IsCancellationRequested)
             {
                 return;
             }
-
-            logs = [.. _logs];
         }
 
-        foreach (var log in logs)
+        foreach (var log in Volatile.Read(ref _logs))
         {
             log.RequestReread();
         }
@@ -574,16 +579,13 @@ internal sealed class LateAdoption : IDisposable
     {
         lock (_lock)
         {
-            return _unrecordedPaths ??= FindAsync();
+            // Started on the thread pool: its first steps, run here, would ask the Drive holding the lock (see _lock).
+            return _unrecordedPaths ??= Task.Run(FindAsync, CancellationToken.None);
         }
 
         async Task<Dictionary<string, (string Link, string Revision)>> FindAsync()
         {
-            IFileSystemClient<string> client;
-            lock (_lock)
-            {
-                client = _client ??= _drive();
-            }
+            var client = _client.Value;
 
             // Only looked at: what is read here is not shown to the engine (see RecordsGate.OnlyLooking).
             using var looking = Records.RecordsGate.OnlyLooking();
@@ -873,7 +875,8 @@ internal sealed class LateAdoption : IDisposable
             {
                 if (!_comparing.TryGetValue(key, out comparing!))
                 {
-                    comparing = CompareAsync(relativePath, id, size, lastWriteTimeUtc, counterpart, key, fetch);
+                    // Started on the thread pool, not run here holding the lock (see _lock).
+                    comparing = Task.Run(() => CompareAsync(relativePath, id, size, lastWriteTimeUtc, counterpart, key, fetch), CancellationToken.None);
                     _comparing[key] = comparing;
                 }
             }
@@ -1087,11 +1090,7 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     private async Task<string> DrivesSha1Async(NodeInfo<string> file, CancellationToken cancellationToken)
     {
-        IFileSystemClient<string> client;
-        lock (_lock)
-        {
-            client = _client ??= _drive();
-        }
+        var client = _client.Value;
 
         using var looking = Records.RecordsGate.OnlyLooking();
         using var source = await client.OpenFileForReadingAsync(file, cancellationToken).ConfigureAwait(false);
@@ -1203,11 +1202,7 @@ internal sealed class LateAdoption : IDisposable
     // local edit just because the engine still remembers the link: null when it is gone (or held, or no file).
     private async Task<NodeInfo<string>?> LinkedFileAsync(string link, CancellationToken token)
     {
-        IFileSystemClient<string> client;
-        lock (_lock)
-        {
-            client = _client ??= _drive();
-        }
+        var client = _client.Value;
 
         using var looking = Records.RecordsGate.OnlyLooking();
         try
@@ -1288,7 +1283,9 @@ internal sealed class LateAdoption : IDisposable
                 _listings.Clear();
             }
 
-            var listing = ListAsync(folderId, cancellationToken);
+            // Started on the thread pool: run here, the listing's first steps went through the records gate and the guards,
+            // into the service's lock, holding this one (see _lock).
+            var listing = Task.Run(() => ListAsync(folderId, cancellationToken), CancellationToken.None);
             _listings[folderId] = (now, listing);
 
             return listing;
@@ -1297,11 +1294,7 @@ internal sealed class LateAdoption : IDisposable
 
     private async Task<Dictionary<string, NodeInfo<string>>?> ListAsync(string folderId, CancellationToken cancellationToken)
     {
-        IFileSystemClient<string> client;
-        lock (_lock)
-        {
-            client = _client ??= _drive();
-        }
+        var client = _client.Value;
 
         // Only looked at: a listing read to compare is not one shown to the engine, and an accepted change it finds as
         // recorded is still to be passed on (see RecordsGate.OnlyLooking).
@@ -1575,7 +1568,7 @@ internal sealed class LateAdoption : IDisposable
     {
         lock (_lock)
         {
-            _logs.Add(log);
+            _logs = [.. _logs, log];
         }
 
         return log;
@@ -1599,14 +1592,14 @@ internal sealed class LateAdoption : IDisposable
             }
         }
 
-        List<HereEventLog> logs;
-        lock (_lock)
-        {
-            logs = [.. _logs];
-        }
-
-        return logs.Any(log => log.HoldsChangesIn(relative));
+        return Volatile.Read(ref _logs).Any(log => log.HoldsChangesIn(relative));
     }
+
+    /// <summary>
+    /// Whether anything here that the engine has not been told of yet may lie anywhere in the sync folder (see
+    /// <see cref="HoldsChangesIn"/>). Asked by the service holding its own lock, for the folder's status: it takes no lock.
+    /// </summary>
+    public bool HoldsChangesBack() => Volatile.Read(ref _logs).Any(log => log.HoldsAny);
 
     /// <summary>
     /// What the watcher says of this computer's side, passed on in order, one batch at a time: a new file is judged before
@@ -1631,6 +1624,9 @@ internal sealed class LateAdoption : IDisposable
 
         /// <summary>New files kept back: what is known of each, by file ID.</summary>
         private readonly Dictionary<long, Kept> _held = [];
+
+        /// <summary>How many <see cref="_held"/> holds: written with it, under <see cref="_heldLock"/>; read without a lock (<see cref="HoldsAny"/>).</summary>
+        private int _heldCount;
 
         /// <summary>
         /// Places a file was removed or moved away from a moment ago. A new file there is that file saved over (an editor
@@ -1753,8 +1749,12 @@ internal sealed class LateAdoption : IDisposable
                 }
 
                 _held.Clear();
+                Volatile.Write(ref _heldCount, 0);
             }
         }
+
+        /// <summary>Whether a batch is on its way through, or any file is kept back. Takes no lock.</summary>
+        public bool HoldsAny => Volatile.Read(ref _outstanding) > 0 || Volatile.Read(ref _heldCount) > 0;
 
         /// <summary>Whether a batch is on its way through, or a file kept back is in that folder (relative; anywhere if null).</summary>
         public bool HoldsChangesIn(string? relativeFolder)
@@ -1963,6 +1963,7 @@ internal sealed class LateAdoption : IDisposable
                             foreach (var (heldId, there) in _held.Where(pair => pair.Value.Entry.Path == gone && pair.Key != id).ToList())
                             {
                                 _held.Remove(heldId);
+                                Volatile.Write(ref _heldCount, _held.Count);
                                 released.AddRange(there.With(there.Entry));
                                 _owner.Waiting(there.Entry.Path, kept: false);
                             }
@@ -2230,7 +2231,9 @@ internal sealed class LateAdoption : IDisposable
         /// <summary>Lets go of one kept back, passing <paramref name="entry"/> on. Called holding the lock.</summary>
         private void Release(long id, EventLogEntry<long> entry, List<EventLogEntry<long>> passed)
         {
-            if (_held.Remove(id, out var held) && held.Replaced is { } replaced)
+            var removed = _held.Remove(id, out var held);
+            Volatile.Write(ref _heldCount, _held.Count);
+            if (removed && held!.Replaced is { } replaced)
             {
                 passed.Add(replaced);
             }
@@ -2257,6 +2260,7 @@ internal sealed class LateAdoption : IDisposable
             lock (_heldLock)
             {
                 _held[id] = kept;
+                Volatile.Write(ref _heldCount, _held.Count);
 
                 // What is kept back is looked at every second from now, until nothing is.
                 if (!_ticking && _timer is not null)
@@ -2275,6 +2279,7 @@ internal sealed class LateAdoption : IDisposable
             lock (_heldLock)
             {
                 was = _held.Remove(id, out var held) ? held : null;
+                Volatile.Write(ref _heldCount, _held.Count);
             }
 
             _owner.Waiting(was?.Entry.Path, kept: false);

@@ -1197,7 +1197,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// judged): the engine's own counts know nothing of it, and it would go idle with the change not synced. Not "up to
     /// date" meanwhile; an archive's update did end, and was dated, without it (review of 01a6a8d, finding 4).
     /// </summary>
-    public bool HoldsChangesBack => Volatile.Read(ref _lateAdoption)?.HoldsChangesIn(null) == true;
+    public bool HoldsChangesBack => Volatile.Read(ref _lateAdoption)?.HoldsChangesBack() == true;
 
     /// <summary>Whether the Drive's change feed has been read since this engine started (<see cref="FeedReadWatch"/>).</summary>
     public bool DriveFeedRead => Volatile.Read(ref _driveFeedRead);

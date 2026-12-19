@@ -311,6 +311,52 @@ public sealed class LateAdoptionTests : IDisposable
     }
 
     /// <summary>
+    /// Found by a full run that stopped (2026-12-19): the service asks whether changes are kept back holding its own lock,
+    /// for a folder's status, and a listing of the Drive started for a new file takes that lock in its first steps (the
+    /// records gate and the guards). Started holding this one's lock, while the asker waited for this one's, the two
+    /// waited on each other for good, and the app's status with them.
+    /// </summary>
+    [Fact]
+    public async Task Whether_changes_are_kept_back_is_told_at_once_while_a_listing_waits_for_the_lock_the_asker_holds()
+    {
+        var content = RandomNumberGenerator.GetBytes(20_000);
+        await File.WriteAllBytesAsync(_folder.Combine("new.bin"), content, Ct);
+        var watcher = new Watcher();
+        var (late, _, told, drive) = SetupWith(watcher, null, null, null, ("new.bin", content, "r1", "rev1"));
+        using var _ = late;
+        // The service's lock, held by the asker: the listing's first steps wait for it, as Proton's client's do.
+        using var serviceLock = new SemaphoreSlim(1, 1);
+        var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        drive.Starting = () =>
+        {
+            listing.TrySetResult();
+            serviceLock.Wait(Ct);
+            serviceLock.Release();
+        };
+
+        bool answered;
+        bool kept;
+        await serviceLock.WaitAsync(Ct);
+        try
+        {
+            watcher.Tell(Created("new.bin"));
+            await listing.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            var asked = Task.Run(late.HoldsChangesBack, Ct);
+            answered = await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(10), Ct)) == asked;
+            kept = answered && await asked;
+        }
+        finally
+        {
+            serviceLock.Release();
+        }
+
+        Assert.True(answered, "told whether changes are kept back, holding the lock the listing waits for");
+        Assert.True(kept, "the new file kept back meanwhile");
+        await WaitAsync(() => Told(told, "new.bin"), "the new file passed on");
+        await WaitAsync(() => !late.HoldsChangesBack(), "nothing kept back once it is passed on");
+    }
+
+    /// <summary>
     /// Review of 2026-12-05: what queued up while the engine took what was passed on had no bound. Beyond it, what comes
     /// is let go of, and the engine told to read the whole folder again, once.
     /// </summary>
@@ -853,8 +899,15 @@ public sealed class LateAdoptionTests : IDisposable
         /// <summary>Set: a listing answers only once it completes (a slow connection).</summary>
         public TaskCompletionSource? Gate { get; set; }
 
+        /// <summary>
+        /// Set: run at the very start of a listing, by whoever starts it, before anything is awaited: Proton's client goes
+        /// through the records gate and the guards in its first steps, and they take the service's lock.
+        /// </summary>
+        public Action? Starting { get; set; }
+
         public override async IAsyncEnumerable<NodeInfo<TId>> EnumerateAsync(NodeInfo<TId> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            Starting?.Invoke();
             await Task.Yield();
             if (Gate is { } gate)
             {

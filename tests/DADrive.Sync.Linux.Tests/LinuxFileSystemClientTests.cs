@@ -651,7 +651,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
                 start.ArgumentList.Add(argument);
             }
 
-            using var process = System.Diagnostics.Process.Start(start)!;
+            using var process = Programs.Start(start);
             var output = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
 
