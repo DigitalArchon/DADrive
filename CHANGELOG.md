@@ -81,8 +81,9 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
 
 - **The folder of change records on your Drive is now called `DADrive-Records`** (it was `DA Drive records`). The
   first computer of this version that starts with change records on renames it in place; a computer joining finds
-  it under either name. A computer still on an earlier version goes on with it, but one of an earlier version that
-  joins change records afterwards would not find it: move all your computers to this version together.
+  it under either name. A computer still on an earlier version does not find it under the new name: at its next
+  write it makes a second folder of the old name, and the computers' records split without a word (each then holds
+  the other's changes). Move all your computers to this version together.
 - **The warning that the change records folder was removed goes once this computer's records are back in it.** It
   stayed on the Account page until DA Drive was restarted, long after the folder had been made again and filled.
 - **Restoring a version on the Drive page is limited.** The version a file has now is not restored (that would only

@@ -118,7 +118,8 @@ Every fix below has to cover both paths.
    refused (`RevisionReader.cs:330-335`). (The sync engine has one more check: it compares a download's SHA-1
   with the digest in the version's signed extended attributes, which catches reordered blocks. A server can drop
   the attributes; since 2026-12-03 a file whose attributes were seen before is held when they are gone (patch 0019),
-  and downloads from the Drive page, and all downloads in encrypted folders, are held against the signed SHA-1 too.) The SDK also checks the manifest only after the
+  and downloads from the Drive page, and downloads in encrypted folders whose version carries signed details, are held
+  against the signed SHA-1 too.) The SDK also checks the manifest only after the
    plaintext has been written to the caller's stream, so consumers must write to a temporary file
    and discard it on failure.
 

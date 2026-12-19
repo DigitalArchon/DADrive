@@ -299,11 +299,12 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             // No ACL but the file's: one the folder's default ACL gave the new version goes first, or it stays, open to
             // whom it names (review of c844157, finding 2).
             RemoveAccessAcl();
-            Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
 
-            // And its ACL, where it has one, after the mode: the mode's group bits are then the ACL's mask, and given to
-            // a file without the ACL they grant the whole group what the mask allows (review of 2e7d00a, finding 2).
+            // Its ACL, where it has one, before its mode: the mode's group bits are the ACL's mask, and given to a file
+            // without the ACL, even for a moment, they grant the whole group what the mask allows (reviews of 2e7d00a,
+            // finding 2, and of 01a6a8d, finding 31). The mode then sets the same entries the ACL gave.
             CopyAccessAcl(original);
+            Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
         }
 
         if (!BackupInfo.IsEmpty)

@@ -182,6 +182,16 @@ internal sealed class SafetyStore : IAsyncDisposable
                 _logger.LogWarning("The mark of a whole record could not be made ({ExceptionType})", ex.GetType().Name);
             }
         }
+
+        // On the disk, names and all: a mark taken away that a power cut gives back says the older record is whole
+        // (review of 01a6a8d, finding 16).
+        foreach (var folder in _marks.Select(Path.GetDirectoryName).Append(Path.GetDirectoryName(_path)).Distinct(StringComparer.Ordinal))
+        {
+            if (folder is not null && !DADrive.Secrets.DurableDirectory.Sync(folder))
+            {
+                _logger.LogWarning("A folder of the marks of what is held could not be written to its disk");
+            }
+        }
     }
 
     /// <summary>How long after a change it is saved. Short, so that a crash loses little; a burst of changes is saved once.</summary>

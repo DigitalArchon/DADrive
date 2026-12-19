@@ -549,10 +549,9 @@ What differs from the plan above, or was settled only while building:
 - **Uploads** do not pass on the plain content's SHA-1, so Proton's own check that what
   arrived is what was read does not run for them; the encryption's own check does (a file
   that changes size, or between two reads, ends the upload).
-- **Not built:** adding an encrypted folder with a header from the recovery sheet when the
-  Drive has none (the sheet's header works with `dadrive decrypt`, and any computer that syncs
-  the folder puts the header back); a way in the app to make a plain sync folder forget an
-  encrypted folder it once found (removing and re-adding the sync folder does).
+- **Not built:** a way in the app to make a plain sync folder forget an encrypted folder it once
+  found (removing and re-adding the sync folder does). (Adding an encrypted folder with a header
+  from the recovery sheet when the Drive has none is built.)
 - **Known limits found in review:** an item of DA Drive's that is moved on the web into a
   folder made there, or moved and renamed, is for the computers a removal (held if change
   records are on, else to the desktop's Trash through the usual brake). A size check on its

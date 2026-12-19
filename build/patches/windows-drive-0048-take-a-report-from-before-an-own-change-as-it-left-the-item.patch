@@ -104,7 +104,7 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/
  
              switch (entry.ChangeType)
              {
-@@ -292,6 +308,67 @@ internal class LogBasedUpdateDetection<TId, TAltId> : IExecutionStatisticsProvid
+@@ -292,6 +308,70 @@ internal class LogBasedUpdateDetection<TId, TAltId> : IExecutionStatisticsProvid
          return true;
      }
  
@@ -134,12 +134,15 @@ diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/
 +            switch (change.Type)
 +            {
 +                case OperationType.Edit when taken.RevisionId is not null && taken.RevisionId == change.FoundRevisionId && change.RevisionId is not null:
++                    // No hint worked out for the revision it shows either: it is of the content before the upload.
 +                    taken = taken with
 +                    {
 +                        RevisionId = change.RevisionId,
 +                        Size = change.Size ?? taken.Size,
 +                        LastWriteTimeUtc = change.LastWriteTimeUtc,
 +                        ContentUnchanged = true,
++                        ContentVersionHint = 0,
++                        ContentVersionHintForKnown = false,
 +                    };
 +                    break;
 +

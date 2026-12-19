@@ -219,7 +219,8 @@ that is not. That does not count against "Up to date".
   writing into a file that is no longer there. Meanwhile the folder says "Not all synced" and
   names it. In a folder with files on demand, such a file also goes up only once it is closed.
 - **A file with more than one name** (a hard link) is synced under one of them; its other names
-  are left alone, and a change through any of them is synced. If the name it is synced under
+  are left alone, and a change through any of them is synced (through a name outside the sync
+  folder, at the next full read of the folder, not at once). If the name it is synced under
   goes, the file is moved on the Drive to another of its names. A tree of hard-linked copies
   (`cp -al`, rsnapshot) therefore syncs each file once, not each copy.
 - A folder left paused, or an account left signed out with folders set up, is not forgotten:
@@ -596,8 +597,10 @@ or be deleted meanwhile. An archive is never one of your sync folders.
 - **Encrypted with a code of its own:** only that code opens it, not your DA Drive code and not
   your Proton password. DA Drive makes a code, or you choose a passphrase (at least 16
   characters, and strong enough). **If it is lost, nothing can open the archive again.** You
-  choose whether this computer keeps its key, or forgets it once each upload is done, after
-  which even the names in it cannot be read here without the code.
+  choose whether this computer keeps its key, or forgets it once each upload is done (or
+  stopped), after which what is in it on the Drive cannot be read here without the code. The
+  names of its files stay in DA Drive's own records on this computer, as for any folder it syncs;
+  full-disk encryption covers those.
 
 An encrypted archive's own name is not encrypted. It also leaves a small `.dadrive-archive` file
 in Archives, by which your other computers find it.
@@ -774,7 +777,10 @@ DA Drive's first rule is not to lose your files.
   without asking for it again (you put the files back). If that record cannot be read, or DA
   Drive stopped with a change to it not yet saved (a full disk, then a crash), every removal is
   held until you answer, as what was held cannot be known, even one you let through just
-  before. So is every removal while that record cannot be written when DA Drive starts.
+  before. So is every removal while that record cannot be written when DA Drive starts. (One
+  case is not caught: a disk that turns read-only while DA Drive runs keeps the mark that the
+  record is whole, so a change held then can be lost at a restart after the disk is writable
+  again.)
   **Keep them** then stands for what you were shown.
 - **A file that arrives from the Drive is never made executable** here (a new version of a file
   you made executable keeps that permission). A new version keeps the file's permissions and its
@@ -1177,7 +1183,9 @@ apps, there are only names like `kA3x0…` and files nobody can open.
 | Swaps two files, puts an old version back, copies or moves one within the folder, removes one | Caught by [change records](#change-records) | Caught by change records only |
 
 Sizes, name lengths and the shape of the tree can together give away a well-known set of files
-without a name or a byte being read. Files on your own computer stay plain: that is what
+without a name or a byte being read. A passphrase you chose in place of a code made by DA Drive
+can be guessed at: whoever holds the header on the Drive can try guesses against it, each costing
+one Argon2id stretch. That is why a chosen passphrase must be long and strong. Files on your own computer stay plain: that is what
 full-disk encryption is for.
 
 **The key.** Each encrypted folder has a random key of its own, kept on your Drive in a small file
