@@ -210,6 +210,10 @@ internal sealed class ProtonApi : IAsyncDisposable
         var acceptedParts = new AcceptedParts();
         services.AddSingleton<Proton.Drive.Sdk.Nodes.IUnverifiedItemAcceptance>(acceptedParts);
 
+        // What others share with the user is read through an SDK client and cache of its own: a share read with other
+        // people's keys must not serve the user's own Drive (review of 01a6a8d, finding 1).
+        services.AddSingleton(provider => new SharedContentClients(ActivatorUtilities.CreateInstance<Proton.Drive.Sdk.Sync.Client.Sdk.SdkClientFactory>(provider)));
+
         // A name or version signed before one seen earlier for the same item is an old one offered again: held.
         var signatureTimes = new SignatureTimes(vault, loggerFactory.CreateLogger<SignatureTimes>());
         services.AddSingleton<ISignatureTimes>(signatureTimes);

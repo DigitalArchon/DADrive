@@ -543,7 +543,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// <summary>The items others share with the user, by their IDs on the others' Drives ("volume~item").</summary>
     public async IAsyncEnumerable<string> EnumerateSharedWithMeAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await foreach (var uid in Client().EnumerateSharedWithMeNodeUidsAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var uid in SharedClient().EnumerateSharedWithMeNodeUidsAsync(cancellationToken).ConfigureAwait(false))
         {
             if (uid.ToString() is { Length: > 0 and <= LongestId * 2 } text)
             {
@@ -560,7 +560,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
             throw new ServiceException("That is not an item shared with you.");
         }
 
-        await Client().LeaveSharedNodeAsync(node, cancellationToken).ConfigureAwait(false);
+        await SharedClient().LeaveSharedNodeAsync(node, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The most items listed of what others share with the user (the top of "Shared with me").</summary>
@@ -578,7 +578,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// </summary>
     public async Task<IReadOnlyList<DriveItem>> SharedWithMeItemsAsync(CancellationToken cancellationToken)
     {
-        var client = Client();
+        var client = SharedClient();
         var uids = new List<NodeUid>();
         await foreach (var uid in client.EnumerateSharedWithMeNodeUidsAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -599,7 +599,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// <summary>What is in a folder another shares with the user: all of it, or a refusal.</summary>
     public async Task<IReadOnlyList<DriveItem>> SharedFolderItemsAsync(string uid, CancellationToken cancellationToken)
     {
-        var client = Client();
+        var client = SharedClient();
         using var trust = TrustedAddressKeys.ForSharedContent();
         var access = await AccessAsync(uid, cancellationToken).ConfigureAwait(false);
         var folder = SharedUid(uid);
@@ -643,7 +643,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     public async Task<string> DownloadSharedAsync(string uid, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? onNamed = null)
     {
         using var shared = TrustedAddressKeys.ForSharedContent();
-        var client = Client();
+        var client = SharedClient();
         if (await client.GetNodeAsync(SharedUid(uid), cancellationToken).ConfigureAwait(false) is not FileNode file)
         {
             throw new ServiceException("That is not a file shared with you.");
@@ -1283,10 +1283,17 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         var foreign = ProtonDriveBrowser.IsSharedWithMe(id);
         using var shared = foreign ? TrustedAddressKeys.ForSharedContent() : null;
         var uid = foreign ? SharedUid(id) : NodeUid.Parse($"{volumeId}~{id}");
-        return await Client().GetVerifiedThumbnailAsync(uid, cancellationToken).ConfigureAwait(false);
+        return await (foreign ? SharedClient() : Client()).GetVerifiedThumbnailAsync(uid, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Proton's SDK client for the user's own Drive.</summary>
     internal ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
+
+    /// <summary>
+    /// Proton's SDK client for what others share with the user, with a cache of its own: nothing read under the trust
+    /// given to other people's keys serves the user's own Drive (<see cref="SharedContentClients"/>).
+    /// </summary>
+    internal ProtonDriveClient SharedClient() => api.Services.GetRequiredService<SharedContentClients>().Client();
 
     private static string KeyPackets(PgpSessionKey sessionKey, PgpPublicKey key)
     {

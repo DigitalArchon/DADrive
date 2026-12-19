@@ -41,7 +41,7 @@ internal sealed partial class ProtonDriveSharing
     /// </summary>
     private async Task<Access> AccessAsync(string id, CancellationToken ct)
     {
-        var client = Client();
+        var client = SharedClient();
         var uid = SharedUid(id);
         var volume = id[..id.IndexOf('~')];
         var seen = new HashSet<NodeUid>();
@@ -130,7 +130,7 @@ internal sealed partial class ProtonDriveSharing
         }
 
         // The header is looked for only now that the user is an editor: a viewer's listing sends nothing more.
-        var client = Client();
+        var client = SharedClient();
         foreach (var folder in folders)
         {
             if (await client.GetAvailableNameAsync(folder, FolderHeader.FileName, AvailableNameTarget.File, ct).ConfigureAwait(false) != FolderHeader.FileName)
@@ -154,7 +154,7 @@ internal sealed partial class ProtonDriveSharing
         using var shared = TrustedAddressKeys.ForSharedContent();
         if ((await EditorAsync(parent, ct).ConfigureAwait(false)).Node is not FolderNode folder)
             throw new ServiceException("Choose a shared folder.");
-        return (await Client().CreateFolderAsync(folder.Uid, name, null, ct).ConfigureAwait(false)).Uid.ToString();
+        return (await SharedClient().CreateFolderAsync(folder.Uid, name, null, ct).ConfigureAwait(false)).Uid.ToString();
     }
 
     public async Task RenameSharedAsync(string id, string name, CancellationToken ct)
@@ -165,7 +165,7 @@ internal sealed partial class ProtonDriveSharing
             throw new ServiceException("Only an item inside a shared folder can be renamed.");
         await EditorAsync(parent.ToString(), ct).ConfigureAwait(false);
         var request = new NodeMoveItem(item.Uid, parent, current, name);
-        await foreach (var result in Client().MoveNodesAsync([request], parent, ct).ConfigureAwait(false))
+        await foreach (var result in SharedClient().MoveNodesAsync([request], parent, ct).ConfigureAwait(false))
         {
             if (result.NodeUid != item.Uid) continue;
             if (result.Result.TryGetError(out var error)) throw error;
@@ -188,7 +188,7 @@ internal sealed partial class ProtonDriveSharing
         var sha1 = await SHA1.HashDataAsync(stream, ct).ConfigureAwait(false);
         stream.Position = 0;
         var metadata = new FileUploadMetadata { LastModificationTime = File.GetLastWriteTimeUtc(path) };
-        var client = Client();
+        var client = SharedClient();
         var type = api.Services.GetRequiredService<IFileContentTypeProvider>().GetContentType(name);
 
         // No folder is in an encrypted one (the access says so). A file shared on its own has no folder to look in,

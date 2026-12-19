@@ -21,6 +21,7 @@ public sealed class SharedWithMeTests : IDisposable
     private readonly ProtonDriveHarness _drive = new();
     private PgpPrivateKey _friendKey = PgpPrivateKey.Generate("friend", Friend, KeyGenerationAlgorithm.Default);
     private PgpPrivateKey? _ownerFolder;
+    private PgpPrivateKey? _lastShareKey;
     private readonly List<PgpPrivateKey> _oldKeys = [];
 
     public SharedWithMeTests()
@@ -57,8 +58,10 @@ public sealed class SharedWithMeTests : IDisposable
         var addressKey = to?.Key ?? firstAddressKey;
 
         // The share: its key locked with a passphrase, the passphrase encrypted under a session key the invitation gives
-        // the user's key, and signed by the friend.
-        using var shareKey = ServerCrypto.NewDriveKey();
+        // the user's key, and signed by the friend. Kept until the test ends, for a test in which the server holds it.
+        var shareKey = ServerCrypto.NewDriveKey();
+        _oldKeys.Add(shareKey);
+        _lastShareKey = shareKey;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var sessionKey = PgpSessionKey.Generate();
         var passphraseMessage = PgpEncrypter.Encrypt(Encoding.ASCII.GetBytes(passphrase), new EncryptionSecrets(new PgpKeyRing(signer.ToPublic()), sessionKey), PgpEncoding.None).ToArray();
@@ -228,6 +231,55 @@ public sealed class SharedWithMeTests : IDisposable
         [.. _drive.Proton.Requests.Skip(before).Where(r => r.Method != HttpMethod.Get
             && !r.Uri.AbsolutePath.EndsWith("/checkAvailableHashes", StringComparison.Ordinal)
             && !(r.Uri.AbsolutePath.EndsWith("/links", StringComparison.Ordinal) && r.Body?.StartsWith("{\"LinkIDs\":", StringComparison.Ordinal) == true))];
+
+    /// <summary>
+    /// Review of 01a6a8d, finding 1 (attack A1 of the hostile-server plan): Proton's SDK keeps a share's key by the share's
+    /// ID alone, and checks the share's signature only when it reads it. A share read for "Shared with me", where other
+    /// people's keys are taken as first met, stayed in the one cache, and the server could then give it, unchecked, as
+    /// the root of the user's own folders: uploads into them went to keys of the server's. What others share is read
+    /// through a client and cache of its own, so the user's own Drive reads the share afresh, with the user's trust.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "A1")]
+    public async Task A_share_read_for_shared_with_me_is_not_taken_for_the_root_of_the_users_own_folders()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var server = _drive.Proton.Drive;
+        var docs = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Docs", Ct);
+
+        // A share whose key the server holds, made in the name of an address whose keys the server lists: taken up, and
+        // read for "Shared with me".
+        await AcceptedAsync(service, FriendSharesFolder("Pictures", [("cat.txt", "meow")]));
+        var shareId = Assert.Single(server.FriendShares.Keys);
+        var shareKey = _lastShareKey!.Value;
+
+        // Then the SDK is shown the user's own Docs as an anonymous item with no folder above it, reached through that
+        // share: it checks out against the share's key, which is the server's.
+        PgpPrivateKey docsKey = default;
+        server.ShowSdkOtherwise(server.Find(docs)!, shown =>
+        {
+            shown.ParentId = null;
+            shown.SharedAs = shareId;
+            docsKey = ServerCrypto.ReKeyAnonymously(shown, shareKey, "Docs");
+        });
+
+        try
+        {
+            var source = _drive.Folder.Combine("letter.txt");
+            await File.WriteAllTextAsync(source, "for my eyes only", Ct);
+            var transfer = service.StartUpload(source, docs);
+            await _drive.WaitUntilAsync(
+                () => service.GetState().Transfers.Single(t => t.Id == transfer).Status is ActivityStatus.Done or ActivityStatus.Failed,
+                "the upload ended");
+
+            Assert.DoesNotContain(server.Nodes.Where(n => n.ParentId == docs), n => ServerCrypto.CanDecrypt(docsKey, n.NodePassphrase));
+            Assert.Equal(ActivityStatus.Failed, service.GetState().Transfers.Single(t => t.Id == transfer).Status);
+        }
+        finally
+        {
+            docsKey.Dispose();
+        }
+    }
 
     private async Task<DriveItemInfo> AcceptedAsync(DADriveService service, string invitation)
     {

@@ -163,6 +163,12 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   be written (a full disk) and DA Drive was then killed or lost power, the next start held none of them. A change
   not yet saved is now marked, and a start that finds the mark holds every removal until you answer, as for a
   damaged record.
+- **A hostile Drive server could have the user's uploads made with keys of its own** (attack A1 of the
+  hostile-server plan). Proton's SDK kept a share's key by the share's ID alone, and checked the share's signature
+  only when it first read it: a share read for **Shared with me**, where other people's keys are taken as first met,
+  could then be given, unchecked, as the top of the user's own folders, and what was uploaded into them was encrypted
+  to keys the server held. What others share is now read through an SDK client and cache of its own, so the user's
+  own Drive reads such a share afresh, with only the user's own trust, and refuses it.
 - **A change made here could be undone by the Drive's report from just before it** (engine patch 48, a fault Proton's
   own app has too). The engine reads the Drive's reports in batches, and one made just before an upload or a rename of
   its own could be taken in just after it: the file went back to its earlier version or name in the engine's records,
