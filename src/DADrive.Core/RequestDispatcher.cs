@@ -204,6 +204,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
             }
 
+            case Methods.StopArchiveUpdate:
+                await service.StopArchiveUpdateAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
             case Methods.UnlockArchive:
             {
                 var request = Params<ArchiveCodeRequest>();

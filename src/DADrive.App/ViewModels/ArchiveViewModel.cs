@@ -214,6 +214,19 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Stops an update that has not ended: what went up stays on the Drive, the archive keeps the date of its last
+    /// update that ended, and the next Update goes on from there.
+    /// </summary>
+    [RelayCommand]
+    private async Task StopUpdateAsync()
+    {
+        if (IsRunning)
+        {
+            await _owner.StopUpdateAsync(this);
+        }
+    }
+
     [RelayCommand]
     private void StartUnlock() => StartAsking("unlock");
 
@@ -985,6 +998,9 @@ public sealed partial class ArchiveViewModel : PageViewModel
 
     internal Task<bool> UpdateAsync(ArchiveItemViewModel card, string? code, bool passphrase) =>
         CallAsync(Methods.UpdateArchive, new ArchiveCodeRequest(card.Id, code, passphrase), TimeSpan.FromMinutes(2));
+
+    internal Task<bool> StopUpdateAsync(ArchiveItemViewModel card) =>
+        CallAsync(Methods.StopArchiveUpdate, new FolderIdRequest(card.Id), TimeSpan.FromSeconds(30));
 
     /// <summary>The recovery sheet of an archive with its own code, as text: its header, and its code if it was made in this session.</summary>
     internal async Task<string?> SheetOfAsync(ArchiveItemViewModel card)

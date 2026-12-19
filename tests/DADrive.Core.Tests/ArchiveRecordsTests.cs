@@ -105,4 +105,47 @@ public sealed class ArchiveRecordsTests : EncryptedFolderSyncBase
         Assert.Equal(done, Card(a).Archive!.DoneUtc);
         Assert.True(File.Exists(Path.Combine(local, "notes.txt")));
     }
+
+    /// <summary>
+    /// Review of 01a6a8d, finding 6: a change to the archive's copy on the Drive is refused, so its update never ends; the
+    /// card said "Stop the update", and nothing did that: the engine ran on, mirroring the folder, at every start. Stop
+    /// the update leaves it stopped, with the date of its last update that ended, also after a restart.
+    /// </summary>
+    [Fact]
+    public async Task An_update_the_archive_cannot_end_is_stopped_on_the_users_word_and_stays_stopped()
+    {
+        var a = await A.StartServiceAsync();
+        var local = Directory.CreateDirectory(A.Folder.Combine("source")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "notes");
+        var card = await a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", ArchiveEncryption.None), Ct);
+        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: not null }, "archived");
+        var done = Card(a).Archive!.DoneUtc;
+
+        // Changed on the Drive, in the web app: the archive never takes it, and the update does not end.
+        await using (var web = await Web.SignInAsync())
+        {
+            var notes = Assert.Single(await web.Browser.ListAsync(card.RemoteFolderId, Ct));
+            var source = Web.Folder.Combine("elsewhere.txt");
+            await File.WriteAllTextAsync(source, "changed on the web", Ct);
+            await web.Browser.UploadNewVersionAsync(notes.Id, source, null, Ct);
+        }
+
+        await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+        await A.WaitUntilAsync(
+            () => Card(a).NotSynced?.Contains("an archive never changes the folder on this computer", StringComparison.Ordinal) == true,
+            () => $"the change refused: {Card(a)}");
+
+        await a.StopArchiveUpdateAsync(card.Id, Ct);
+        Assert.True(Card(a).Paused);
+        Assert.Equal(done, Card(a).Archive!.DoneUtc);
+        Assert.Null(a.EngineOf(card.Id));
+        Assert.Equal("notes", await File.ReadAllTextAsync(Path.Combine(local, "notes.txt"), Ct));
+        await a.DisposeAsync();
+
+        await using var again = await A.StartServiceAsync(signIn: false);
+        await A.WaitUntilAsync(() => again.GetState().Account.SignedIn, "signed in again");
+        Assert.True(Card(again).Paused);
+        Assert.Equal(done, Card(again).Archive!.DoneUtc);
+        Assert.Null(again.EngineOf(card.Id));
+    }
 }

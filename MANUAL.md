@@ -613,7 +613,10 @@ Each archive has a card:
   **what was removed from the folder since is removed from the archive too** (to your Drive's
   trash), many at once held for your answer as in a sync folder. Files are compared by content
   where their size and time could hide an edit. The source folder is never changed: if the
-  archive was changed on the Drive, the update does not end, and the card says why.
+  archive was changed on the Drive, the update does not end, and the card says why (also when
+  change records hold the change).
+- **Stop the update**, while one runs: what went up so far stays on the Drive, the archive keeps
+  the date of its last update that ended, and nothing runs for it until you **Update** it again.
 - **Download…**, **Unlock…**, **Lock**, **Keep its key here**, **Forget its key…**,
   **Recovery sheet…**, **Show on the Drive page**, and **Remove from list…** (the copy on the
   Drive stays).

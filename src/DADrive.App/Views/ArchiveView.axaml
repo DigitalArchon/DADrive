@@ -159,6 +159,8 @@
                   <Button Margin="0,0,8,6" Content="Ask again" Command="{Binding AskAgainCommand}" IsVisible="{Binding HasDeclined}" />
                   <Button Margin="0,0,8,6" Classes="accent" Content="Put the archive back as this folder is" Command="{Binding PutBackAsTheFolderIsCommand}" IsVisible="{Binding OffersPutBack}"
                           ToolTip.Tip="The update goes on from the folder as it is here: what differs goes up, and what is only in the archive goes to the Drive's trash (more removals than your limit are asked about first). Nothing in the folder here is changed." />
+                  <Button Margin="0,0,8,6" Content="Stop the update" Command="{Binding StopUpdateCommand}" IsVisible="{Binding IsRunning}"
+                          ToolTip.Tip="What went up so far stays on the Drive; the archive keeps the date of its last update that ended, and Update goes on from here" />
                   <Button Margin="0,0,8,6" Classes="accent" Content="Update…" Command="{Binding UpdateCommand}" IsVisible="{Binding CanUpdate}"
                           ToolTip.Tip="Make the archive match the folder as it is now: what changed goes up, what was removed is removed from the archive too" />
                   <Button Margin="0,0,8,6" Content="Unlock…" Command="{Binding StartUnlockCommand}" IsVisible="{Binding CanUnlock}" />

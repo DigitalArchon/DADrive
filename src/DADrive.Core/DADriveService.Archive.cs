@@ -738,6 +738,31 @@ public sealed partial class DADriveService
         _logger.LogInformation("Archive {FolderId} is being brought up to date", folderId);
     }
 
+    /// <summary>
+    /// Stops an archive's update before it ends, at the user's word: nothing runs for it until the next Update, which
+    /// goes on from there. What went up stays on the Drive, and the archive keeps the date of its last update that
+    /// ended. A change the archive refuses (made to its copy on the Drive) or any lasting failure kept its update running,
+    /// mirroring the folder, removals too, at every start of DA Drive, and the refusal's own advice, "Stop the update",
+    /// named nothing that did it (review of 01a6a8d, finding 6). A key kept for the run only is forgotten, as when it ends.
+    /// </summary>
+    public async Task StopArchiveUpdateAsync(int folderId, CancellationToken cancellationToken)
+    {
+        var folder = ArchiveOf(folderId);
+        if (folder.Paused)
+        {
+            return;
+        }
+
+        await SetFolderPausedAsync(folderId, paused: true, cancellationToken).ConfigureAwait(false);
+        if (folder.Archive is { OwnCode: true, ForgetKey: true })
+        {
+            Unkeep(folder.RemoteFolderId);
+        }
+
+        _logger.LogInformation("Archive {FolderId}: its update was stopped before it ended", folderId);
+        OnChanged();
+    }
+
     /// <summary>Why an archive's local folder cannot be synced now (it is not there), or null if it can.</summary>
     private async Task<string?> LocalFolderGoneAsync(SyncFolder folder, CancellationToken cancellationToken)
     {

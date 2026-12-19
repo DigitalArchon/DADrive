@@ -952,6 +952,12 @@ public static class Methods
     /// <summary>Brings an archive up to date again (<see cref="ArchiveCodeRequest"/>, with its code if its key is not here).</summary>
     public const string UpdateArchive = "updateArchive";
 
+    /// <summary>
+    /// Stops an archive's update before it ends (<see cref="FolderIdRequest"/>): nothing runs for it until the next
+    /// Update, and it keeps the date of its last update that ended.
+    /// </summary>
+    public const string StopArchiveUpdate = "stopArchiveUpdate";
+
     /// <summary>Opens an archive with a code of its own on this computer (<see cref="ArchiveCodeRequest"/>): until DA Drive stops, or kept.</summary>
     public const string UnlockArchive = "unlockArchive";
 
