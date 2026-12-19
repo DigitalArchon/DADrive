@@ -34,16 +34,20 @@ directions, and lets you browse the whole Drive without syncing all of it. Synce
 real files on disk, unless you add a folder with files on demand, which is listed in full and
 downloads a file when a program opens it.
 
-**A client that does not have to trust the server.** Proton Drive is end-to-end encrypted:
-files, names and keys are encrypted and signed on your computer, and Proton's servers store only
-what they cannot read. That promise is only as good as the app that checks it. DA Drive is built on
-the assumption that the server could one day be hostile (broken into, forced to act against its
-users, or handing out changed apps) and makes up for that on its own side. It treats everything the
-server sends as something to check, and refuses what fails rather than logging the failure and
-carrying on. For your most private files it has [encrypted folders](#encrypted-folders): a second
-layer of encryption with a key Proton never has, much as people use Cryptomator with other cloud
-services. This is not a claim that Proton is compromised; it is preparation for the day any
-service might be.
+**A client that does not have to trust the server.** Proton Drive is end-to-end encrypted: files,
+names and keys are encrypted and signed on your computer, and Proton's servers store only what they
+cannot read. That promise is only as good as the app that checks it. DA Drive assumes that the
+server could be compromised (broken into, forced to act against its users, or handing out changed
+apps) and makes up for that on its own side. It treats everything the server sends as something to
+check, and refuses what fails rather than logging the failure and carrying on. For your most private
+files it has [encrypted folders](#encrypted-folders): a second layer of encryption with a key Proton
+never has, much as people use Cryptomator with other cloud services.
+
+Digital Archon believes that all secure software should assume by default that its server can be
+compromised, and be built with security measures that limit the harm. Otherwise everything from
+password managers to file sync tools has a gaping potential for supply-chain attacks built into its
+design. DA Drive is built this way for that reason, not because of anything about Proton: it is not
+a claim that Proton is compromised.
 
 The two purposes support each other: a sync client hands the server your files every day
 without being asked, so that is where trust in the server matters most. [TECHNICAL.md](TECHNICAL.md)
@@ -134,10 +138,11 @@ Private albums stay. Your sync folders stay set up and go on when you sign in to
 again; meanwhile the window says nothing is being synced. Tick **Also take my sync folders off this
 computer's list** to remove them too. Archives stay on the list, and this computer's change records
 with them: before giving the computer away, also remove each archive on the Archive page (its copy
-on the Drive stays). If Proton does not answer within ten seconds, DA Drive signs out here all the
-same and says so: end the session in Proton's web settings then. A session ended from Proton's web
-settings stops DA Drive too, and removes the session and account keys here; your DA Drive code,
-folder keys and Drive history stay until you sign in again and sign out in DA Drive.
+on the Drive stays). If Proton does not answer within ten seconds, or cannot be reached, DA Drive
+signs out here all the same and says so: end the session in Proton's web settings then. A session
+ended from Proton's web settings stops DA Drive too, and removes the session and account keys here;
+your DA Drive code, folder keys and Drive history stay until you sign in again and sign out in DA
+Drive.
 
 **One account per computer.** If a sign-in turns out to be for another account than the one
 this computer is set up for, DA Drive asks **Which account is this computer for?** and does

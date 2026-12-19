@@ -43,22 +43,25 @@ directions, as real files on disk or with files on demand (listed in full, downl
 and lets you browse the whole Drive without syncing all of it. It is built for Linux Mint and
 CachyOS first, on ext4 and btrfs.
 
-**2. A client that does not have to trust the server.** Proton Drive encrypts and signs
-everything on your computer before it is uploaded, so in principle Proton cannot read your
-files or slip in files of its own. Whether that holds depends on the app as much as on the
-design: the app has to check every signature and refuse what fails. Proton's own clients
-check, but often only log a failure and carry on. DA Drive is built on the assumption that the
-server could one day be hostile, and makes up for that on its own side. It refuses what fails,
-and works through every attack in a published study of end-to-end encrypted cloud storage
-([Hofmann & Truong, ETH Zurich, CCS 2024](https://brokencloudstorage.info/paper.pdf)) to
-close each one a client can close. For the most private files it adds encrypted folders, with a
-key Proton never has, much as people use Cryptomator with other cloud services. The aim is a
-client that can be trusted with very private data.
+**2. A client that does not have to trust the server.** Proton Drive encrypts and signs everything
+on your computer before it is uploaded, so in principle Proton cannot read your files or slip in
+files of its own. Whether that holds depends on the app as much as on the design: the app has to
+check every signature and refuse what fails. Proton's own clients check, but often only log a
+failure and carry on. DA Drive assumes that the server could be compromised, and makes up for that
+on its own side. It refuses what fails, and works through every attack in a published study of
+end-to-end encrypted cloud storage ([Hofmann & Truong, ETH Zurich, CCS
+2024](https://brokencloudstorage.info/paper.pdf)) to close each one a client can close. For the most
+private files it adds encrypted folders, with a key Proton never has, much as people use Cryptomator
+with other cloud services. The aim is a client that can be trusted with very private data.
 
-**This is not a claim that Proton is compromised.** Nothing here suggests that Proton reads its
-users' files. Any service can be broken into, forced to act against its users, or made to hand
-out changed apps; DA Drive prepares for the day that happens, so that you would not have to trust
-the server then.
+**A principle, not a suspicion.** Digital Archon believes that all secure software should assume by
+default that its server can be compromised, and be built with security measures that limit the harm.
+Otherwise everything from password managers to file sync tools has a gaping potential for
+supply-chain attacks built into its design. The server, and the apps it hands out, stand between
+every user and their data, so whoever takes control of them (by a break-in, as an insider, or by a
+court order) reaches every user at once. DA Drive is built this way because all such software should
+be, not because of anything about Proton: nothing here suggests that Proton is compromised or reads
+its users' files.
 
 The two go together: a sync app hands the server your files every day, so it is exactly
 where the server's honesty matters most. [TECHNICAL.md](TECHNICAL.md) has the threat model,
@@ -83,16 +86,16 @@ has a name of its own, DA Drive, and says what it is in its description instead.
 
 ## What it does differently
 
-**If Proton's servers were compromised, DA Drive is built so that, without your password,
-they could not**
-- hand it keys of their own to encrypt your files to: only your own keys are used, and only
+**If the server were compromised, DA Drive is built so that, without your password, it could
+not**
+- hand DA Drive keys of its own to encrypt your files to: only your own keys are used, and only
   ones that unlock and carry a valid signature;
 - slip a file or folder into your sync folders, or swap the key of one you have: an item
   whose signatures fail is held, not synced, and shown to you;
 - rearrange or cut a file you download: a file whose signed list of blocks does not match is
   refused, and nothing of it is left on disk;
-- send it anywhere else: every request goes over HTTPS to Proton's own domain, with Proton's
-  certificate keys pinned.
+- send DA Drive anywhere else: every request goes over HTTPS to Proton's own domain, with
+  Proton's certificate keys pinned.
 
 **Even if the server has your password**, it cannot slip a change into your sync folders
 unnoticed, if you turn on **change records**: each of your computers running DA Drive records

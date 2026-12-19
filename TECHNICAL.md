@@ -36,25 +36,30 @@ without syncing all of it.
 
 **A client that does not have to trust the server.** Proton Drive is end-to-end encrypted: files,
 names and keys are encrypted and signed on your computer, and Proton's servers store only what they
-cannot read. That promise is only as good as the app that checks it, because the app is what
-decides whether to believe what the server sends. DA Drive is built on the assumption that the
-server could one day be hostile, and it makes up for that on its own side. It checks everything the
-server sends and refuses what fails, so that a server cannot change your files or slip files of its
-own onto your computer unnoticed. For files that must stay closed even to a server that has your
-password, it adds a second layer of encryption with a key Proton never has. The aim is a client that
-can be trusted with very private files, much as people use Cryptomator to encrypt files on their
-own computer before they reach a cloud service they would rather not have to trust.
+cannot read. That promise is only as good as the app that checks it, because the app is what decides
+whether to believe what the server sends. DA Drive assumes that the server could be compromised, and
+it makes up for that on its own side. It checks everything the server sends and refuses what fails,
+so that a server cannot change your files or slip files of its own onto your computer unnoticed. For
+files that must stay closed even to a server that has your password, it adds a second layer of
+encryption with a key Proton never has. The aim is a client that can be trusted with very private
+files, much as people use Cryptomator to encrypt files on their own computer before they reach a
+cloud service they would rather not have to trust.
 
 A sync app hands the server your files every day without being asked, so it is exactly where the
 server's honesty matters most. That is why the two aims belong together.
 
-**This is not a claim that Proton is compromised.** Nothing here suggests that Proton reads its
-users' files or acts against them, and Proton Drive's design is sound (see
-[What Proton's design already does](#what-protons-design-already-does)). But any service can be
-broken into, an insider can turn, a company can be forced by law to act against its users, and the
-apps a service hands out can be changed. DA Drive prepares for the day one of those happens, rather
-than assuming it never will. If it never happens, the cost is a few extra checks, and old items
-that fail them held until you accept them.
+**A principle, not a suspicion.** Digital Archon believes that all secure software should assume by
+default that its server can be compromised, and be built with security measures that limit the harm.
+Otherwise everything from password managers to file sync tools has a gaping potential for
+supply-chain attacks built into its design. The server, and the apps its provider hands out, stand
+between every user and their data. Any service can be broken into, an insider can turn, a company
+can be forced by law to act against its users, and its apps can be changed; whoever does any of that
+reaches every user at once. Software that trusts its server passes all of that on to its users. DA
+Drive is built to that standard because all such software should be, not because of anything about
+Proton. Nothing here suggests that Proton is compromised or reads its users' files, and Proton
+Drive's design is sound (see [What Proton's design already
+does](#what-protons-design-already-does)). If the server is never compromised, the cost is a few
+extra checks, and old items that fail them held until you accept them.
 
 **How far that goes depends on the folder.** In every sync folder, a server without your password
 cannot change files, swap keys or plant items unnoticed. With [change records](#change-records) on,

@@ -12,8 +12,8 @@ then is listed under it.
 
 Hardening against ransomware and other harmful programs running as you: what cannot be undone is made to
 wait, and an encrypted folder's header is kept on the Drive. The manual has a section of its own on it,
-**Ransomware and other harmful programs**, which also says what no sync client can do, and what to do if it
-happens. And videos played straight from the Drive, a Photos timeline and gallery, private albums, Proton
+**Ransomware and other harmful programs**, which says what to do if it happens, and TECHNICAL.md what no sync
+client can do. And videos played straight from the Drive, a Photos timeline and gallery, private albums, Proton
 Computers, what a sync folder leaves out, and transfers that can be paused. Proton is told
 `external-drive-dadrive@1.3.0-beta+1`.
 
@@ -481,6 +481,12 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   of yours already shows Syncing for good because of it, updating is not expected to clear it: remove the folder and add it
   again (the same folder here and on the Drive). The file then has the Drive's version, and the newer one made
   here is kept beside it as a name-clash copy, which goes up too: copy it back over the file, then delete the copy.
+- **Signing out while Proton could not be reached said nothing.** The session was forgotten here, but when the
+  request to end it at Proton never got there (no network, Proton not answering at all), Proton's code dropped
+  the failure, and DA Drive took the session as ended at Proton when it may still be valid there. It now says
+  that Proton did not confirm, as it did when Proton was only slow: end the session in Proton's web settings
+  then.
+
 
 ## [1.2.0-beta.1] - 2026-12-14
 
