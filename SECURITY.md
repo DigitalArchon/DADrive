@@ -1,12 +1,13 @@
 # Security policy
 
 What DA Drive protects and what it cannot (what the server sees, what leaves your computer,
-what is kept on it) is in [MANUAL.md](MANUAL.md): see
-[Assuming a compromised server](MANUAL.md#assuming-a-compromised-server),
-[How far it goes](MANUAL.md#how-far-it-goes),
-[What no client can fix](MANUAL.md#what-no-client-can-fix),
-[Ransomware and other harmful programs](MANUAL.md#ransomware-and-other-harmful-programs) and
-[Privacy](MANUAL.md#privacy).
+what is kept on it) is in [TECHNICAL.md](TECHNICAL.md): see
+[The threat model](TECHNICAL.md#the-threat-model),
+[What DA Drive checks](TECHNICAL.md#what-da-drive-checks),
+[How far it goes](TECHNICAL.md#how-far-it-goes),
+[What no client can fix](TECHNICAL.md#what-no-client-can-fix),
+[Ransomware and other harmful programs](TECHNICAL.md#ransomware-and-other-harmful-programs) and
+[Privacy](TECHNICAL.md#privacy).
 
 ## Reporting a vulnerability
 
@@ -30,7 +31,7 @@ checked by building its tag and comparing the SHA-256 of the result
 Anything that breaks one of DA Drive's promises, for example:
 
 - something the server sends being taken into a sync folder, the Drive page or a download
-  when the manual says it is refused or held: a swapped key, a file or folder not signed by
+  when the manual or TECHNICAL.md says it is refused or held: a swapped key, a file or folder not signed by
   you, blocks reordered, dropped or swapped, a name or version older than one DA Drive has
   seen, sizes, times or checksums taken from anything but what you signed, a download that
   does not match its signed SHA-1;
@@ -48,8 +49,7 @@ Anything that breaks one of DA Drive's promises, for example:
   message on screen you did not ask for; DA Drive signing in without the keyring;
 - the normal log naming a file, a folder or your account;
 - anything sent to anyone but Proton, any request over plain http, a certificate left
-  unchecked, telemetry or a crash report of any kind, or more about your computer in a
-  request than the manual says;
+  unchecked, telemetry or a crash report of any kind, or more about your computer in a request than TECHNICAL.md says;
 - another user of the computer, or a web page, reaching the sync service, its socket or the
   files DA Drive keeps;
 - a request to the sync service, from the app or from any other program running as you,
@@ -61,10 +61,10 @@ Anything that breaks one of DA Drive's promises, for example:
 - the AppImage not building byte for byte from its source, or containing something its
   source does not;
 - a build reaching the network while it compiles, taking in something that is not pinned, or
-  reading or changing on the machine that builds what the README ("The AppImage") says it
-  cannot.
+  reading or changing on the machine that builds what TECHNICAL.md ("The reproducible build") says
+  it cannot.
 
-Not in scope, because no client can fix them (the manual says so): what Proton's servers can
+Not in scope, because no client can fix them (TECHNICAL.md says so): what Proton's servers can
 see of your Drive, the sign-in page Proton serves, a server that withholds or deletes what it
 stores, and someone who already controls your computer or your user account. That last one
 includes a program running as you that goes round DA Drive: one that takes the session from

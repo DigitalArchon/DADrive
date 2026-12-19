@@ -94,7 +94,7 @@ What this plan adds is the order:
 **Built on 12 December 2026** (the owner: "develop the final missing feature which is the mounted
 folder with sparse files"), with the recommended answers to the questions below (a Rust helper;
 nothing freed automatically; removing a folder asks, with "keep what was fetched" chosen). What
-remains is in [roadmap.md](roadmap.md#a-drive-with-files-on-demand-built-being-finished). What
+remains is in [roadmap.md](roadmap.md#a-drive-with-files-on-demand-in-110-beta1-being-finished). What
 follows is the plan as it was written; the design document says what was found on the way.
 
 The design is in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand).
