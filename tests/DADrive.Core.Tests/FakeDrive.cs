@@ -843,6 +843,12 @@ internal sealed partial class FakeDrive
     /// </summary>
     public bool BlocksOnlyInFirstAnswer { get; set; }
 
+    /// <summary>
+    /// As a hostile server can: a version asked for by its ID answered with another's blocks, manifest signature and
+    /// signed details, under the ID asked for (review of 01a6a8d, finding 11). By the ID asked for, the one answered with.
+    /// </summary>
+    public Dictionary<string, string> RevisionsAnsweredAs { get; } = new(StringComparer.Ordinal);
+
     private readonly Dictionary<string, int> _revisionAnswers = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -1320,7 +1326,8 @@ internal sealed partial class FakeDrive
 
     private HttpResponseMessage RevisionAnswer(string id, string revisionId, Dictionary<string, string> query) => Get(id, file =>
     {
-        var revision = file.Revisions.FirstOrDefault(r => r.Id == revisionId);
+        var answeredAs = RevisionsAnsweredAs.GetValueOrDefault(revisionId) ?? revisionId;
+        var revision = file.Revisions.FirstOrDefault(r => r.Id == answeredAs);
         if (revision is null)
         {
             return Refuse(2501, "Revision not found");
@@ -1356,7 +1363,7 @@ internal sealed partial class FakeDrive
         {
             ["Revision"] = new JsonObject
             {
-                ["ID"] = revision.Id,
+                ["ID"] = revisionId,
                 ["ClientUID"] = revision.ClientUid,
                 ["CreateTime"] = revision.CreateTime == 0 ? Now() : revision.CreateTime,
                 ["Size"] = revision.EncryptedSize,

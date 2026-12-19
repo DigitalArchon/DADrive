@@ -192,6 +192,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   on the Drive had been changed when it had not; a sync folder brought the older version or name back for a while.
   Such a report is now taken as the change left the file, and anything else it says (a rename made on another
   computer, say) is kept.
+- **A copy as it was could take another version's content for the one from then.** A version is asked for by its
+  ID, and what comes with it is signed for whatever version the server sends; a hostile server could send the newest
+  (a damaged one, say). The size the Drive history recorded for the version from then now binds what comes, and
+  another is refused and said; the manual says what remains the Drive's word.
 - **A restore stopped part-way could close Restore for that file.** The damage check took what the file held then
   for an edit and recorded it, and Restore was refused, the Drive's copy not matching the new record. A file held as
   damaged keeps the record of what it held when last synced.

@@ -301,7 +301,7 @@ internal sealed partial class ProtonDriveBrowser(
         return await versions.ListAsync(fileId, current.RevisionId, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null)
+    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null, long? expectedSize = null)
     {
         if (versions is null)
         {
@@ -318,7 +318,7 @@ internal sealed partial class ProtonDriveBrowser(
             key = folder.Key ?? throw Encrypted.EncryptedFileSystemClient.LockedHere(fileId);
         }
 
-        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc).ConfigureAwait(false);
+        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc, expectedSize).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -336,7 +336,7 @@ internal sealed partial class ProtonDriveBrowser(
         return await versions.ListAsync(fileId, currentVersionId: null, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null)
+    public async Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null, long? expectedSize = null)
     {
         if (versions is null)
         {
@@ -348,7 +348,7 @@ internal sealed partial class ProtonDriveBrowser(
             throw new DADrive.Ipc.ServiceException("The file is no longer in the trash. Its location must be checked again.");
         }
 
-        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc).ConfigureAwait(false);
+        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc, expectedSize).ConfigureAwait(false);
     }
 
     /// <summary>Whether a file is in the trash now, by itself or in a folder there (read and checked as any item in it is).</summary>
@@ -368,7 +368,7 @@ internal sealed partial class ProtonDriveBrowser(
     /// One version of a file, by the Drive's name for it, to a local path that does not exist yet: checked as it comes,
     /// decrypted with <paramref name="key"/> where the file is in an encrypted folder, and given its name only once whole.
     /// </summary>
-    private static async Task DownloadRevisionAsync(IDriveVersions versions, string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named, DateTime? lastWriteTimeUtc)
+    private static async Task DownloadRevisionAsync(IDriveVersions versions, string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named, DateTime? lastWriteTimeUtc, long? expectedSize = null)
     {
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
@@ -412,6 +412,10 @@ internal sealed partial class ProtonDriveBrowser(
                 // What was written, in plain: what a folder download knows the file by when it is resumed.
                 digest = Convert.ToHexStringLower(guarded.Digest());
                 length = guarded.Written;
+                if (expectedSize is { } recorded && length != recorded)
+                {
+                    throw new VersionNotAsRecordedException(length, recorded);
+                }
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
                 destination.Flush(flushToDisk: true);
             }

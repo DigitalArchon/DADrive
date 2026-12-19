@@ -200,7 +200,12 @@ public interface IDriveBrowser
     /// </summary>
     /// <param name="named">Called with the SHA-1 (lowercase hex) and byte count of the plaintext once the file has its name.</param>
     /// <param name="lastWriteTimeUtc">The time the file is given as last changed, before it has its name; none, the time it was written here.</param>
-    Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null) =>
+    /// <param name="expectedSize">
+    /// The version's size as this computer recorded it (the Drive history), if known: content of another size is refused
+    /// before the file has its name (<see cref="VersionNotAsRecordedException"/>). The signed details that come with a
+    /// version are of whatever version the server sends, not bound to the ID asked for (review of 01a6a8d, finding 11).
+    /// </param>
+    Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null, long? expectedSize = null) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>
@@ -217,7 +222,7 @@ public interface IDriveBrowser
     /// it is now is not asked: <paramref name="key"/> is the key of the encrypted folder the caller knows it was in (it is
     /// read with that key, or not at all), or null for a folder that is not encrypted.
     /// </summary>
-    Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null) =>
+    Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string, long>? named = null, DateTime? lastWriteTimeUtc = null, long? expectedSize = null) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>
@@ -632,3 +637,11 @@ public sealed record ReleaseResult(IReadOnlyList<string> Asked, IReadOnlyList<st
     /// <summary>Of <see cref="Tried"/>, the items put before the engines: answered with the item itself, or removed.</summary>
     public IReadOnlyList<string> Passed { get; init; } = [];
 }
+
+/// <summary>
+/// A version came with content of another size than this computer recorded for it: the server may have sent another
+/// version's content (and its signed details) for the one asked for. Nothing of it is kept.
+/// </summary>
+public sealed class VersionNotAsRecordedException(long came, long recorded)
+    : Exception($"the Drive sent {came:N0} bytes for it where this computer recorded {recorded:N0} for that version, so another version's content may have been sent in its place, and nothing of it was taken");
+

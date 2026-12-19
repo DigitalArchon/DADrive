@@ -391,7 +391,7 @@ public sealed partial class DADriveService
         Exception first;
         try
         {
-            await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, (sha1, size) => named(sha1, size, file.RevisionId, null), file.LastWriteTimeUtc).ConfigureAwait(false);
+            await browser.DownloadVersionAsync(file.Id, file.RevisionId, local, progress, cancellationToken, (sha1, size) => named(sha1, size, file.RevisionId, null), file.LastWriteTimeUtc, file.Size).ConfigureAwait(false);
 
             return;
         }
@@ -411,6 +411,12 @@ public sealed partial class DADriveService
             // versions it keeps, nor whether the file is in its trash, for a failure that is not its own. Each such
             // file cost two more requests, and a full disk as many again for every file after it.
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
+        }
+
+        if (first is VersionNotAsRecordedException notAsRecorded)
+        {
+            // Another version's content, perhaps: no other version is asked for in its place.
+            throw new FolderDownload.NotToBeHadException(notAsRecorded.Message);
         }
 
         if (first is HeldItemException)
@@ -495,9 +501,11 @@ public sealed partial class DADriveService
 
         try
         {
+            // The size recorded for the version from then binds what comes to it; the oldest kept is another version.
+            var size = givenOldest is null && version == file.RevisionId ? file.Size : null;
             await (trashed
-                ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, Named, time)
-                : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, Named, time)).ConfigureAwait(false);
+                ? browser.DownloadTrashedVersionAsync(file.Id, version, key, local, progress, cancellationToken, Named, time, size)
+                : browser.DownloadVersionAsync(file.Id, version, local, progress, cancellationToken, Named, time, size)).ConfigureAwait(false);
         }
         catch (Exception ex) when (trashed && IsGoneFromDrive(ex))
         {

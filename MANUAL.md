@@ -928,6 +928,8 @@ copy**, into a new folder such as "Documents as it was on 1 Dec 2026 at 09.30".
 
 - Each file comes at the version it had then, from its current version, its old versions, or
   Proton's trash, checked as any download is; an encrypted folder's files come out in plain.
+  A version's content must also have the size the history recorded for it; beyond that, which
+  of a file's versions the Drive sends is the Drive's word (nothing signed names a version).
 - A version Proton no longer keeps is handled as when putting back: you choose whether to get the
   oldest kept version or leave the file out. A file deleted for good is listed as not in the
   copy.
