@@ -2,10 +2,12 @@
 # version's signed details out) must be laid out as Proton's apps write it: each block but the last 4 MiB, at most a
 # thumbnail and a preview, each fetched and found to be one, and none on a file with no blocks. The manifest's
 # signature covers the thumbnails' digests and the blocks' as one run of bytes, so a thumbnail listed as a block, or a
-# block listed as a thumbnail, otherwise passed every check (security reviews of 18 December).
+# block listed as a thumbnail, otherwise passed every check (security reviews of 18 December). The check of the layout
+# reads the answer the download began with, and the blocks come from another: thumbnails listed and no block downloaded
+# is refused too, after the blocks (review of 01a6a8d, finding 2).
 
 diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
-index c0fd6de..5359eb9 100644
+index c0fd6dec..5359eb9d 100644
 --- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
 +++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/DownloadState.cs
 @@ -2,6 +2,7 @@ using System.Security.Cryptography;
@@ -46,7 +48,7 @@ index c0fd6de..5359eb9 100644
          }
  
 diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
-index d411669..ca5dcaf 100644
+index d411669f..af432faa 100644
 --- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
 +++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
 @@ -6,6 +6,7 @@ using Proton.Drive.Sdk.Api.Files;
@@ -70,7 +72,22 @@ index d411669..ca5dcaf 100644
              var manifestStream = ProtonDriveClient.MemoryStreamManager.GetStream();
  
              await using (manifestStream)
-@@ -433,5 +440,42 @@ internal sealed partial class RevisionReader
+@@ -61,6 +68,14 @@ internal sealed partial class RevisionReader
+                     manifestStream,
+                     cancellationToken).ConfigureAwait(false);
+ 
++                // DA Drive (sdk-0016): the layout above was looked at in the answer the download began with; the blocks
++                // came from another. With thumbnails listed and none of them, a small file's only block listed as a
++                // thumbnail made the signed manifest by itself, and the file read as empty (review of 01a6a8d, finding 2).
++                if (_state.SignedDetails?.BlockSizes is null && revisionDto.Thumbnails is { Count: > 0 } && _state.GetDownloadedBlockDigests().Count == 0)
++                {
++                    throw new DataIntegrityException("The file is listed with thumbnails but no content came, and nothing signed says how its blocks were");
++                }
++
+                 manifestStream.Seek(0, SeekOrigin.Begin);
+ 
+                 var manifestVerificationStatus = await VerifyManifestAsync(manifestStream, cancellationToken).ConfigureAwait(false);
+@@ -433,5 +448,42 @@ internal sealed partial class RevisionReader
      [LoggerMessage(Level = LogLevel.Warning, Message = "Manifest verification failed for revision \"{RevisionUid}\": {VerificationStatus}")]
      private partial void LogFailedManifestVerification(RevisionUid revisionUid, PgpVerificationStatus verificationStatus);
  
@@ -114,7 +131,7 @@ index d411669..ca5dcaf 100644
      private readonly record struct BlockDownloadResult(Stream Stream, ReadOnlyMemory<byte> Sha256Digest);
  }
 diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
-index 71e2541..d8398e1 100644
+index 71e25410..d8398e1d 100644
 --- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
 +++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
 @@ -69,6 +69,49 @@ public sealed partial class ProtonDriveClient

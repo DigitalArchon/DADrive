@@ -837,6 +837,15 @@ internal sealed partial class FakeDrive
     public bool ThumbnailsAsBlocks { get; set; }
 
     /// <summary>
+    /// As a hostile server can: a version's blocks listed in the first answer for it only, and none in the answers after
+    /// (the answer a download's blocks are fetched from comes after the one its layout is looked at in: review of
+    /// 01a6a8d, finding 2).
+    /// </summary>
+    public bool BlocksOnlyInFirstAnswer { get; set; }
+
+    private readonly Dictionary<string, int> _revisionAnswers = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// File listings without their active version's manifest signature, which Proton's API marks optional there (the
     /// version's own answer still has it). A stream reads it from the listing (showstopper review of 17 December).
     /// </summary>
@@ -1329,6 +1338,11 @@ internal sealed partial class FakeDrive
             ? [.. thumbnails.Select((t, i) => (Index: i + 1, BlobId: t.BlobId!, EncSignature: (string?)null)), .. revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (Index: b.Index + thumbnails.Count, b.BlobId, b.EncSignature))]
             : revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (b.Index, b.BlobId, b.EncSignature)).ToList();
         var blocks = listed.Where(b => b.Index >= from).Take(size);
+        if (BlocksOnlyInFirstAnswer && (_revisionAnswers[revision.Id] = _revisionAnswers.GetValueOrDefault(revision.Id) + 1) > 1)
+        {
+            blocks = [];
+        }
+
         if (BlocksOutOfOrder)
         {
             blocks = blocks.Reverse();

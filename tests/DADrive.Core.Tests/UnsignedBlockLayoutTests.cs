@@ -129,6 +129,25 @@ public sealed class UnsignedBlockLayoutTests : IDisposable
         AssertRefused(await DownloadedHereAsync(folderId, byVersion), content);
     }
 
+    /// <summary>
+    /// Review of 01a6a8d, finding 2: the layout was looked at in the first answer for the version, which lists the block;
+    /// the blocks are fetched from a second answer, which lists none. The only block, listed as a thumbnail too, made the
+    /// signed manifest by itself, and the file came as empty.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_small_files_only_block_served_as_a_thumbnail_and_then_not_listed_is_refused(bool byVersion)
+    {
+        var content = RandomNumberGenerator.GetBytes(20_000);
+        var (folderId, _, stored) = await UploadedElsewhereAsync(content, withThumbnails: false);
+        var only = Assert.Single(stored.Blocks.Values);
+        stored.Thumbnails[1] = new FakeDrive.Thumbnail { Id = "listed-block", Type = 1, BlobId = only.BlobId, EncryptedSize = 1 };
+        Server.BlocksOnlyInFirstAnswer = true;
+
+        AssertRefused(await DownloadedHereAsync(folderId, byVersion), content);
+    }
+
     [Fact]
     public async Task A_full_first_block_served_as_a_preview_is_refused()
     {
