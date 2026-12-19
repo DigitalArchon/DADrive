@@ -150,7 +150,7 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   was so for downloads, earlier versions, **Restore** and **A copy as it was…**, on any computer that had not seen
   the file's details before. Such a version must now be laid out as Proton's apps write it (each block but the
   last 4 MiB, at most a thumbnail and a preview, each fetched and found to be one, none on a file with no
-  content), or it is refused (Proton SDK patch 16). And photos, files shared with you and videos played from the
+  content, and none on a file whose blocks come to nothing once fetched), or it is refused (Proton SDK patch 16). And photos, files shared with you and videos played from the
   Drive were compared with the whole file's signed SHA-1 only where the server said it had checked it: they now
   are whenever the uploader signed one.
 - **A folder above a sync folder could be moved to the Drive's trash unnoticed.** The Drive page refused only the
@@ -169,6 +169,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   could then be given, unchecked, as the top of the user's own folders, and what was uploaded into them was encrypted
   to keys the server held. What others share is now read through an SDK client and cache of its own, so the user's
   own Drive reads such a share afresh, with only the user's own trust, and refuses it.
+- **A Drive-page upload into an encrypted folder could leave a version on the Drive that never existed.** The file's
+  SHA-1 was compared with what was read only after Proton's client had made the version, so a file rewritten with as
+  many bytes during the upload went up as a mix, and opened with the folder's key on every computer. It is now
+  compared before the last part of the file goes, so the upload fails without a version.
 - **A change made here could be undone by the Drive's report from just before it** (engine patch 48, a fault Proton's
   own app has too). The engine reads the Drive's reports in batches, and one made just before an upload or a rename of
   its own could be taken in just after it: the file went back to its earlier version or name in the engine's records,

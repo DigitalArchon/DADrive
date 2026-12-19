@@ -268,12 +268,16 @@ public sealed class EncryptionLayerTests : IDisposable
 
         Assert.True(Same(plain, await EncryptionFormatTests.DecryptByReadingAsync(_drive.Uploads[^1].Content, _key)));
 
-        // Rewritten, with as many bytes, after its SHA-1 was worked out: the upload ends, and is never finished.
+        // Rewritten, with as many bytes, after its SHA-1 was worked out: the upload ends, and is never finished. Proton's
+        // client (as the stand-in) makes the version inside the write: the read ends before the last segment goes, so it
+        // never does (review of 01a6a8d, finding 3: it was checked after, with the version already on the Drive).
         var rewritten = (byte[])plain.Clone();
         rewritten[100] ^= 0xff;
+        var uploads = _drive.Uploads.Count;
         await using var changed = await _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("rewritten.bin").WithSize(plain.Length), null, new Extras(default), new Extras(default), null, Ct);
         var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => changed.WriteContentAsync(new MemoryStream(rewritten), checksum, Ct));
         Assert.Equal(FileSystemErrorCode.TransferAbortedDueToFileChange, refused.ErrorCode);
+        Assert.Empty(_drive.Uploads[uploads].Content);
 
         // Read twice by the uploader, as Proton's does for a small upload: each byte counted once.
         _drive.ReadTwice = true;

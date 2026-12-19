@@ -540,8 +540,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             // the read went up as a file that never existed (sync-failure review of 6 December, item 95).
             using var hashing = expectedChecksum.Sha1 is null ? null : new HashingReadStream(source);
 
-            // The source is the engine's to close.
-            var encrypting = new EncryptingReadStream(hashing ?? source, folder.Key, plainSize, leaveOpen: true);
+            // The source is the engine's to close. The plain SHA-1 is held against the file once it has been read whole,
+            // before its last segment goes to the uploader: Proton's client makes the version inside the write, so a
+            // look after it found the Drive already holding a version of a file that never was (review of 01a6a8d,
+            // finding 3).
+            var encrypting = new EncryptingReadStream(hashing ?? source, folder.Key, plainSize, leaveOpen: true)
+            {
+                WholeAsExpected = hashing is null ? null : () => hashing.Matches(expectedChecksum.Sha1!.Value.Span),
+            };
             await using (encrypting.ConfigureAwait(false))
             {
                 try
@@ -561,7 +567,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
             if (hashing is not null && !hashing.Matches(expectedChecksum.Sha1!.Value.Span))
             {
-                // Never finished: the Drive keeps no version of it.
+                // Already seen before the last segment went (WholeAsExpected): kept as a second look.
                 throw Changed();
             }
 

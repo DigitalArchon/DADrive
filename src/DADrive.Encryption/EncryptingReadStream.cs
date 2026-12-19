@@ -88,6 +88,14 @@ public sealed class EncryptingReadStream : Stream
     /// </summary>
     public bool HasFailed => _failed;
 
+    /// <summary>
+    /// Asked once the whole file has been read, before its last segment is handed out: whether it is the content meant
+    /// (the uploader's SHA-1 of the plain file, say). False fails the read as a changed file does, so that the uploader
+    /// never finishes: asked after the upload, the version was already made on the Drive, of a file that never was
+    /// (review of 01a6a8d, finding 3).
+    /// </summary>
+    public Func<bool>? WholeAsExpected { get; init; }
+
     public override bool CanRead => true;
 
     public override bool CanSeek => _plain.CanSeek;
@@ -267,6 +275,12 @@ public sealed class EncryptingReadStream : Stream
         if (read != want)
         {
             // Shorter than told, or (a byte past the last segment) longer.
+            _failed = true;
+            throw Changed();
+        }
+
+        if (last && WholeAsExpected is { } whole && !whole())
+        {
             _failed = true;
             throw Changed();
         }
