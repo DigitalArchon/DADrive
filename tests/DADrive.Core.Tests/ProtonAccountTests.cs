@@ -478,7 +478,7 @@ public sealed class ProtonAccountTests : IDisposable
         vault.WriteString("proton-client-id", Guid.NewGuid().ToString());
         vault.WriteString("unrelated", "kept");
 
-        await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken);
+                Assert.True(await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken));
 
         Assert.True(_proton.LoggedOut);
         Assert.Null(vault.Read("proton-Session"));
@@ -489,6 +489,31 @@ public sealed class ProtonAccountTests : IDisposable
         // Proton sees the client ID on uploads: the next account signed in here must not carry it too.
         Assert.Null(vault.Read("proton-client-id"));
         Assert.Equal("kept", vault.ReadString("unrelated"));
+    }
+
+        [Fact]
+    public async Task Signing_out_while_Proton_cannot_be_reached_forgets_everything_here_and_says_Proton_did_not_confirm()
+    {
+        var vault = await OpenVaultAsync();
+        var provider = Provider();
+        await using var backend = await SignInAsync(provider, vault);
+        vault.WriteString("proton-client-id", Guid.NewGuid().ToString());
+
+                // The sign-out request fails at once, as with no network: not slow, which the time limit covers, but not sent.
+        // Proton's code turns that into a failed answer and drops it, and the sign-out was taken as confirmed: nothing
+        // said that the session may still be valid at Proton (review of the manual, 19 December).
+        _proton.FailWith = request => request.Method == HttpMethod.Delete && request.RequestUri!.AbsolutePath == "/auth/v4"
+            ? new HttpRequestException("Name or service not known")
+            : null;
+
+                var ended = await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken);
+
+        Assert.False(ended);
+        Assert.Null(vault.Read("proton-Session"));
+        Assert.Null(vault.Read("proton-KeyPassphrases"));
+        Assert.Null(vault.Read("proton-account"));
+        Assert.Null(vault.Read("proton-client-id"));
+        Assert.Null(await Provider().RestoreAsync(vault, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -539,6 +564,35 @@ public sealed class ProtonAccountTests : IDisposable
         Assert.True(_proton.LoggedOut);
         var vault = await SecretVault.OpenAsync(keyring, paths.VaultDirectory, NullLogger.Instance, TestContext.Current.CancellationToken);
         Assert.Null(vault.Read("proton-Session"));
+        Assert.Null(vault.Read("proton-account"));
+    }
+
+        [Fact]
+    public async Task Through_the_service_signing_out_while_Proton_cannot_be_reached_signs_out_here_and_says_so()
+    {
+        var keyring = new MemoryKeyring();
+        var paths = Paths();
+        await using (var service = new DADriveService(paths, Provider(), keyring, _log.Factory()))
+        {
+            await service.StartAsync(TestContext.Current.CancellationToken);
+            await service.BeginSignInAsync();
+            _proton.SignInInBrowser(await WaitForAsync(() => service.GetState().Account.SignInUrl));
+            await WaitForAsync(() => service.GetState().Account.SignedIn ? "yes" : null);
+
+            _proton.FailWith = request => request.Method == HttpMethod.Delete && request.RequestUri!.AbsolutePath == "/auth/v4"
+                ? new HttpRequestException("Name or service not known")
+                : null;
+
+            await service.SignOutAsync(TestContext.Current.CancellationToken);
+
+            var account = service.GetState().Account;
+            Assert.False(account.SignedIn);
+                        Assert.Contains("Proton did not confirm", account.SignInError, StringComparison.Ordinal);
+        }
+
+        var vault = await SecretVault.OpenAsync(keyring, paths.VaultDirectory, NullLogger.Instance, TestContext.Current.CancellationToken);
+        Assert.Null(vault.Read("proton-Session"));
+        Assert.Null(vault.Read("proton-KeyPassphrases"));
         Assert.Null(vault.Read("proton-account"));
     }
 

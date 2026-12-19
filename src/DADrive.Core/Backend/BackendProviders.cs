@@ -23,7 +23,7 @@ public interface IBackendProvider
     Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken);
 
     /// <summary>The user signs out: everything stored for the account goes.</summary>
-    /// <returns>Whether the session was ended at the Drive's end too (it answered in time).</returns>
+    /// <returns>Whether the Drive confirmed that the session ended at its end too (it was reached, and answered in time).</returns>
     Task<bool> SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken);
 
     /// <summary>

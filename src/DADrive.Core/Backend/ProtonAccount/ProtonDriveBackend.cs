@@ -470,15 +470,17 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return new StorageUse(user.SplitStorageUsedSpace, user.MaxDriveSpace);
     }
 
-    /// <summary>Ends the session on Proton's side and forgets it here. Gives up waiting for Proton after the limit.</summary>
-    /// <returns>Whether Proton answered in time: if not, the session may still be valid there.</returns>
+        /// <summary>
+    /// Ends the session on Proton's side and forgets it here. Gives up waiting for Proton after the limit; and whatever
+    /// else goes wrong ending it, it is forgotten here all the same, as when Proton is slow.
+    /// </summary>
+    /// <returns>Whether Proton confirmed that the session has ended: if not, it may still be valid there.</returns>
     public async Task<bool> SignOutAsync(TimeSpan limit)
     {
+        Api.SignOuts.Forget();
         try
         {
             await _authentication.EndSessionAsync().WaitAsync(limit).ConfigureAwait(false);
-
-            return true;
         }
         catch (TimeoutException)
         {
@@ -486,6 +488,23 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
             return false;
         }
+        catch (Exception ex)
+        {
+            // Taken as a time-out is: signing out here must not depend on Proton.
+            _logger.LogWarning("Ending the session at Proton failed ({ExceptionType}); the session is forgotten here regardless", ex.GetType().Name);
+
+            return false;
+        }
+
+        // Proton's code ends without a word when its request did not reach Proton, or Proton refused it.
+        if (Api.SignOuts.Outcome == false)
+        {
+            _logger.LogWarning("Proton could not be reached to end the session, or refused; the session is forgotten here regardless");
+
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

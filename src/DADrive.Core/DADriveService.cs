@@ -1321,7 +1321,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     lock (_lock)
                     {
-                        _signInError = "Signed out on this computer, but Proton did not confirm in time that the session has ended. To be sure, end it in Proton's web settings (Security, Sessions).";
+                        _signInError = "Signed out on this computer, but Proton did not confirm that the session has ended: it did not answer in time, or could not be reached. To be sure, end it in Proton's web settings (Security, Sessions).";
                     }
                 }
             }

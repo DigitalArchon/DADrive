@@ -132,7 +132,11 @@ internal sealed class ProtonApi : IAsyncDisposable
     internal ProtonChangeWatch Changes { get; }
 
 
-    internal TransferRates Rates { get; private init; } = null!;
+        internal TransferRates Rates { get; private init; } = null!;
+
+    /// <summary>What became of the last request to end the session at Proton.</summary>
+    internal SignOutWitness SignOuts { get; private init; } = null!;
+
 
     public IServiceProvider Services => _services;
 
@@ -238,8 +242,9 @@ internal sealed class ProtonApi : IAsyncDisposable
         var commits = new CommitGate();
         var commitNotes = new CommitNotes(vault, loggerFactory.CreateLogger<CommitNotes>());
         var rates = new TransferRates();
-        var reach = new ReachWatch();
+                var reach = new ReachWatch();
         var changes = new ProtonChangeWatch();
+        var signOuts = new SignOutWitness();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
@@ -251,7 +256,12 @@ internal sealed class ProtonApi : IAsyncDisposable
 
             // An upload's last request is not sent while a sync folder's engine is being stopped, and one on its way
             // is waited for briefly before the stop.
-            builder.AdditionalHandlers.Insert(2, new CommitGateHandler(commits, commitNotes));
+                        builder.AdditionalHandlers.Insert(2, new CommitGateHandler(commits, commitNotes));
+
+            // Above Proton's own handlers too: whether the request to end the session came to anything, after any tries
+            // again (Proton's code drops the answer, and a request that never got there is a dropped answer as well).
+            builder.AdditionalHandlers.Insert(3, new SignOutWitnessHandler(signOuts));
+
 
             // Innermost, below Proton's own handlers (which try again, and may put an error of their own in a failure's
             // place): what becomes of each request as it is sent, for saying that Proton cannot be reached.
@@ -292,7 +302,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes, AcceptedParts = acceptedParts, Rates = rates };
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes, AcceptedParts = acceptedParts, Rates = rates, SignOuts = signOuts };
     }
 
     public async ValueTask DisposeAsync()

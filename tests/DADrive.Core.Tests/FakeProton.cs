@@ -105,8 +105,14 @@ internal sealed partial class FakeProton : HttpMessageHandler
     /// </summary>
     public Func<string, TimeSpan?>? SentSlowlyFor { get; set; }
 
-    /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
+        /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? AnswerWith { get; set; }
+
+    /// <summary>
+    /// A request that never reaches Proton, as with no network or a name that does not resolve: the exception given is
+    /// thrown as the network stack throws its own, before the stand-in does anything with the request. Null for none.
+    /// </summary>
+    public Func<HttpRequestMessage, Exception?>? FailWith { get; set; }
 
     /// <summary>
     /// Holds an answer back until the task it gives ends: the request has been taken by then, and done what it does,
@@ -163,6 +169,11 @@ internal sealed partial class FakeProton : HttpMessageHandler
         if (delay > TimeSpan.Zero)
         {
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+        }
+
+                if (FailWith?.Invoke(request) is { } failure)
+        {
+            throw failure;
         }
 
         if (AnswerWith?.Invoke(request) is { } own)
