@@ -169,6 +169,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   could then be given, unchecked, as the top of the user's own folders, and what was uploaded into them was encrypted
   to keys the server held. What others share is now read through an SDK client and cache of its own, so the user's
   own Drive reads such a share afresh, with only the user's own trust, and refuses it.
+- **A folder said "Up to date" while a file in it was being written**, for as long as the writing went on (up to ten
+  minutes): the change is kept back from the sync engine until the file is left alone, and the engine's own counts did
+  not know of it. An archive's update could end, and be dated, without that change. A change kept back now counts as
+  one not yet synced.
 - **A Drive-page upload into an encrypted folder could leave a version on the Drive that never existed.** The file's
   SHA-1 was compared with what was read only after Proton's client had made the version, so a file rewritten with as
   many bytes during the upload went up as a mix, and opened with the folder's key on every computer. It is now

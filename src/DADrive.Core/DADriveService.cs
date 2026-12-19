@@ -2884,7 +2884,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Idle, with changes left: between two of the engine's tries at an item (never "up to date" while one is left).
             SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing
                 : IsIncomplete(folder.Id) ? FolderStatus.Incomplete
-                : engine.LeftWhenIdle || engine.IsScanning || IsWaitingOnRecords(folder.Id)
+                : engine.LeftWhenIdle || engine.IsScanning || engine.HoldsChangesBack || IsWaitingOnRecords(folder.Id)
                     || _checks.GetValueOrDefault(folder.Id)?.CatchingUp == true ? FolderStatus.Syncing
                 : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,

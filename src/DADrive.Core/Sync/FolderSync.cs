@@ -1191,6 +1191,13 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public bool LeftWhenIdle => _leftWhenIdle;
 
+    /// <summary>
+    /// Whether a change here is kept back from the engine for now (a batch on its way through, or a file kept back to be
+    /// judged): the engine's own counts know nothing of it, and it would go idle with the change not synced. Not "up to
+    /// date" meanwhile; an archive's update did end, and was dated, without it (review of 01a6a8d, finding 4).
+    /// </summary>
+    public bool HoldsChangesBack => Volatile.Read(ref _lateAdoption)?.HoldsChangesIn(null) == true;
+
     /// <summary>Raised when <see cref="LeftWhenIdle"/> has been found out.</summary>
     public event EventHandler? LeftWhenIdleChanged;
 
