@@ -402,12 +402,23 @@ public sealed class MountedRenameTests : OnDemandAttackTestsBase
         await service.KeepDamagedFileAsync(folder.Id, service.GetState().DamagedFiles![0].Path, Ct);
         await using var web = await Drive.SignInAsync();
         var readBack = Drive.Folder.Combine("read-back.txt");
-        await Drive.WaitUntilAsync(
+                await Drive.WaitUntilAsync(
             async () =>
             {
                 var file = Assert.Single(await service.ListDriveAsync(folder.RemoteFolderId, Ct));
                 File.Delete(readBack);
-                await web.Browser.DownloadAsync(file.Id, readBack, null, Ct);
+                try
+                {
+                    await web.Browser.DownloadAsync(file.Id, readBack, null, Ct);
+                }
+                catch (Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException ex) when (ex.ErrorCode == Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.MetadataMismatch)
+                {
+                    // The edit went up between the download's look at the file and its opening of it, and Proton's code
+                    // refused the version that had just stopped being the newest: what is waited for came, so look
+                    // again. Taken for a failure of the test, on a busy lab machine (p330-2, 19 December).
+                    return false;
+                }
+
                 return await File.ReadAllTextAsync(readBack, Ct) == "edit";
             },
             "the edit on the Drive");

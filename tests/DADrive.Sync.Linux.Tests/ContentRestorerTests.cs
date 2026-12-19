@@ -192,13 +192,7 @@ public sealed class ContentRestorerTests : IDisposable
             // Another program appends to the file: its open waits for the lease.
             appender = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added by a program\n' >> \"$1\"", "sh", path]));
             // Waited for until it is in its open of the file (openat, 257 on x86-64), held there by the lease.
-            var waited = System.Diagnostics.Stopwatch.StartNew();
-            while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
-            {
-                Thread.Sleep(20);
-            }
-
-            Assert.True(InOpen(appender.Id), "the program held in its open of the file");
+            Assert.True(SeenWithin(appender!, program => InOpen(program.Id)), "the program held in its open of the file");
         }));
 
         Assert.Contains("A program opened the file", refused.Message, StringComparison.Ordinal);
@@ -226,13 +220,7 @@ public sealed class ContentRestorerTests : IDisposable
         var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
         {
             appender = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "printf 'added' >> \"$1\"", "sh", path]));
-            var waited = System.Diagnostics.Stopwatch.StartNew();
-            while (!appender!.HasExited && !InOpen(appender.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
-            {
-                Thread.Sleep(20);
-            }
-
-            Assert.True(InOpen(appender.Id), "the program held in its open of the file");
+            Assert.True(SeenWithin(appender!, program => InOpen(program.Id)), "the program held in its open of the file");
         }));
 
         Assert.Contains("DA Drive stopped", refused.Message, StringComparison.Ordinal);
@@ -268,13 +256,13 @@ public sealed class ContentRestorerTests : IDisposable
         {
             // The shell opens the file itself, to read, so that it is the one held in its open.
             reader = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "exec 3<\"$1\"; cat <&3 > \"$2\"", "sh", path, read]));
-            var waited = System.Diagnostics.Stopwatch.StartNew();
-            while (!reader!.HasExited && !InOpen(reader.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
+            if (!SeenWithin(reader!, program => InOpen(program.Id)))
             {
-                Thread.Sleep(20);
+                var exited = reader.HasExited;
+                var bytes = File.Exists(read) ? File.ReadAllBytes(read) : [];
+                var what = bytes.Length == 0 ? "nothing" : $"{bytes.Length} bytes, {bytes.Count(b => b == (byte)'x')} damaged and {bytes.Count(b => b == (byte)'D')} the Drive's";
+                Assert.Fail($"the program was not held in its open of the file: exited {exited}{(exited ? $" with {reader.ExitCode}" : "")}, read {what}, lease {LeaseOf(path)}");
             }
-
-            Assert.True(InOpen(reader.Id), "the program held in its open of the file");
         });
 
         Assert.True(reader!.WaitForExit(TimeSpan.FromSeconds(30)));
@@ -301,13 +289,7 @@ public sealed class ContentRestorerTests : IDisposable
             BeforeMove = () =>
             {
                 looker = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "exec 3<\"$1\"; sleep 0.5", "sh", path]));
-                var waited = System.Diagnostics.Stopwatch.StartNew();
-                while (!looker!.HasExited && !HasOpen(looker.Id, path) && waited.Elapsed < TimeSpan.FromSeconds(10))
-                {
-                    Thread.Sleep(20);
-                }
-
-                Assert.True(HasOpen(looker.Id, path), "the program has the file open");
+                Assert.True(SeenWithin(looker!, program => HasOpen(program.Id, path)), "the program has the file open");
             },
         };
 
@@ -353,6 +335,36 @@ public sealed class ContentRestorerTests : IDisposable
         {
             return false;
         }
+    }
+
+        /// <summary>
+    /// Whether <paramref name="program"/> is seen as <paramref name="seen"/> says within ten seconds, while it runs. What
+    /// was seen is the answer, not a second look: asked again a moment later, the system can say "running" of a program
+    /// asleep in its open, as it wakes to look at the lease again. A reader held in its open, breaking the lease, was
+    /// taken for one not held that way (once in 30 runs of this suite, six at once, on Fedora; release run of 19 December).
+    /// </summary>
+    private static bool SeenWithin(System.Diagnostics.Process program, Func<System.Diagnostics.Process, bool> seen)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!program.HasExited && waited.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            if (seen(program))
+            {
+                return true;
+            }
+
+            Thread.Sleep(20);
+        }
+
+        return false;
+    }
+
+    /// <summary>What lease another process sees on the file, from /proc/locks: for a failure's message.</summary>
+    private static string LeaseOf(string path)
+    {
+        var inode = new FileInfo(path).Exists ? TestFolder.IdOf(path) : -1;
+        var lines = File.ReadAllLines("/proc/locks").Where(l => l.Contains("LEASE", StringComparison.Ordinal) && l.Contains($":{inode} ", StringComparison.Ordinal)).ToList();
+        return lines.Count == 0 ? "none" : string.Join(" | ", lines);
     }
 
     private static bool InOpen(int pid)

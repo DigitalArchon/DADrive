@@ -481,15 +481,16 @@ public sealed class IntegrityTests : IDisposable
     {
         _drive.Integrity = Quick();
         {
-            var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (3 * 4 * 1024 * 1024) + 1000));
+                        var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (4 * 4 * 1024 * 1024) + 1000));
             await using var _ = service;
-            // The gaps between blocks below (1.5 s) leave 2.5 s to spare under this limit: at 2 s against 3 s, a busy lab
-            // machine stretched a gap past it once (8 December, Omarchy), and the restore that kept going was given up.
-            // The limit counts from the restore's start, through the lookup on the Drive and the download's first
-            // requests: the first block comes at once, so they have all of it. Held for one gap too, they had 2.5 s,
-            // which a lab machine running five suites at once went past (19 December, Omarchy; brought about on purpose
-            // by holding one of those requests 2.6 s).
-            service.RestoreStallLimit = TimeSpan.FromSeconds(4);
+            // Proton's SDK asks for all five blocks at once, and the stand-in answers them 2 s apart, so whatever stretches
+            // a gap past this limit is on DA Drive's side: the lookup on the Drive and the first block's request at the
+            // start (the limit counts from the restore's start, and the first block comes at once), or decrypting,
+            // checking and writing a block. A lab machine running five suites at once took more than 2.5 s for one of
+            // those three times (8 December and 19 December, Omarchy; 19 December again, Ubuntu, after its margin went
+            // from 2.5 s to all of the limit at the start). The limit and the gaps are in proportion again: 4 s to spare
+            // at every gap, all 6 s at the start, and the download as a whole (8 s) still longer than the limit.
+            service.RestoreStallLimit = TimeSpan.FromSeconds(6);
             var film = Path.Combine(local, "Film.mkv");
             var damaged = await DamageAsync(service, film);
             var folderId = Assert.Single(service.GetState().Folders).Id;
@@ -503,10 +504,11 @@ public sealed class IntegrityTests : IDisposable
             Assert.Equal(damaged, await File.ReadAllBytesAsync(film, Ct));
             Assert.False(Assert.Single(service.GetState().DamagedFiles!).Restoring);
 
-            // Each block slower than the one before, all of it longer than the limit, but something comes all the time.
-            _drive.Proton.DelayFor = path => blobs.FindIndex(b => path.EndsWith("/" + b, StringComparison.Ordinal)) is var i and >= 0 ? TimeSpan.FromSeconds(1.5 * i) : TimeSpan.Zero;
+                        // Each block slower than the one before, all of it longer than the limit, but something comes all the time.
+            _drive.Proton.DelayFor = path => blobs.FindIndex(b => path.EndsWith("/" + b, StringComparison.Ordinal)) is var i and >= 0 ? TimeSpan.FromSeconds(2 * i) : TimeSpan.Zero;
+            var took = System.Diagnostics.Stopwatch.StartNew();
             var restored = await RestoreAsync(service, folderId, film);
-            Assert.True(restored.Status == ActivityStatus.Done, $"{restored.Status}: {restored.Error}");
+            Assert.True(restored.Status == ActivityStatus.Done, $"{restored.Status} after {took.Elapsed.TotalSeconds:F1} s (about 6 s: no block came in time; more: a gap after one): {restored.Error}");
             Assert.Equal(_contents["Film.mkv"], await File.ReadAllBytesAsync(film, Ct));
             Assert.Empty(service.GetState().DamagedFiles ?? []);
         }
