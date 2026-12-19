@@ -746,7 +746,11 @@ public sealed class OnDemandFolderTests : IDisposable
         var shown = _drive.Folder.Combine("Drive");
         var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
         var store = _drive.Paths.OnDemandStoreOf(added.Id);
-        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "second.txt")), "mounted");
+        // Both shown: the engine makes the two placeholders one by one, in no set order (on a loaded Fedora VM the
+        // second was there and the first not yet, 19 December).
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "first.txt")) && File.Exists(Path.Combine(shown, "second.txt")),
+            "mounted");
         Assert.Equal("read before signing out", await File.ReadAllTextAsync(Path.Combine(shown, "first.txt"), Ct));
         Assert.True(service.ContentRecordsOf(added.Id)!.TryGet(TestFolder.IdOf(Path.Combine(store, "first.txt")), out _));
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
