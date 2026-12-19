@@ -2902,6 +2902,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private bool IsIncomplete(int folderId) =>
         NeedsListing(folderId)
+        || HoldsArchiveChange(folderId)
         || _failing.Describe(folderId) is not null
         || WaitingForWritersIn(folderId) is not null
         || _listingFailures.Any(f => f.Key.FolderId == folderId && ShowListingFailure(folderId, f.Value.Since))
@@ -7083,12 +7084,28 @@ public sealed partial class DADriveService : IAsyncDisposable
     private bool ShowListingFailure(int folderId, DateTime since) =>
         DateTime.UtcNow - since >= ListingFailureShownAfter || _folders.Folders.Any(f => f.Id == folderId && f.Archive is not null);
 
+    /// <summary>
+    /// Whether an archive has a change to its copy on the Drive held by change records (made on the web, a phone, or by
+    /// the server, and recorded by no DA Drive): its update does not end, however long the change has been held. Past
+    /// the first moments a held change no longer kept a folder from being "up to date" (it is shown for the user on the
+    /// Account page), so an archive's update ended and was dated with its copy on the Drive not as the folder is
+    /// (review of 01a6a8d, finding 5). Called under the lock.
+    /// </summary>
+    private bool HoldsArchiveChange(int folderId) =>
+        _records is { } records && _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.Archive is not null
+        && records.Held.Any(h => h.FolderId == folderId);
+
     private string? NotSyncedIn(int folderId)
     {
         var parts = new List<string>();
         if (NeedsListing(folderId))
         {
             parts.Add("A change accepted by change records has not reached this folder. Choose Compare with the Drive to check the folder again.");
+        }
+
+        if (HoldsArchiveChange(folderId))
+        {
+            parts.Add("A change to the archive's copy on the Drive, made in Proton's web app, on a phone or by the server, is held by change records (the Account page names it), and an archive never takes changes from the Drive. The update ends once the change is undone on the Drive (the Drive page shows it).");
         }
 
         if (_trashProblems.TryGetValue(folderId, out var trashProblem))

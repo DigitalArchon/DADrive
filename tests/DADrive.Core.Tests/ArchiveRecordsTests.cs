@@ -69,4 +69,40 @@ public sealed class ArchiveRecordsTests : EncryptedFolderSyncBase
         a.ConfirmFolderRemoval(asked.RemoteFolderId);
         await A.WaitUntilAsync(() => Card(a).Paused, "update can finish after asking again through service");
     }
+
+    /// <summary>
+    /// Review of 01a6a8d, finding 5: with change records on, a file removed from the archive's copy on the Drive (in the
+    /// web app) was held by the records, so the engine never saw it and refused nothing; past the grace a held change no
+    /// longer counted, and the update ended and was dated with the Drive's copy short of the file. It does not end, and
+    /// the card says why.
+    /// </summary>
+    [Fact]
+    public async Task A_change_to_the_archives_copy_held_by_change_records_keeps_its_update_from_ending()
+    {
+        await using var a = await A.StartServiceAsync();
+        await a.CreateCodeAsync(Ct);
+        await a.StartRecordsAsync(Ct);
+        await A.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "started records");
+        var local = Directory.CreateDirectory(A.Folder.Combine("source")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "kept.txt"), "kept");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "notes");
+        var card = await a.ArchiveFolderAsync(new ArchiveRequest(local, "Box", ArchiveEncryption.None), Ct);
+        await A.WaitUntilAsync(() => Card(a) is { Paused: true, Archive.DoneUtc: not null }, "archived");
+        var done = Card(a).Archive!.DoneUtc;
+
+        await using (var web = await Web.SignInAsync())
+        {
+            var notes = (await web.Browser.ListAsync(card.RemoteFolderId, Ct)).Single(i => i.Name == "notes.txt");
+            await web.Browser.TrashAsync(notes.Id, Ct);
+        }
+
+        await a.UpdateArchiveAsync(card.Id, null, false, Ct);
+        await A.WaitUntilAsync(
+            () => Card(a) is { Status: FolderStatus.Incomplete, NotSynced: { } why } && why.Contains("held by change records", StringComparison.Ordinal),
+            () => $"the card saying why the update does not end: {Card(a)}");
+        Assert.Contains(a.GetState().Records!.HeldChanges, h => h.Name == "notes.txt");
+        Assert.False(Card(a).Paused);
+        Assert.Equal(done, Card(a).Archive!.DoneUtc);
+        Assert.True(File.Exists(Path.Combine(local, "notes.txt")));
+    }
 }
