@@ -363,6 +363,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private readonly Dictionary<int, Task> _restoresLetGo = [];
 
+    /// <summary>Whether a file, by ID, is held as damaged in a folder (found so, or saved over while held).</summary>
+    private bool IsHeldAsDamaged(int folderId, long fileId)
+    {
+        lock (_lock)
+        {
+            return _damaged.Any(d => d.Key.FolderId == folderId && (d.Key.FileId == fileId || d.Value.SavedOverBy == fileId));
+        }
+    }
+
     /// <summary>Files being put back from the Drive, by folder and file ID: the damage check does not open them meanwhile.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(int FolderId, long FileId), byte> _leftAlone = new();
 
@@ -4822,6 +4831,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     {
                         Exclude = ExclusionsOf(folder),
                         LeftAlone = fileId => !_leftAlone.IsEmpty && _leftAlone.ContainsKey((folder.Id, fileId)),
+                        HeldAsDamaged = fileId => IsHeldAsDamaged(folder.Id, fileId),
                         Progressed = OnChanged,
                         Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
                         ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,

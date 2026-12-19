@@ -705,6 +705,15 @@ internal sealed class IntegrityCheck(
     /// </summary>
     public Func<long, bool>? LeftAlone { get; init; }
 
+    /// <summary>
+    /// Whether a file, by ID, is held as damaged: its record is what it held when last synced, and the Drive's copy is
+    /// checked against it when the file is put back, so it is not made anew from what the file holds now, whatever was
+    /// written into it since (a restore stopped part-way left it partly the Drive's copy, with a new time, and the next
+    /// pass took that for an edit and recorded it: Restore was then refused, as if the Drive's copy were another version:
+    /// review of 01a6a8d, finding 9).
+    /// </summary>
+    public Func<long, bool>? HeldAsDamaged { get; init; }
+
     /// <summary>Checks one file; false if it could not be looked at.</summary>
     private bool Check(string path, CancellationToken cancellationToken)
     {
@@ -746,7 +755,13 @@ internal sealed class IntegrityCheck(
         }
 
         var hashes = reading.Hashes!;
-        if (!records.TryGet(stat.Id, out var record) || !Same(record, stat))
+        var recorded = records.TryGet(stat.Id, out var record);
+        if (recorded && !Same(record, stat) && HeldAsDamaged?.Invoke(stat.Id) == true)
+        {
+            return true;
+        }
+
+        if (!recorded || !Same(record, stat))
         {
             // No record yet, or an edit since the last one (which the engine uploads as usual): this is now the record.
             records.Baseline(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);

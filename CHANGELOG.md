@@ -192,6 +192,9 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   on the Drive had been changed when it had not; a sync folder brought the older version or name back for a while.
   Such a report is now taken as the change left the file, and anything else it says (a rename made on another
   computer, say) is kept.
+- **A restore stopped part-way could close Restore for that file.** The damage check took what the file held then
+  for an edit and recorded it, and Restore was refused, the Drive's copy not matching the new record. A file held as
+  damaged keeps the record of what it held when last synced.
 - **Restore from Drive could write over a program's save.** A file a program had open, or opened while the Drive's
   copy was being written into it, was written into all the same, and what the program saved could be lost or
   mixed with the Drive's copy. A file a program has open is now refused (close it, then choose again), and so is

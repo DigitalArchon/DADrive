@@ -62,6 +62,49 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         Assert.Equal(finished, records.LastPassFinishedUtc);
     }
 
+    /// <summary>
+    /// Review of 01a6a8d, finding 9: a restore stopped part-way left a damaged file partly the Drive's copy, with a new
+    /// time; the next pass took that for an edit and recorded what the file held then, and Restore was refused, the
+    /// Drive's copy not matching the new record. A file held as damaged keeps its record; any other file changed since
+    /// is recorded anew, as ever.
+    /// </summary>
+    [Fact]
+    public async Task A_file_held_as_damaged_keeps_its_record_whatever_is_written_into_it_since()
+    {
+        Files("a", 2);
+        var held = Path.Combine(Root, "a", "file 00.txt");
+        var other = Path.Combine(Root, "a", "file 01.txt");
+        var heldId = TestFolder.IdOf(held);
+        _check = new IntegrityCheck(
+            Root,
+            _records,
+            new IntegrityCheckOptions { StartDelay = TimeSpan.FromHours(1), Interval = TimeSpan.FromDays(30), Recheck = TimeSpan.FromHours(1), BytesPerSecond = 0, OnBattery = () => false },
+            () => false,
+            _ => { },
+            NullLogger.Instance,
+            rootId: TestFolder.IdOf(Root))
+        {
+            HeldAsDamaged = id => id == heldId,
+        };
+        _check.Start();
+        _check.CheckNow();
+        await UntilAsync(() => _records.Count == 2 && _records.LastPassFinishedUtc is not null && !_check.Checking, "the first pass");
+        Assert.True(_records.TryGet(heldId, out var before));
+        Assert.True(_records.TryGet(TestFolder.IdOf(other), out var otherBefore));
+
+        await File.WriteAllTextAsync(held, "partly the Drive's copy, written since", Ct);
+        await File.WriteAllTextAsync(other, "an edit, written since", Ct);
+        var first = _records.LastPassFinishedUtc;
+        _check.CheckNow();
+        await UntilAsync(() => _records.LastPassFinishedUtc != first && !_check.Checking, "the second pass");
+
+        Assert.True(_records.TryGet(heldId, out var after));
+        Assert.Equal(before.Sha256, after.Sha256);
+        Assert.Equal(before.Size, after.Size);
+        Assert.True(_records.TryGet(TestFolder.IdOf(other), out var otherAfter));
+        Assert.NotEqual(otherBefore.Sha256, otherAfter.Sha256);
+    }
+
     [Fact]
     public async Task A_check_asked_for_starts_at_once_reads_at_full_speed_and_finds_damage()
     {
