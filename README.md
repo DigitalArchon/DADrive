@@ -7,7 +7,8 @@
 > are trademarks of Proton AG.
 
 > **Status: public beta (1.3.0-beta.1).** It runs, its tests pass on six Linux machines, and
-> it has synced two real Proton accounts on three of them, but it has no track record yet.
+> it has been tried on two real Proton accounts (one of them synced on three computers together),
+> but it has no track record yet.
 > Use it with files you also keep elsewhere, and not yet with an account that holds data you
 > cannot afford to lose.
 
@@ -17,7 +18,10 @@ DA Drive comes as one x86-64 AppImage, with a `.sha256` file beside it. Download
 this repository's **Releases** page. It needs a Linux desktop on x86-64; for a Proton account
 also a keyring (GNOME Keyring or KDE Wallet; the Test Drive needs none), and sync folders must
 be on ext4 or btrfs. In the folder holding both files, run the following in a terminal. Proceed
-only if the checksum command prints `OK`.
+only if the checksum command prints `OK`. Releases are not signed yet, and the `.sha256` comes from
+the same page as the AppImage, so it shows only that the download is whole; rebuilding the release
+from its tag (see [The AppImage](#the-appimage)) is what shows the file is the one its source
+makes.
 
 ```sh
 image=DADrive-1.3.0-beta.1-x86_64.AppImage
@@ -116,9 +120,10 @@ your computer before Proton's own encryption is applied, so not even a server th
 password can read them. On your computers it is an ordinary sync folder with plain files.
 `dadrive decrypt` opens a download of such a folder with your code and the folder's header
 file (which is in the download). Beyond the automatic tests, which use a stand-in for
-Proton's servers, it has been run on a real account: from one computer, and with a second
-computer receiving a folder the first had uploaded. The manual says what that covered, what it
-did not, and what to try first on your own.
+Proton's servers, it has been run on a real account: three computers synced one encrypted
+folder together, and for 1.3 two computers each synced a 967 MB one.
+[docs/beta-testing.md](docs/beta-testing.md) says what that covered and what it did not, and
+the manual what to try first on your own.
 
 Some of this is still in progress, and some of it no client can do. The
 [manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
@@ -140,6 +145,8 @@ somewhere DA Drive does not sync, and try it on files you can afford to lose fir
   versions given back, what was trashed brought back, what was made since moved to Proton's
   trash. You see what it would do first, and nothing is deleted for good. Or a copy of the
   folder as it was can be made in another folder, leaving the Drive and the folder as they are.
+  Without the Drive history, a copy of a Drive folder as it was can still be made from the
+  versions and trash Proton keeps, on any computer signed in to your account.
 
 **It notices silent corruption.** ext4, the usual Linux file system, keeps no checksums of
 file contents: a file can rot on disk without its size or date changing, and the next edit
@@ -153,10 +160,12 @@ edited it holds the file and offers to restore the good copy from your Drive.
 - You sign in on Proton's own page in your browser; DA Drive never sees your password, and
   gets a session of its own. That page is Proton's code, as at any sign-in on the web (see
   [above](#against-proton-itself-end-to-end-encryption-means-little)).
-- The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
-  with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
-  fallback, and without a keyring DA Drive does not sign in. The rest (the sync engine's records, with file names, as the files themselves are
-  not encrypted either) is kept in folders only your user account can open.
+- The session, your keys, the checksums of your files and the Drive history are encrypted on
+  disk, with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
+  fallback, and without a keyring DA Drive does not sign in. The rest is not encrypted, as the
+  synced files themselves are not: the sync engine's records (with file names), what is held for
+  your answer (with the names concerned), the settings and the list of sync folders. It is kept
+  in folders only your user account can open.
 - The log names no files and not your account.
 
 **You can check the app itself.** It is open source (GPLv3), built on Proton's own sync
@@ -187,8 +196,9 @@ Not there yet: long runs on real accounts. The
 [manual](MANUAL.md#what-is-not-done-yet) says what is planned and what is not, and
 [docs/roadmap.md](docs/roadmap.md) how it is to be built.
 
-To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
-records in folders of its own, `dadrive-test`, apart from a real setup's):
+To try the app from source on the stand-in Drive (nothing leaves the computer; it keeps its
+settings and records in folders of its own, `dadrive-test`, apart from a real setup's), first
+fetch and build Proton's code as [Building and testing](#building-and-testing) says, then:
 
 ```
 out=$(mktemp -d)    # a folder of your own: another user could make /tmp/dadrive first
@@ -220,22 +230,25 @@ Linux parts (the file layer, change watching, keyring storage, sign-in and the u
 interface) and the checks described above.
 
 Proton's sources are used at pinned commits with patches kept in `build/patches`. Each one
-says what it changes and why. Every script here that builds (`build/build-upstream.sh`,
+says what it changes and why. Each script that builds DA Drive (`build/build-upstream.sh`,
 `build/build-appimage.sh`, `build/publish-dev.sh` and `tests/run-all.sh`) first checks that
 `./upstream` holds exactly the pinned commits with every patch applied, and nothing else
 (`build/check-upstream.sh`), so none of them can leave out a security fix unseen. A plain
-`dotnet build` or `dotnet test` does not check: after pulling, run `build/fetch-upstream.sh`
-(or the check) before either. The AppImage's About page shows a digest of
-the pins, the patches and the Rust crates' lock, which anyone can work out from the
+`dotnet build` or `dotnet test` does not check, and uses Proton's SDK and DA Drive's Rust
+parts as they were last built: after pulling, run `build/fetch-upstream.sh` and
+`build/build-upstream.sh` before either. The AppImage's About page shows a digest of
+the pins, the patches and the lock of Proton's Rust crate, which anyone can work out from the
 repository and compare. The [upstream maintenance plan](docs/upstream-maintenance-plan.md)
 records how to port these patches across Proton releases and verify the resulting client.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>` in the form Proton gives:
 1.3.0-beta.1 sends `external-drive-dadrive@1.3.0-beta+1`, and a stable release
-`external-drive-dadrive@<version>-stable`. Besides the work itself, the only
+`external-drive-dadrive@<version>-stable`. Besides the work itself, the most frequent
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
-seconds or so, one request for all the sync folders on the Drive.
+seconds or so, one request for all the sync folders on the Drive. The others are slower (every
+ten minutes or more); the manual's [Privacy](MANUAL.md#what-da-drive-sends) section lists them
+all.
 
 ## Building and testing
 
@@ -252,7 +265,7 @@ telemetry is kept out of the build itself.
 
 ```
 build/fetch-upstream.sh    # fetch Proton's sources at the pinned commits into ./upstream
-build/build-upstream.sh    # build the crypto library, the SDK and the engine
+build/build-upstream.sh    # build the crypto library, the SDK, the engine and DA Drive's Rust parts
 ./.dotnet/dotnet test --project tests/DADrive.Sync.Linux.Tests/DADrive.Sync.Linux.Tests.csproj   # the file layer
 ./.dotnet/dotnet test --project tests/DADrive.Sync.EngineTests/DADrive.Sync.EngineTests.csproj   # the engine on top of it
 ./.dotnet/dotnet test --project tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests.csproj   # the secrets store
@@ -289,8 +302,9 @@ What a build can reach in the builder, and what it cannot:
 
 - **The project is read-only but for what a step writes.** The step that downloads can write
   only `build/cache`. The step that compiles can write only Proton's checkouts (`upstream/`),
-  the `bin/` and `obj/` folders of the projects, and the two folders of downloaded packages
-  (`build/cache/nuget-packages`, `build/cache/cargo-registry`). Neither can change a script,
+  the `bin/` and `obj/` folders of the projects, the `target/` folders of DA Drive's Rust parts,
+  and the two folders of downloaded packages (`build/cache/nuget-packages`,
+  `build/cache/cargo-registry`). Neither can change a script,
   a source file of DA Drive, or the history of the clone or of Proton's checkouts.
 - **The builder's home folder is new for every step.** Nothing a compile step leaves there
   (a setting for MSBuild, cargo, curl or git) is there when a later step has the network.
@@ -306,8 +320,8 @@ What a build can reach in the builder, and what it cannot:
   (`archive/`, `.claude/`), local secrets (`.env`, keys) and the like. Each is covered by an
   empty folder or an empty file, so its name is still there. **Not hidden** are the clone's
   own `.git` (read-only; it holds the remotes' addresses, with a token if one is written into
-  an address, and anything stashed), `upstream/`, `build/cache` and the projects' `bin/` and
-  `obj/`.
+  an address, and anything stashed), `upstream/`, `build/cache` and the projects' `bin/`,
+  `obj/` and `target/`.
 - **What a build leaves in the folders it writes stays on this machine.** If it leaves a
   `.git` there, the build fails and names it: git would take settings from it, and a setting
   can name a program to run. Other files are not looked at. A file such as
@@ -330,7 +344,9 @@ file, as it is on disk; the clone's own index and settings are not asked.
 builder made again from the pins, and compares.
 
 Every download has a hard time limit and a fixed number of attempts, and Ctrl-C ends a build
-within seconds, the container with it.
+within seconds, the container with it. (A maintainer remaking the lock files of Proton's
+projects, with `DADRIVE_UPDATE_LOCKS=1`, gives the compile step the network and lets it write
+`build/nuget-locks`; no release is built that way.)
 
 To check a release, build its tag and compare the result's SHA-256 with the release's
 `.sha256`:
@@ -363,7 +379,8 @@ That needs:
 
 NuGet's check for security advisories is off in these builds: an advisory published after a
 release would otherwise stop anyone rebuilding it. `build/audit-packages.sh` looks for
-advisories against the pinned packages (with the network, after a build).
+advisories against the pinned NuGet packages (with the network, after a build); nothing checks
+the Rust crates for advisories yet.
 
 Inside the AppImage, the background service is started through the
 AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
@@ -404,13 +421,16 @@ It builds on other people's work, each under its own licence:
   Drive SDK (MIT) and Proton's cryptography library (MIT), all © Proton AG. The files in
   `build/patches` are changes to that code and carry lines of it; each is under the licence of
   the file it changes.
-- **Public links and sharing** (`src/DADrive.Core/Backend/ProtonAccount/ProtonDriveSharing*.cs`)
-  follow the way Proton's JavaScript SDK does them (MIT, © Proton AG).
+- **Sharing, public links, Photos, the trash and Docs** (`ProtonDriveSharing*.cs`,
+  `ProtonPublicLink.cs`, `ProtonPhotos.cs`, `ProtonDriveTrash.cs`, `ProtonDocuments.cs` and
+  `ProtonDocsReader.cs` in `src/DADrive.Core/Backend/ProtonAccount`) follow the way Proton's
+  JavaScript SDK does them (MIT, © Proton AG).
 - **Reading Proton Docs** (`src/dadrive-docs`, Rust: a library, and a program that puts a
   document together in a process of its own) uses [yrs](https://github.com/y-crdt/y-crdt)
   (MIT), the Rust implementation of Yjs, and the RustCrypto crates for AES-GCM and HKDF (MIT or
-  Apache-2.0), at the versions its `Cargo.lock` pins by checksum. Its Markdown follows the
-  export of Lexical (MIT, © Meta Platforms) with Proton's transformers.
+  Apache-2.0), at the versions its `Cargo.lock` pins by checksum. Writing a Doc as Markdown
+  (`src/DADrive.Core/Docs/DocsMarkdown.cs`) follows the Markdown export of Lexical (MIT, © Meta
+  Platforms) with the transformers Proton's editor adds.
 - **The mount of folders with files on demand** (`src/dadrive-mount`, Rust) uses
   [fuser](https://github.com/cberner/fuser) (MIT) and the crates its `Cargo.lock` pins by checksum.
   Parts of it follow [kosidhar/proton-drive-linux](https://github.com/kosidhar/proton-drive-linux)
@@ -420,5 +440,5 @@ It builds on other people's work, each under its own licence:
 - **`third-party/`** holds the sources of two MIT libraries compiled into DA Drive, with their
   licences: Konscious.Security.Cryptography (Argon2id) and zxcvbn-cs (the strength estimate
   and its word lists). `third-party/SOURCES.md` says where each came from.
-- The AppImage carries all of these licences, and those of the .NET packages it includes, under
-  `usr/share/doc/dadrive`.
+- The AppImage carries the licences of Proton's code, of `third-party/`, of kosidhar's project
+  and of every Rust crate and .NET package it includes, under `usr/share/doc/dadrive`.
