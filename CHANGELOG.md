@@ -207,8 +207,10 @@ the 1.3 AppImage. A computer left on 1.2.0-beta.1 misses every fix below.
   copy was being written into it, was written into all the same, and what the program saved could be lost or
   mixed with the Drive's copy. A file a program has open is now refused (close it, then choose again), and so is
   one DA Drive cannot keep other programs out of while it writes (another user's file, or one on a disk without
-  leases: download the Drive's copy from the Drive page instead). A program that opens the file meanwhile waits,
-  and DA Drive stops writing at once; the file then stays held, as it may hold what that program wrote.
+  leases: download the Drive's copy from the Drive page instead). A program that opens the file to write meanwhile
+  waits, and DA Drive stops writing at once; the file then stays held, as it may hold what that program wrote. One
+  that only reads it (GNOME's file indexer opens a file that changes) waits until the Drive's copy is in: tried on a
+  GNOME desktop, it had stopped every restore of a large file.
 - **A new version from the Drive dropped the file's access control list (ACL).** The new version kept the file's
   permissions but not its ACL, so the users named in the ACL lost their access, and the file's group was given the
   most the ACL had allowed anyone in it. The ACL is now kept. And the new version is written for you alone until it

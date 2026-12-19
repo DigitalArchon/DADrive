@@ -13,6 +13,13 @@ internal static class ContentRestorer
     internal sealed class RefusedException(string message) : IOException(message);
 
     private const int ChunkSize = 1 << 20;
+
+    /// <summary>
+    /// How long a lease is asked for again while something has the file open: a file indexer or a file manager opens a
+    /// file that has just changed, for a moment (GNOME's localsearch did, live on Fedora, 19 December). One that keeps it
+    /// open longer is a program the user has it open in.
+    /// </summary>
+    private static readonly TimeSpan LeaseRetryFor = TimeSpan.FromSeconds(3);
     private const int PieceSize = 4096;
 
     /// <summary>
@@ -66,13 +73,13 @@ internal static class ContentRestorer
         // kernel grants only while no other program has the file open, and breaks when one tries to, making it wait (up
         // to the system's lease-break-time, 45 seconds by default). A program that wrote into the file while the Drive's
         // copy went in lost what it wrote, under the Drive's copy, and the check of the content found nothing amiss, so
-        // the hold was lifted without a word (review of 2e7d00a, finding 1). Asked for once before anything is done: a
-        // file a program has open, or one no lease can be had on, is refused with nothing changed (review of c844157,
-        // finding 1). Let go of again for the copy to the Trash, which takes long on the failing disk a restore is for:
-        // any look at the file meanwhile (DA Drive's own damage check, a file manager's) would break it, and a save
-        // meanwhile is seen by the file's change time below.
+        // the hold was lifted without a word (review of 2e7d00a, finding 1). Asked for before anything is done: a file a
+        // program has open (past the moment a file indexer takes), or one no lease can be had on, is refused with nothing
+        // changed (review of c844157, finding 1). Let go of again for the copy to the Trash, which takes long on the
+        // failing disk a restore is for: any look at the file meanwhile (DA Drive's own damage check, a file manager's)
+        // would break it, and a save meanwhile is seen by the file's change time below.
         var take = takeLease ?? TakeWriteLease;
-        var asked = take(targetFd.Value);
+        var asked = TakeWithin(take, targetFd.Value);
         if (asked == false)
         {
             throw new RefusedException("A program has the file open, so the Drive's copy was not put into it: what the program writes would have been lost. Nothing was changed. Close the file there, then choose again.");
@@ -123,7 +130,7 @@ internal static class ContentRestorer
             throw;
         }
 
-        if (take(targetFd.Value) != true)
+        if (TakeWithin(take, targetFd.Value) != true)
         {
             throw new RefusedException("A program opened the file while its damaged version was copied to the Trash, so nothing was put into it. Its damaged version is in the Trash. Choose again once the program is done with the file.");
         }
@@ -138,8 +145,12 @@ internal static class ContentRestorer
             }
 
             // Into the same file: written whole from the start, cut to length, flushed to disk, given its time. A program
-            // that tries to open the file meanwhile stops the writing before the next piece: it waits for the lease, or
-            // (past the system's wait) went on and may write. The file stays held, to be looked at.
+            // that opens the file to write into it (or to cut it) meanwhile stops the writing before the next piece: it
+            // waits for the lease, or (past the system's wait) went on and may write. The file stays held, to be looked
+            // at. One that opens it only to read waits until the Drive's copy is in: a file indexer opens a file that
+            // changes, and stopped every restore of a large file on a GNOME desktop (live on Fedora, 19 December, review
+            // of 01a6a8d, finding 10). Past the system's wait it is let in and reads what is there so far, which harms
+            // nothing; a program that then opens the file to write still stops the writing.
             const string BrokenWhileWriting = "A program opened the file while the Drive's copy was being put into it, so DA Drive stopped: the file may be partly the Drive's copy, and hold what that program wrote. Its damaged version is in the Trash; look at the file, then choose again.";
             using (var source = File.OpenRead(goodContent))
             {
@@ -148,7 +159,7 @@ internal static class ContentRestorer
                 int read;
                 while ((read = source.Read(buffer)) > 0)
                 {
-                    ThrowIfLeaseBroken(targetFd, BrokenWhileWriting);
+                    ThrowIfWriterCame(targetFd, BrokenWhileWriting);
                     RandomAccess.Write(target, buffer.AsSpan(0, read), offset);
                     offset += read;
                     if (whileWriting is { } hook)
@@ -158,7 +169,7 @@ internal static class ContentRestorer
                     }
                 }
 
-                ThrowIfLeaseBroken(targetFd, BrokenWhileWriting);
+                ThrowIfWriterCame(targetFd, BrokenWhileWriting);
                 RandomAccess.SetLength(target, offset);
             }
 
@@ -172,7 +183,7 @@ internal static class ContentRestorer
                 throw new RefusedException("Something else wrote to the file while the Drive's copy was being put into it, so it is neither. Its damaged version is in the Trash; look at the file, then choose again.");
             }
 
-            ThrowIfLeaseBroken(targetFd, BrokenWhileWriting);
+            ThrowIfWriterCame(targetFd, BrokenWhileWriting);
 
             return unreadable;
         }
@@ -182,13 +193,34 @@ internal static class ContentRestorer
         }
     }
 
-    /// <summary>Refuses, with <paramref name="message"/>, once a program has tried to open the file.</summary>
-    private static void ThrowIfLeaseBroken(SafeFd file, string message)
+    /// <summary>
+    /// Refuses, with <paramref name="message"/>, once a program has tried to open the file to write into it or cut it.
+    /// While a lease is being broken the kernel says what it is to become: a read lease for a program that only reads,
+    /// none for one that writes (and a writer coming after a reader turns the one into the other).
+    /// </summary>
+    private static void ThrowIfWriterCame(SafeFd file, string message)
     {
-        if (!StillLeased(file))
+        if (Libc.Fcntl(file.Value, Libc.F_GETLEASE, 0) is not (Libc.F_WRLCK or Libc.F_RDLCK))
         {
             throw new RefusedException(message);
         }
+    }
+
+    /// <summary>
+    /// Asks for the lease, and again for a moment (<see cref="LeaseRetryFor"/>) while something has the file open: the
+    /// last answer. A save made meanwhile is seen by the file's change time.
+    /// </summary>
+    private static bool? TakeWithin(Func<int, bool?> take, int file)
+    {
+        var asked = take(file);
+        var since = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (asked == false && System.Diagnostics.Stopwatch.GetElapsedTime(since) < LeaseRetryFor)
+        {
+            Thread.Sleep(50);
+            asked = take(file);
+        }
+
+        return asked;
     }
 
 
@@ -210,9 +242,6 @@ internal static class ContentRestorer
 
         return System.Runtime.InteropServices.Marshal.GetLastPInvokeError() == Libc.EAGAIN ? false : null;
     }
-
-    /// <summary>Whether the write lease is still whole: no program has tried to open the file since it was taken.</summary>
-    private static bool StillLeased(SafeFd file) => Libc.Fcntl(file.Value, Libc.F_GETLEASE, 0) == Libc.F_WRLCK;
 
     private static bool SameContent(SafeFileHandle file, string other)
     {

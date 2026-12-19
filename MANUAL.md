@@ -997,8 +997,10 @@ the good version on your Drive. DA Drive checks for this:
     copy and put it in place yourself. Nor is a file a program has open: close it there, then
     choose again. Nor is one DA Drive cannot keep other programs out of while it writes
     (another user's file, or one on a disk without leases): put the Drive's copy in place
-    yourself. A program that opens the file while it is being written waits, DA Drive stops
-    writing at once, and the file then stays held, as it may hold what that program wrote.
+    yourself. A program that opens the file to read it while it is being written (a file
+    indexer, a file manager) waits until the Drive's copy is in. One that opens it to write
+    also waits, DA Drive stops writing at once, and the file then stays held, as it may hold
+    what that program wrote.
   - **Keep this version:** for when the change was yours (some tools put back a file's old time
     after changing it). The file is then synced as an edit. A file moved or renamed since it was
     found stays held: put it back where it was, then choose again.

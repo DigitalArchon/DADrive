@@ -247,6 +247,77 @@ public sealed class ContentRestorerTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 01a6a8d, finding 10, live on Fedora (19 December): GNOME's file indexer opens a file that changes, to
+    /// read it, and every restore of a file large enough to take a few seconds stopped as if a program had opened it to
+    /// write. A program that only reads waits until the Drive's copy is in, and then reads all of it.
+    /// </summary>
+    [Fact]
+    public void A_program_reading_a_large_file_while_it_is_put_right_waits_until_the_Drives_copy_is_in()
+    {
+        const int piece = 1 << 20;
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "large.bin");
+        File.WriteAllBytes(path, Enumerable.Repeat((byte)'x', 3 * piece).ToArray());
+        var good = _folder.Combine("good");
+        File.WriteAllBytes(good, Enumerable.Repeat((byte)'D', 3 * piece).ToArray());
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+        var read = _folder.Combine("as read");
+        System.Diagnostics.Process? reader = null;
+
+        ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash, whileWriting: () =>
+        {
+            // The shell opens the file itself, to read, so that it is the one held in its open.
+            reader = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "exec 3<\"$1\"; cat <&3 > \"$2\"", "sh", path, read]));
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (!reader!.HasExited && !InOpen(reader.Id) && waited.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(20);
+            }
+
+            Assert.True(InOpen(reader.Id), "the program held in its open of the file");
+        });
+
+        Assert.True(reader!.WaitForExit(TimeSpan.FromSeconds(30)));
+        Assert.Equal(File.ReadAllBytes(good), File.ReadAllBytes(path));
+        Assert.Equal(File.ReadAllBytes(good), File.ReadAllBytes(read));
+    }
+
+    /// <summary>
+    /// Review of 01a6a8d, finding 10: the lease is let go of while the damaged version is copied to the Trash, and a file
+    /// indexer that opened the file meanwhile, for a moment, made the restore refuse. It is asked for again until the
+    /// program lets go.
+    /// </summary>
+    [Fact]
+    public void A_program_that_has_the_file_open_for_a_moment_while_it_goes_to_the_Trash_does_not_stop_the_restore()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        System.Diagnostics.Process? looker = null;
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))
+        {
+            BeforeMove = () =>
+            {
+                looker = Programs.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "exec 3<\"$1\"; sleep 0.5", "sh", path]));
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                while (!looker!.HasExited && !HasOpen(looker.Id, path) && waited.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Thread.Sleep(20);
+                }
+
+                Assert.True(HasOpen(looker.Id, path), "the program has the file open");
+            },
+        };
+
+        ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash);
+
+        Assert.True(looker!.WaitForExit(TimeSpan.FromSeconds(30)));
+        Assert.Equal("the Drive's copy", File.ReadAllText(path));
+    }
+
+    /// <summary>
     /// Second check of the public beta review, 7 December: a file with another name outside the sync folder (a hard link
     /// in a backup folder) was written into, and changed under that name too. It is refused, and nothing is touched.
     /// </summary>
@@ -272,6 +343,18 @@ public sealed class ContentRestorerTests : IDisposable
     }
 
     /// <summary>Whether a process is in an openat call now (its first field in /proc, the call's number).</summary>
+    private static bool HasOpen(int pid, string path)
+    {
+        try
+        {
+            return Directory.EnumerateFiles($"/proc/{pid}/fd").Any(fd => new FileInfo(fd).LinkTarget == path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static bool InOpen(int pid)
     {
         try
