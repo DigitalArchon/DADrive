@@ -2,6 +2,7 @@
 
 using System.Net.Security;
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -316,16 +317,34 @@ internal sealed class ProtonApi : IAsyncDisposable
         await _signatureTimes.DisposeAsync().ConfigureAwait(false);
     }
 
+    /// <summary>The extended key usage of a certificate for a TLS server.</summary>
+    internal const string ServerAuthentication = "1.3.6.1.5.5.7.3.1";
+
     /// <summary>
     /// Proton's pin check accepts a certificate whose key is pinned even when the ordinary checks fail (expired,
     /// or for another name). Here both have to pass: the certificate must be valid for the name in the ordinary
     /// way, and its key must be one of Proton's.
     /// </summary>
+    /// <remarks>
+    /// The chain is built from what the server sends and this computer's trusted roots, and nothing else. .NET on Linux
+    /// would otherwise download a certificate missing from it from the address the certificate itself names (its
+    /// Authority Information Access), usually over plain HTTP and from a host of the certificate's choosing, before
+    /// any check of DA Drive's or Proton's runs: a contact DA Drive did not choose. Proton's hosts send their whole
+    /// chain (drive-api and the storage hosts, checked 21 December 2026), so nothing is missing. Revocation stays
+    /// unchecked, as it was: a chain policy of one's own would otherwise check it online (OCSP, CRL lists). The
+    /// certificate must be one for a server, as before; said here, whatever the runtime adds of its own.
+    /// </remarks>
     internal static void RequireValidCertificates(SocketsHttpHandler handler)
     {
         var pinCheck = handler.SslOptions.RemoteCertificateValidationCallback
             ?? throw new InvalidOperationException("Proton's pin check is missing");
 
+        handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
+        {
+            DisableCertificateDownloads = true,
+            RevocationMode = X509RevocationMode.NoCheck,
+            ApplicationPolicy = { new System.Security.Cryptography.Oid(ServerAuthentication) },
+        };
         handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
             errors == SslPolicyErrors.None && pinCheck(sender, certificate, chain, errors);
     }

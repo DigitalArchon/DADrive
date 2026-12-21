@@ -188,7 +188,11 @@ is ever uploaded onto the document.
 
 **The network is fixed.** Every request goes over HTTPS to `proton.me` or a subdomain of it,
 whatever address the server hands out for file blocks; anything else is refused before it is
-sent. Certificates must pass the ordinary checks *and* carry one of Proton's pinned keys.
+sent. Certificates must pass the ordinary checks *and* carry one of Proton's pinned keys. They are
+checked against the chain the server sends and this computer's trusted roots only: a certificate
+missing from the chain is not fetched from the address the certificate names (usually over plain
+HTTP, from a host of the certificate's choosing), and revocation is not looked up online. Proton's
+hosts send their whole chain.
 
 **Every protection has an attack test.** DA Drive's tests include a stand-in Drive server that
 misbehaves: it swaps keys, plants items, rearranges file blocks, adds keys to your address,

@@ -18,6 +18,10 @@ then is listed under it.
   also refuse startup hooks themselves. A request to Proton's addresses for reports, statistics or metrics is
   refused before it is sent. TECHNICAL.md's new **No telemetry** section says what is off and how to check, and
   lists exactly what each request carries.
+- **No certificate is fetched from elsewhere.** A server certificate whose chain lacks a certificate is refused as
+  it is: DA Drive no longer lets .NET download the missing one from the address the certificate names, which is
+  usually plain HTTP to a host of the certificate's choosing. Proton's servers send their whole chain, so nothing
+  changes for them.
 
 ### Changed
 
