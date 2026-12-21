@@ -49,7 +49,8 @@ Anything that breaks one of DA Drive's promises, for example:
   message on screen you did not ask for; DA Drive signing in without the keyring;
 - the normal log naming a file, a folder or your account;
 - anything sent to anyone but Proton, any request over plain http, a certificate left
-  unchecked, telemetry or a crash report of any kind, or more about your computer in a request than TECHNICAL.md says;
+  unchecked, telemetry or a crash report of any kind, a way to turn one on from outside DA Drive
+  (an environment variable, say), or more about your computer in a request than TECHNICAL.md says;
 - another user of the computer, or a web page, reaching the sync service, its socket or the
   files DA Drive keeps;
 - a request to the sync service, from the app or from any other program running as you,

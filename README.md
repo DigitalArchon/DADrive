@@ -145,8 +145,9 @@ syncs, re-reads them slowly in the background, and when one has changed without 
 edited it holds the file and offers to restore the good copy from your Drive.
 
 **It keeps to itself**
-- No telemetry, no crash reports, no analytics. It talks to Proton only, and only for the
-  work itself.
+- No telemetry, no crash reports, no analytics, no update check, and nothing set outside it can
+  turn any on ([how to check](TECHNICAL.md#no-telemetry)). It talks to Proton only, and only for
+  the work itself.
 - You sign in on Proton's own page in your browser; DA Drive never sees your password, and gets a
   session of its own. That page is Proton's code, as at any sign-in on the web (see [What end-to-end
   encryption does not cover](TECHNICAL.md#what-end-to-end-encryption-does-not-cover)).
@@ -281,8 +282,10 @@ Each build uses the builder twice: first with the network, only to download what
 then without it, to compile. Every input is pinned, and the build refuses anything else. Only a
 build from clean of a committed tree, with the packages its lock files pin, is named as a release
 and gets a `.sha256`; any other is named `…-trial-…`. `build/check-appimage.sh` builds a second time
-from a fresh clone elsewhere, with its own builder made again from the pins, and compares. What a
-build can reach in the builder, and what it cannot, and what each input is pinned by, is in [The
+from a fresh clone elsewhere, with its own builder made again from the pins, and compares. Every
+build stops if a telemetry or crash-reporting library (Sentry, Application Insights, OpenTelemetry)
+would go into the image (`build/check-no-telemetry.sh`), and `check-appimage.sh` looks again in the
+image it built. What a build can reach in the builder, and what it cannot, and what each input is pinned by, is in [The
 reproducible build](TECHNICAL.md#the-reproducible-build).
 
 Every download has a hard time limit and a fixed number of attempts, and Ctrl-C ends a build

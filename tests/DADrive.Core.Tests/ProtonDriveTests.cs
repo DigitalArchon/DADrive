@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Security.Cryptography;
+using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
 using DADrive.Secrets;
 
@@ -49,6 +50,7 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
         Assert.DoesNotContain(_drive.Proton.Requests, r => r.Body?.Contains("Tax return", StringComparison.Ordinal) == true);
         NothingWentToReports();
+        OnlyTheHeadersTechnicalSays();
     }
 
     [Fact]
@@ -416,6 +418,7 @@ public sealed class ProtonDriveTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Empty(_drive.Proton.Unexpected);
         NothingWentToReports();
+        OnlyTheHeadersTechnicalSays();
     }
 
     /// <summary>
@@ -430,6 +433,52 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.DoesNotContain(_drive.Proton.Requests, r => r.Uri.AbsolutePath.StartsWith("/data", StringComparison.OrdinalIgnoreCase)
             || r.Uri.AbsolutePath.Contains("/reports", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(_drive.Log.Lines, line => line.Contains("Refused a request to Proton's reports", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Every request carries what TECHNICAL.md ("What DA Drive sends") says, and nothing more (21 December 2026): DA
+    /// Drive's own name and version, Proton's SDK's version on what goes through it, a fixed language whatever the
+    /// computer's, the session and its token once signed in, a storage token on file blocks, and what a body needs. No
+    /// operating system, architecture, runtime or user. (The network stack adds what it accepts compressed, and Proton's
+    /// own cookies back; this stand-in sits in its place.)
+    /// </summary>
+    private void OnlyTheHeadersTechnicalSays()
+    {
+        var sdk = "dotnet-csharp@" + typeof(Proton.Drive.Sdk.ProtonDriveClient).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;
+        Assert.Matches(@"^dotnet-csharp@0\.32\.1-rust\+[0-9a-f]{40}$", sdk);
+        var fixedValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["User-Agent"] = ProtonApi.UserAgent,
+            ["x-pm-appversion"] = ProtonApi.AppVersion,
+            ["Accept-Language"] = "en-US, en",
+            ["x-pm-locale"] = "en-US",
+            ["Accept"] = "application/vnd.protonmail.api+json",
+            ["x-pm-drive-sdk-version"] = sdk,
+        };
+        string[] others = ["x-pm-uid", "Authorization", "pm-storage-token", "Content-Type", "Content-Length"];
+
+        Assert.NotEmpty(_drive.Proton.Requests);
+        foreach (var request in _drive.Proton.Requests)
+        {
+            foreach (var (name, value) in request.Headers)
+            {
+                if (fixedValues.TryGetValue(name, out var expected))
+                {
+                    Assert.True(expected == value, $"{request.Method} {request.Uri.AbsolutePath}: {name}: {value}");
+                }
+                else
+                {
+                    Assert.True(others.Contains(name, StringComparer.OrdinalIgnoreCase), $"{request.Method} {request.Uri.AbsolutePath} carries {name}: {value}");
+                }
+            }
+
+            Assert.Equal(ProtonApi.UserAgent, request.Headers.GetValueOrDefault("User-Agent"));
+            Assert.Equal(ProtonApi.AppVersion, request.Headers.GetValueOrDefault("x-pm-appversion"));
+        }
+
+        Assert.Contains(_drive.Proton.Requests, request => request.Headers.ContainsKey("x-pm-drive-sdk-version"));
     }
 
     /// <summary>An upload's last request: the one that makes the new file the one on the Drive.</summary>

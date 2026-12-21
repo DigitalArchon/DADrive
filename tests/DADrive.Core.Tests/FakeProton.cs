@@ -53,7 +53,11 @@ internal sealed partial class FakeProton : HttpMessageHandler
     /// <summary>The server's key directory, if it answers for an email itself (an attack): an armored public key, or null.</summary>
     public Func<string, string?>? KeysDirectory { get; set; }
 
-    public sealed record Request(HttpMethod Method, Uri Uri, string? AppVersion, string? UserAgent, string? Authorization, string? Session, string? Body);
+    public sealed record Request(HttpMethod Method, Uri Uri, string? AppVersion, string? UserAgent, string? Authorization, string? Session, string? Body)
+    {
+        /// <summary>Every header the request came with, its content's included: name, and the values joined.</summary>
+        public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+    }
 
     public ConcurrentQueue<Request> Requests { get; } = new();
 
@@ -159,7 +163,14 @@ internal sealed partial class FakeProton : HttpMessageHandler
                 Header(request, "User-Agent"),
                 request.Headers.Authorization?.ToString(),
                 Header(request, "x-pm-uid"),
-                body));
+                body)
+            {
+                Headers = request.Headers.Concat(request.Content?.Headers ?? Enumerable.Empty<KeyValuePair<string, IEnumerable<string>>>())
+                    .ToDictionary(
+                        header => header.Key,
+                        header => string.Join(header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase) ? " " : ", ", header.Value),
+                        StringComparer.OrdinalIgnoreCase),
+            });
         }
 
         var path = request.RequestUri!.AbsolutePath;

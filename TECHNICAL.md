@@ -569,12 +569,25 @@ says what you then see and can do. An item in the new form may first show up as 
 
 Only the requests the work needs, to Proton, over HTTPS.
 
-- No telemetry, crash reports, analytics, reports of failed checks or feature flags: Proton's code
-  has these, and they are left out, from the build and the tests too.
-- Requests carry `x-pm-appversion: external-drive-dadrive@1.3.0-beta+1`, as Proton asks of
-  third-party apps, and those made through Proton's SDK also the SDK's version. A User-Agent
-  names DA Drive and Linux; no distribution, time zone or user name is sent, and the computer's
-  name goes only into the change-record files, locked with the code.
+- No telemetry, crash reports, analytics, reports of failed checks or feature flags, and no
+  update check: see [No telemetry](#no-telemetry).
+- Besides what the work needs, each request carries only:
+  - `x-pm-appversion: external-drive-dadrive@1.3.0-beta+1`, as Proton asks of third-party apps;
+  - `User-Agent: DADrive/1.3.0-beta.1 (Linux)`: DA Drive's name and version, and Linux;
+  - on requests made through Proton's SDK, `x-pm-drive-sdk-version:
+    dotnet-csharp@0.32.1-rust+99a87d6637885d27b03a9bb11d2ecede29653bda`: the SDK's version and the
+    commit of Proton's source it is built from, the same in every copy of this release;
+  - `Accept-Language: en-US,en` and `x-pm-locale: en-US`, the same whatever your computer's
+    language;
+  - once signed in, the session's ID and its token; on file blocks, the storage token Proton gave
+    for them; Proton's own cookies, sent back to it; and which compressions are accepted.
+
+  No distribution, kernel, processor, .NET version, time zone, user name or computer name is
+  sent. Uploads, and the check whether a name is free, also carry a **ClientUID**: a random ID
+  made once, kept in the vault and forgotten at sign-out, with which Proton tells an unfinished
+  upload of this computer's from another device's. It is the same for every upload from this
+  computer while you stay signed in. The computer's name goes only into the change-record files,
+  locked with the code.
 - The sign-in page is opened through the desktop portal where there is one, so that its address,
   which carries a key, is not on a command line other users can read.
 - Besides the work itself, some requests are made regularly: the Drive's change feed, about every
@@ -585,6 +598,42 @@ Only the requests the work needs, to Proton, over HTTPS.
   minute while the clocks differ, Proton itself every 30 seconds while it cannot be reached, and a
   sync folder's missing Drive folder every two minutes.
 - With [change records](#change-records) on: this computer's record files, locked with the code.
+
+### No telemetry
+
+DA Drive sends no telemetry, crash reports, usage statistics, metrics or analytics, and nothing set
+outside it can turn any on.
+
+- **Proton's reporting is left out.** Proton's engine and SDK, which DA Drive runs, come with error
+  reporting (Sentry), usage statistics and metrics, reports of failed pin checks, bug reports and
+  feature flags. DA Drive puts Proton's parts together itself and never wires its reporting in:
+  stand-ins that send nothing take the place of the error reports, telemetry and pin reports, and
+  feature flags are never fetched (all stay off, Proton's normal state). Sentry, the
+  crash-reporting library Proton's engine is built with, is not in the AppImage, and the settings
+  built in hold no key for Proton's crash reports and ask the pin check for no reports (engine
+  patch 49). Proton's code still makes clients for statistics, metrics and bug reports; nothing
+  calls them, and DA Drive's network rule refuses every request under `/data/` or
+  `/core/v4/reports/` before it is sent.
+- **No update check.** DA Drive never asks anyone whether there is a newer version.
+- **Nothing from outside turns it on.** The AppImage starts DA Drive's programs with the .NET
+  runtime's diagnostics off (its tracing socket, debugger and profiler), whatever was set before,
+  and takes out of their environment what could load code into them or turn a report on:
+  `DOTNET_STARTUP_HOOKS`, the profiler's `CORECLR_*` settings, `DOTNET_DiagnosticPorts`, the
+  runtime's trace to a file (`DOTNET_EnableEventPipe`), `DOTNET_ADDITIONAL_DEPS`,
+  `DOTNET_SHARED_STORE`, and every `OTEL_*` and `SENTRY_*`. The programs they start get none of
+  these either, and the window and the sync service refuse startup hooks themselves. To trace DA
+  Drive yourself, see [What DA Drive keeps on your computer](#what-da-drive-keeps-on-your-computer).
+- **How to check:**
+  - Unpack the AppImage (`./DADrive-…-x86_64.AppImage --appimage-extract`) and run
+    `build/check-no-telemetry.sh squashfs-root` from the source: it finds no Sentry, Application
+    Insights or OpenTelemetry. Every build runs it too.
+  - `squashfs-root/usr/lib/dadrive/*/*.runtimeconfig.json` say
+    `"System.StartupHookProvider.IsSupported": false`.
+  - `squashfs-root/AppRun` is a shell script: what it sets and takes out is near its top, with
+    why.
+  - Quit DA Drive and start it again with `HTTPS_PROXY` set to a proxy you run on this computer
+    that logs the hosts asked for: every connection is to a `proton.me` address. (Proton's pinned
+    certificates keep the proxy from reading the requests.)
 
 ### What DA Drive keeps on your computer
 
