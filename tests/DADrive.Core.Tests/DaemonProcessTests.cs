@@ -237,6 +237,23 @@ public sealed class DaemonProcessTests : IDisposable
     }
 
     /// <summary>
+    /// The .NET runtime loads an assembly named in DOTNET_STARTUP_HOOKS into a program before the program's own code
+    /// runs, from whatever set the variable; the service is built to pass it over (21 December 2026). A hook that is
+    /// not there stops a program that takes hooks before it starts; this one starts and answers.
+    /// </summary>
+    [Fact]
+    public async Task The_service_takes_no_startup_hook_from_its_environment()
+    {
+        var settings = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(DaemonPath() + ".runtimeconfig.json", Ct))!;
+        Assert.False(settings["runtimeOptions"]!["configProperties"]!["System.StartupHookProvider.IsSupported"]!.GetValue<bool>());
+
+        var daemon = Start(environment: new() { ["DOTNET_STARTUP_HOOKS"] = _folder.Combine("no-such-hook.dll") });
+        await using var client = await ConnectAsync();
+        Assert.Equal("test", (await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct))!.Account.BackendKind);
+        Assert.False(daemon.HasExited);
+    }
+
+    /// <summary>
     /// The service program: where DADRIVE_DAEMON says (the remote test script puts it there), or in its own build
     /// folder in this checkout.
     /// </summary>
@@ -261,7 +278,8 @@ public sealed class DaemonProcessTests : IDisposable
 
     /// <param name="sessionBus">The session bus to give it; by default one that is not there.</param>
     /// <param name="runtime">Its runtime folder; the test's own by default.</param>
-    private Process Start(string backend = "test", string? sessionBus = null, string? runtime = null)
+    /// <param name="environment">More of its environment, set last.</param>
+    private Process Start(string backend = "test", string? sessionBus = null, string? runtime = null, Dictionary<string, string>? environment = null)
     {
         _backend = backend;
         var info = new ProcessStartInfo(DaemonPath())
@@ -283,6 +301,11 @@ public sealed class DaemonProcessTests : IDisposable
 
         // The same .NET runtime as the tests, wherever it is installed.
         info.Environment["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
+        foreach (var (name, value) in environment ?? [])
+        {
+            info.Environment[name] = value;
+        }
+
         Directory.CreateDirectory(runtime ?? _runtime);
 
         var process = Process.Start(info)!;

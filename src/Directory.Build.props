@@ -26,6 +26,10 @@
     <!-- Sentry (referenced by Proton's sync agent) would write every build property, the project folder among them,
          into the sync service as strings. DA Drive sends no crash reports. -->
     <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
+    <!-- Off: the .NET runtime would otherwise load any assembly named in DOTNET_STARTUP_HOOKS into the window and the
+         sync service before their own code runs, from whatever set that variable. The programs' runtimeconfig.json then
+         says System.StartupHookProvider.IsSupported false, and the runtime passes the variable over. -->
+    <StartupHookSupport>false</StartupHookSupport>
     <Copyright>Copyright (C) 2026 Digital Archon. GPL-3.0-or-later.</Copyright>
   </PropertyGroup>
   <ItemGroup>

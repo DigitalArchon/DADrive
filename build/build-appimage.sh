@@ -242,6 +242,15 @@ publish() {
 publish DADrive.App "$lib/app" -p:PublishReadyToRun=true
 publish DADrive.Daemon "$lib/daemon"
 
+# Both programs pass over an assembly named in DOTNET_STARTUP_HOOKS (StartupHookSupport in src/Directory.Build.props),
+# which the runtime would otherwise load into them before their own code: their settings must say so.
+for settings in "$lib/app/dadrive.runtimeconfig.json" "$lib/daemon/dadrive-daemon.runtimeconfig.json"; do
+    if ! command grep -q '"System.StartupHookProvider.IsSupported": false' "$settings"; then
+        echo "error: ${settings#"$appdir"/} does not turn off startup hooks (System.StartupHookProvider.IsSupported)" >&2
+        exit 1
+    fi
+done
+
 # The runtime packs published must be exactly those pinned, each by the hash NuGet recorded when it downloaded it.
 packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
 # (Each is named with its version among the libraries, and without it among a library's dependencies.)
