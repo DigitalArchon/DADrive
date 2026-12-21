@@ -636,11 +636,12 @@ trust, check it.
   3.1.0 (GPLv3), Proton's Drive SDK (MIT) and its cryptography library (MIT), fetched at fixed
   commits and built from source; Proton's Rust crates are pinned by checksum.
 - **Patches to Proton's code** are in [build/patches](build/patches), each with a note on what it
-  changes and why: 48 to the sync engine, 16 to the SDK and one to the cryptography library. They
-  refuse or hold what fails a check, fix faults found in Proton's code, and give DA Drive what it
+  changes and why: 49 to the sync engine, 16 to the SDK and one to the cryptography library. They
+  refuse or hold what fails a check, fix faults found in Proton's code, give DA Drive what it
   needs from the engine (which items are synced, how much is left, the exclusion rules, pausing a
-  transfer). [docs/upstream-maintenance-plan.md](docs/upstream-maintenance-plan.md) says how they
-  are carried to each new Proton release.
+  transfer), and take the error-reporting settings out of the settings file built in (patch 49).
+  [docs/upstream-maintenance-plan.md](docs/upstream-maintenance-plan.md) says how they are carried
+  to each new Proton release.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop Trash), the
   removal gate, the vault, the corruption check, the background service, the window, the trusted
   keys and the network rule; the files-on-demand mount and the Docs reader (Rust); and the file

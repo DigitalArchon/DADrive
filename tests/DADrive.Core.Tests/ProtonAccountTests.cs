@@ -140,6 +140,36 @@ public sealed class ProtonAccountTests : IDisposable
 
         Assert.IsType<NoPinningReports>(api.Services.GetRequiredService<ITlsPinningReportClient>());
         Assert.IsType<NoErrorReports>(api.Services.GetRequiredService<IErrorReporting>());
+
+        // The settings say nothing of where crash reports go, and no pin check reports (21 December 2026): not as read,
+        // and not in the file built into the service either (engine patch 0049).
+        Assert.True(string.IsNullOrEmpty(api.Config.SentryDsnPublicKey));
+        Assert.True(string.IsNullOrEmpty(api.Config.SentryDsnProjectId));
+        Assert.All(api.Services.GetRequiredService<IReadOnlyDictionary<string, TlsPinningConfig>>().Values, pins => Assert.False(pins.SendReport));
+        using var builtIn = typeof(ProtonApi).Assembly.GetManifestResourceStream("ProtonDrive.config.json")!;
+        var file = System.Text.Json.Nodes.JsonNode.Parse(builtIn, documentOptions: new() { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
+        Assert.Equal(string.Empty, file["DriveApi"]!["SentryDsnPublicKey"]!.GetValue<string>());
+        Assert.Equal(string.Empty, file["DriveApi"]!["SentryDsnProjectId"]!.GetValue<string>());
+        Assert.All(file["TlsPinning"]!.AsObject(), pins => Assert.NotEqual(true, pins.Value!["SendReport"]?.GetValue<bool>()));
+
+        // Nor is Sentry, the error reporting library Proton's engine is built with, beside the tests: they run the
+        // engine without it, as the service does.
+        Assert.False(File.Exists(Path.Combine(AppContext.BaseDirectory, "Sentry.dll")));
+    }
+
+    /// <summary>Settings that would send crash reports or reports of failed pin checks are refused, whatever set them.</summary>
+    [Theory]
+    [InlineData("DriveApi:SentryDsnPublicKey", "f4db09bc4cc144dab7455dbd71231e7f")]
+    [InlineData("DriveApi:SentryDsnProjectId", "3")]
+    [InlineData("TlsPinning:Default:SendReport", "true")]
+    [InlineData("TlsPinning:TlsPinningReport:SendReport", "true")]
+    public void Settings_that_would_send_reports_are_refused(string setting, string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => ProtonApi.Create(null, NullLoggerFactory.Instance, new ProtonApiSettings
+        {
+            TestConfiguration = new Dictionary<string, string?> { [setting] = value },
+        }));
+        Assert.Contains("must not send crash reports", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

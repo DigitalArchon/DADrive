@@ -15,4 +15,7 @@
     <ProjectReference Include="../DADrive.Ipc/DADrive.Ipc.csproj" />
   </ItemGroup>
 
+  <!-- Without Sentry, the error reporting library Proton's sync agent is built with: the file says why. -->
+  <Import Project="../../build/msbuild/no-sentry.targets" />
+
 </Project>

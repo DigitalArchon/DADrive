@@ -356,7 +356,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             .Build();
     }
 
-    /// <summary>Refuses to start with settings that would weaken the connection, whatever the settings file says.</summary>
+    /// <summary>Refuses to start with settings that would weaken the connection or send reports, whatever the settings file says.</summary>
     private static void CheckSettings(AppConfig app, DriveApiConfig api, IReadOnlyDictionary<string, TlsPinningConfig> pinning)
     {
         if (!app.TlsPinningEnabled || app.RemoteCertificateErrorsIgnored)
@@ -381,6 +381,14 @@ internal sealed class ProtonApi : IAsyncDisposable
         if (api.ClientVersion != AppVersion)
         {
             throw new InvalidOperationException("The app must identify itself as DA Drive");
+        }
+
+        // Nothing here sends reports, and the settings say so too: no key or project for Proton's crash reports
+        // (Sentry), and no pin check that reports a certificate failing it. Engine patch 0049 blanks the one and turns
+        // the other off in the settings file built in; an engine upgrade that brought either back stops here.
+        if (!string.IsNullOrEmpty(api.SentryDsnPublicKey) || !string.IsNullOrEmpty(api.SentryDsnProjectId) || pinning.Values.Any(pins => pins.SendReport))
+        {
+            throw new InvalidOperationException("The settings must not send crash reports or reports of failed pin checks");
         }
     }
 }

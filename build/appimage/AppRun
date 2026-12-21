@@ -59,7 +59,7 @@ export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 #     to a file the variable names.
 #   - DOTNET_ADDITIONAL_DEPS and DOTNET_SHARED_STORE: more assemblies, and a store of packages, to load from.
 #   - OTEL_* and SENTRY_*: settings that turn on OpenTelemetry's export or Sentry's reports in any program that carries
-#     them. DA Drive carries neither; nor are they passed to what it starts.
+#     them. DA Drive carries neither (build/check-no-telemetry.sh); nor are they passed to what it starts.
 # DADRIVE_DIAGNOSTICS_OFF says that the diagnostics settings were made here: the app takes them back out for the
 # programs it opens files and pages with, which run as they would anywhere else.
 export DOTNET_EnableDiagnostics=0 DOTNET_EnableDiagnostics_Profiler=0 DADRIVE_DIAGNOSTICS_OFF=1

@@ -1,0 +1,35 @@
+# DA Drive: no error-reporting settings in the settings file the service is built with.
+#
+# DA Drive builds Proton's settings file into the sync service (src/DADrive.Core/DADrive.Core.csproj) for the engine's
+# timings. It also holds the public key and project of Proton's Sentry crash reports, and asks the TLS pin check to
+# report a certificate that fails it (TlsPinning:Default:SendReport). DA Drive sends neither: Proton's error reporting
+# is never wired, Sentry is not shipped, and the pin report client is a stand-in that sends nothing. With the key and
+# project blank and the report off, nothing in the service could send a crash report or a pin report even if it were
+# wired. The pin check itself is unchanged (Enforce stays true). ProtonApi.CheckSettings refuses to start if either
+# comes back.
+#
+# Keep on engine upgrades: blank whatever the new file holds for Sentry, and set every SendReport false.
+
+diff --git a/src/Proton.Drive.App/ProtonDrive.config.json b/src/Proton.Drive.App/ProtonDrive.config.json
+--- a/src/Proton.Drive.App/ProtonDrive.config.json
++++ b/src/Proton.Drive.App/ProtonDrive.config.json
+@@ -3,8 +3,8 @@
+     "DriveApi": {
+         "ClientVersion": "windows-drive@{AppVersion}",
+         "UserAgent": "ProtonDrive/{AppVersion} ({SystemInfo})",
+-        "SentryDsnPublicKey": "f4db09bc4cc144dab7455dbd71231e7f",
+-        "SentryDsnProjectId": "3",
++        "SentryDsnPublicKey": "",
++        "SentryDsnProjectId": "",
+         "AuthBaseUrl": "https://drive-api.proton.me/auth/",
+         "CoreBaseUrl": "https://drive-api.proton.me/core/",
+         "DataBaseUrl": "https://drive-api.proton.me/data/",
+@@ -110,7 +110,7 @@
+                 "qYIukVc63DEITct8sFT7ebIq5qsWmuscaIKeJx+5J5A="
+             ],
+             "Enforce": true,
+-            "SendReport": true
++            "SendReport": false
+         }
+     },
+     "FeatureManagement": {

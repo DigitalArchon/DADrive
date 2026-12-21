@@ -42,7 +42,9 @@ fi
 first=$(mktemp -d)
 second=$(mktemp -d)
 elsewhere=$(mktemp -d)
+unpacked=$(mktemp -d)
 cleanup() {
+    rm -rf "$unpacked"
     # The clone's podman store (the Dolphin plugin's builder) holds files owned by the user's sub-IDs, which only
     # podman's own user namespace can remove; and its run folder is named after it (see build/build-dolphin-plugin.sh).
     if command -v podman >/dev/null; then
@@ -108,6 +110,15 @@ if [ "$a" != "$b" ]; then
     diff -rq "$kept/first/squashfs-root" "$kept/second/squashfs-root" >&2 || true
     exit 1
 fi
+
+# What users get holds no telemetry or crash reporting: the image built, unpacked and looked at again (each build
+# looked at what went into it already). Unpacked by the AppImage's own runtime, which runs nothing of DA Drive's.
+image=$(find "$first" -maxdepth 1 -type f \( -name '*.AppImage' -o -name '*.squashfs' \) -print -quit)
+case "$image" in
+    *.AppImage) (cd "$unpacked" && "$image" --appimage-extract >/dev/null) ;;
+    *) unsquashfs -no-progress -quiet -d "$unpacked/squashfs-root" "$image" >/dev/null ;;
+esac
+"$root/build/check-no-telemetry.sh" "$unpacked/squashfs-root"
 
 if [ -n "$verified_output" ]; then
     mkdir -p -- "$verified_output"

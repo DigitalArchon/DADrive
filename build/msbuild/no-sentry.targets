@@ -1,0 +1,29 @@
+<Project>
+  <!--
+    Sentry, the error reporting library Proton's sync agent is built with, is left out of the programs that run Proton's
+    engine: the sync service (src/DADrive.Daemon) and the tests that run the engine in their own process
+    (tests/DADrive.Core.Tests, tests/DADrive.Sync.EngineTests), so that those run as the service does. DA Drive never
+    wires Proton's error reporting (the only code that starts Sentry) and sends no crash reports; without the library
+    beside the program, any way into it fails at once rather than reports. build/check-no-telemetry.sh checks the
+    AppImage for it.
+
+    Nothing of the package is taken: not its library, and not its build files, which set Sentry.Native.IsEnabled in the
+    program's runtime settings. Its version is the engine's (upstream/windows-drive/sync/cs/Directory.Packages.props):
+    were the engine to ask for a newer one, the restore would stop at a downgrade.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Sentry" Version="6.12.1" ExcludeAssets="all" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!--
+    Its code generator still reaches the compiler (the SDK passes on the analyzers of the packages a project gets
+    through others, whatever is excluded), and with Sentry's build files left out it is no longer told to stay off
+    (SentryDisableSourceGenerator): it would write the build's properties into the program, with calls into Sentry. Taken
+    out of the compiler's list.
+  -->
+  <Target Name="LeaveOutSentrysCodeGenerator" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Sentry.Compiler.Extensions'" />
+    </ItemGroup>
+  </Target>
+</Project>

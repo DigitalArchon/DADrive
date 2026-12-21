@@ -365,6 +365,10 @@ if [ "${#leaks[@]}" -gt 0 ]; then
     exit 1
 fi
 
+# No telemetry or crash reporting goes into the image: no Sentry (which Proton's engine is built with), Application
+# Insights or OpenTelemetry, nor programs' settings that name one.
+"$root/build/check-no-telemetry.sh" "$appdir"
+
 # --- What AppRun copies out of the image and runs from there (see build/appimage/AppRun): every file of the programs
 # with its SHA-256, to check the copy by, and the copy's name: the version, and a digest of that list, so that two
 # builds with the same version and different contents are never taken for each other.

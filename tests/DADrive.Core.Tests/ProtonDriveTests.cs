@@ -420,10 +420,13 @@ public sealed class ProtonDriveTests : IDisposable
 
     /// <summary>
     /// Nothing was sent to Proton's reports, statistics or metrics (/data/, /core/v4/reports/), and nothing asked to
-    /// send anything there only to be refused (21 December 2026).
+    /// send anything there only to be refused (21 December 2026); nor was Sentry, the error reporting library Proton's
+    /// engine is built with, loaded (it is not beside the tests, as it is not beside the service: anything that went
+    /// into it would have failed).
     /// </summary>
     private void NothingWentToReports()
     {
+        Assert.DoesNotContain(AppDomain.CurrentDomain.GetAssemblies(), a => a.GetName().Name?.StartsWith("Sentry", StringComparison.OrdinalIgnoreCase) == true);
         Assert.DoesNotContain(_drive.Proton.Requests, r => r.Uri.AbsolutePath.StartsWith("/data", StringComparison.OrdinalIgnoreCase)
             || r.Uri.AbsolutePath.Contains("/reports", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(_drive.Log.Lines, line => line.Contains("Refused a request to Proton's reports", StringComparison.Ordinal));

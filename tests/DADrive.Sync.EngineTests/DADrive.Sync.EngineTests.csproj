@@ -23,6 +23,9 @@
     <Compile Include="../DADrive.Sync.Linux.Tests/Programs.cs" Link="Programs.cs" />
   </ItemGroup>
 
+  <!-- Proton's engine runs here without Sentry, as in the sync service: the file says why. -->
+  <Import Project="../../build/msbuild/no-sentry.targets" />
+
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="DADrive.Sync.TestDrive" />

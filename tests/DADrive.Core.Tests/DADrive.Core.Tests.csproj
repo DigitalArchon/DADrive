@@ -36,6 +36,9 @@
     <EmbeddedResource Include="DocsFixtures/*" LogicalName="docs/%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- Proton's engine runs here without Sentry, as in the sync service: the file says why. -->
+  <Import Project="../../build/msbuild/no-sentry.targets" />
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

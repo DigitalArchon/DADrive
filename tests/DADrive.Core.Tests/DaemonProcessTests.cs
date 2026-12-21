@@ -254,6 +254,22 @@ public sealed class DaemonProcessTests : IDisposable
     }
 
     /// <summary>
+    /// Sentry, the error reporting library Proton's engine is built with, is not beside the service, and nothing in its
+    /// settings or its list of what it loads names it (21 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task The_service_is_built_without_Sentry()
+    {
+        var folder = Path.GetDirectoryName(DaemonPath())!;
+        Assert.True(File.Exists(Path.Combine(folder, "Proton.Drive.Sdk.Sync.Agent.dll")), "not the service's folder: " + folder);
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(folder), f => Path.GetFileName(f).Contains("sentry", StringComparison.OrdinalIgnoreCase));
+        foreach (var list in (string[])[DaemonPath() + ".runtimeconfig.json", DaemonPath() + ".deps.json"])
+        {
+            Assert.DoesNotContain("sentry", await File.ReadAllTextAsync(list, Ct), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
     /// The service program: where DADRIVE_DAEMON says (the remote test script puts it there), or in its own build
     /// folder in this checkout.
     /// </summary>
