@@ -439,8 +439,9 @@ public sealed class ProtonDriveTests : IDisposable
     /// Every request carries what TECHNICAL.md ("What DA Drive sends") says, and nothing more (21 December 2026): DA
     /// Drive's own name and version, Proton's SDK's version on what goes through it, a fixed language whatever the
     /// computer's, the session and its token once signed in, a storage token on file blocks, and what a body needs. No
-    /// operating system, architecture, runtime or user. (The network stack adds what it accepts compressed, and Proton's
-    /// own cookies back; this stand-in sits in its place.)
+    /// operating system (the User-Agent is "DADrive/" and the version, since 22 December 2026 without "(Linux)"),
+    /// architecture, runtime or user. (The network stack adds what it accepts compressed, and Proton's own cookies
+    /// back; this stand-in sits in its place.)
     /// </summary>
     private void OnlyTheHeadersTechnicalSays()
     {
@@ -448,6 +449,7 @@ public sealed class ProtonDriveTests : IDisposable
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;
         Assert.Matches(@"^dotnet-csharp@0\.32\.1-rust\+[0-9a-f]{40}$", sdk);
+        Assert.Equal("DADrive/" + ProtonApi.Version, ProtonApi.UserAgent);
         var fixedValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["User-Agent"] = ProtonApi.UserAgent,

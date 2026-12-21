@@ -127,7 +127,7 @@ public sealed class ProtonAccountTests : IDisposable
         {
             var client = http.CreateClient(name);
             Assert.Equal(ProtonApi.AppVersion, Assert.Single(client.DefaultRequestHeaders.GetValues("x-pm-appversion")));
-            Assert.StartsWith("DADrive/", string.Join(" ", client.DefaultRequestHeaders.GetValues("User-Agent")), StringComparison.Ordinal);
+            Assert.Equal("DADrive/" + ProtonApi.Version, string.Join(" ", client.DefaultRequestHeaders.GetValues("User-Agent")));
             Assert.Equal(Uri.UriSchemeHttps, client.BaseAddress!.Scheme);
             Assert.EndsWith(".proton.me", client.BaseAddress.Host, StringComparison.Ordinal);
         }

@@ -79,7 +79,8 @@ internal sealed class ProtonApi : IAsyncDisposable
     public static readonly string Version = DADrive.Ipc.BuildInfo.Version.Split('+')[0];
     public static readonly string Release = Version.Split('-')[0];
     public static readonly string AppVersion = ClientVersion(Version);
-    public static readonly string UserAgent = $"DADrive/{Version} (Linux)";
+    // DA Drive's name and version, and nothing of the computer: not even the system, which every copy shares anyway.
+    public static readonly string UserAgent = $"DADrive/{Version}";
 
     /// <summary>
     /// The x-pm-appversion Proton asks of third-party apps: external-drive-{name}@{major.minor.patch}-{channel}, with

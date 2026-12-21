@@ -577,7 +577,7 @@ Only the requests the work needs, to Proton, over HTTPS.
   update check: see [No telemetry](#no-telemetry).
 - Besides what the work needs, each request carries only:
   - `x-pm-appversion: external-drive-dadrive@1.3.0-beta+1`, as Proton asks of third-party apps;
-  - `User-Agent: DADrive/1.3.0-beta.1 (Linux)`: DA Drive's name and version, and Linux;
+  - `User-Agent: DADrive/1.3.0-beta.1`: DA Drive's name and version;
   - on requests made through Proton's SDK, `x-pm-drive-sdk-version:
     dotnet-csharp@0.32.1-rust+99a87d6637885d27b03a9bb11d2ecede29653bda`: the SDK's version and the
     commit of Proton's source it is built from, the same in every copy of this release;
@@ -586,8 +586,8 @@ Only the requests the work needs, to Proton, over HTTPS.
   - once signed in, the session's ID and its token; on file blocks, the storage token Proton gave
     for them; Proton's own cookies, sent back to it; and which compressions are accepted.
 
-  No distribution, kernel, processor, .NET version, time zone, user name or computer name is
-  sent. Uploads, and the check whether a name is free, also carry a **ClientUID**: a random ID
+  No system, distribution, kernel, processor, .NET version, time zone, user name or computer name
+  is sent. Uploads, and the check whether a name is free, also carry a **ClientUID**: a random ID
   made once, kept in the vault and forgotten at sign-out, with which Proton tells an unfinished
   upload of this computer's from another device's. It is the same for every upload from this
   computer while you stay signed in. The computer's name goes only into the change-record files,

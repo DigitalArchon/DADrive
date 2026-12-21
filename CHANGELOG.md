@@ -25,6 +25,8 @@ then is listed under it.
 
 ### Changed
 
+- Requests name DA Drive as `DADrive/<version>`, no longer with `(Linux)` after it: nothing of the computer goes in
+  a request.
 - `DOTNET_EnableDiagnostics=1` no longer turns the .NET runtime's tracing on through the AppImage. To trace DA
   Drive's programs yourself, start one from its copy in `~/.local/share/dadrive/install`.
 
