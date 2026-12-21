@@ -37,16 +37,38 @@ public static class Desktop
     /// <summary>
     /// Takes out of a program's environment what DA Drive's AppImage set for DA Drive's own processes only: the .NET
     /// runtime without its diagnostics (AppRun says when it set that). A program DA Drive opens a file or page with, a
-    /// .NET one included, runs as it would anywhere else.
+    /// .NET one included, runs as it would anywhere else. Nor is it given what could load code into it, trace it or
+    /// turn on a report of what it does (<see cref="IsOutsideSwitch"/>): AppRun takes those out of DA Drive's own
+    /// environment, and this does too, for an app started some other way.
     /// </summary>
     internal static void ForOthers(ProcessStartInfo start)
     {
         if (start.Environment.TryGetValue("DADRIVE_DIAGNOSTICS_OFF", out var set) && set == "1")
         {
             start.Environment.Remove("DOTNET_EnableDiagnostics");
+            start.Environment.Remove("DOTNET_EnableDiagnostics_Profiler");
             start.Environment.Remove("DADRIVE_DIAGNOSTICS_OFF");
         }
+
+        foreach (var name in start.Environment.Keys.Where(IsOutsideSwitch).ToList())
+        {
+            start.Environment.Remove(name);
+        }
     }
+
+    /// <summary>
+    /// The settings AppRun takes out of DA Drive's environment (build/appimage/AppRun says why each): assemblies for
+    /// the .NET runtime to load first or from elsewhere, a profiler, a diagnostics port, a trace of the runtime's events
+    /// to write, and OpenTelemetry's and Sentry's settings.
+    /// </summary>
+    internal static bool IsOutsideSwitch(string name) =>
+        name is "DOTNET_STARTUP_HOOKS" or "DOTNET_DiagnosticPorts" or "COMPlus_DiagnosticPorts" or "DOTNET_EnableEventPipe"
+            or "COMPlus_EnableEventPipe" or "DOTNET_ADDITIONAL_DEPS" or "DOTNET_SHARED_STORE"
+        || name.StartsWith("CORECLR_", StringComparison.Ordinal)
+        || name.StartsWith("DOTNET_EventPipe", StringComparison.Ordinal)
+        || name.StartsWith("COMPlus_EventPipe", StringComparison.Ordinal)
+        || name.StartsWith("OTEL_", StringComparison.Ordinal)
+        || name.StartsWith("SENTRY_", StringComparison.Ordinal);
 
     /// <summary>A path with the user's home folder at its start written as "~", as a terminal shows it.</summary>
     public static string Home(string path, string? home = null)

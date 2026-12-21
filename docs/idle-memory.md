@@ -72,7 +72,7 @@ between runs of one build as between builds.
   it now makes one compacting collection and gives the C library's free memory back (`malloc_trim`): 8 MiB.
 - **No .NET diagnostics threads.** The runtime's debugger, its pipe and its event tracing are three threads in each
   process, with a socket in `/tmp` through which any program of the user's could trace the service (dumps are refused
-  already: the programs are not dumpable). AppRun sets `DOTNET_EnableDiagnostics=0` unless the user set a value; the
+  already: the programs are not dumpable). AppRun sets `DOTNET_EnableDiagnostics=0` (since 21 December 2026 whatever was set before); the
   runtime reads it only from the environment (`runtimeconfig.json` knobs had no effect), and the app takes it back out
   for programs it opens files and pages with.
 - **Wake-ups while idle are mostly the test Drive's own.** Counted from each thread's context switches, the idle

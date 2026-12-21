@@ -107,19 +107,48 @@ public sealed class AppRunTests : IDisposable
 
     /// <summary>
     /// The programs run without the .NET runtime's diagnostics (16 December 2026): three threads in each that nothing
-    /// uses, and a socket through which any program of the user's could start a trace of the service's runtime events.
-    /// Said, for the app to take it back out of what it opens; a value the user set is kept, and not said.
+    /// uses, a socket through which any program of the user's could start a trace of the service's runtime events, and
+    /// a profiler loaded into the process. Said, for the app to take it back out of what it opens. Since 21 December
+    /// 2026 a value set before is not kept: whatever set it, the programs run without them.
     /// </summary>
     [Fact]
-    public async Task The_programs_run_without_the_runtimes_diagnostics_unless_the_user_set_them()
+    public async Task The_programs_run_without_the_runtimes_diagnostics_whatever_was_set_before()
     {
         Assert.Equal(0, await RunAsync(["--daemon"], new() { ["DOTNET_EnableDiagnostics"] = string.Empty, ["DADRIVE_DIAGNOSTICS_OFF"] = string.Empty }));
         var daemon = await StartedAsync("dadrive-daemon");
-        Assert.Equal(("0", "1"), (daemon["diagnostics"], daemon["diagnostics_off"]));
+        Assert.Equal(("0", "0", "1"), (daemon["diagnostics"], daemon["profiler"], daemon["diagnostics_off"]));
 
-        Assert.Equal(0, await RunAsync([], new() { ["DOTNET_EnableDiagnostics"] = "1", ["DADRIVE_DIAGNOSTICS_OFF"] = string.Empty }));
+        Assert.Equal(0, await RunAsync([], new() { ["DOTNET_EnableDiagnostics"] = "1", ["DOTNET_EnableDiagnostics_Profiler"] = "1", ["DADRIVE_DIAGNOSTICS_OFF"] = string.Empty }));
         var window = await StartedAsync("dadrive");
-        Assert.Equal(("1", string.Empty), (window["diagnostics"], window["diagnostics_off"]));
+        Assert.Equal(("0", "0", "1"), (window["diagnostics"], window["profiler"], window["diagnostics_off"]));
+    }
+
+    /// <summary>
+    /// What could load code into the programs, trace them or turn on a report of what they do is taken out of their
+    /// environment before they start, so that neither they nor what they start get it (21 December 2026): run from the
+    /// copy, from the mount, and as a command. Others of the user's settings are kept.
+    /// </summary>
+    [Fact]
+    public async Task Settings_that_load_code_trace_or_report_never_reach_the_programs()
+    {
+        var given = DesktopEnvironmentTests.OutsideSwitches.ToDictionary(name => name, name => "/somewhere/" + name);
+        given["DOTNET_gcServer"] = "1";
+        given["OTELLO"] = "an opera";
+        given["MY_SENTRY_DSN"] = "a name of the user's own";
+
+        Assert.Equal(0, await RunAsync(["--daemon"], given));
+        Assert.Equal(0, await RunAsync([], new(given) { ["DADRIVE_NO_UNPACK"] = "1" }));
+        Assert.Equal(0, await RunAsync(["status"], given));
+        foreach (var started in (Dictionary<string, string>[])[await StartedAsync("dadrive-daemon"), await StartedAsync("dadrive"), await StartedAsync("dadrive", 2)])
+        {
+            var names = started["names"].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Empty(names.Intersect(DesktopEnvironmentTests.OutsideSwitches));
+            Assert.Contains("DOTNET_gcServer", names);
+            Assert.Contains("OTELLO", names);
+            Assert.Contains("MY_SENTRY_DSN", names);
+        }
+
+        Assert.Equal(Path.Combine(Mount, "usr", "lib", "dadrive", "app", "dadrive"), (await StartedAsync("dadrive"))["path"]);
     }
 
     /// <summary>
@@ -318,7 +347,9 @@ public sealed class AppRunTests : IDisposable
                 echo "unpacked=${DADRIVE_UNPACKED:-}"
                 echo "arenas=${MALLOC_ARENA_MAX:-}"
                 echo "diagnostics=${DOTNET_EnableDiagnostics:-}"
+                echo "profiler=${DOTNET_EnableDiagnostics_Profiler:-}"
                 echo "diagnostics_off=${DADRIVE_DIAGNOSTICS_OFF:-}"
+                echo "names=$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')"
                 echo "fds=$(for f in /proc/$$/fd/*; do readlink "$f"; done | tr '\n' ' ')"
             } >"$out.tmp" && mv "$out.tmp" "$out"
             if [ -n "${FAKE_HOLD:-}" ]; then

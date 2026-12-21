@@ -609,8 +609,10 @@ Only your user account can open these folders.
 - **The programs copied out of the AppImage** (`~/.local/share/dadrive/install`).
 - The window, the sync service and the recovery tools keep their memory out of core files and
   crash collectors, and stop before reading your private data if Linux refuses that. They run
-  without the .NET runtime's diagnostics socket, so another program running as you cannot trace
-  them through it (`DOTNET_EnableDiagnostics=1` turns it on for your own tracing).
+  without the .NET runtime's diagnostics (its socket, debugger and profiler), so another program
+  running as you cannot trace them or load code into them that way: the AppImage turns them off
+  whatever was set before. To trace them yourself, start a program from its copy in
+  `~/.local/share/dadrive/install`, not through the AppImage, with `DOTNET_EnableDiagnostics=1`.
 - **Keys in memory are not wiped:** your code and folder keys are dropped at sign-out, not
   overwritten, as the runtime can leave copies no program can find. They are gone once the service
   stops.

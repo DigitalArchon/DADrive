@@ -42,14 +42,36 @@ esac
 # lab VM, 2026-12-07). One set already is kept.
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
-# Without the .NET runtime's diagnostics: its debugger and tracing threads, three in each process that nothing of DA
-# Drive's uses, and its diagnostics socket in /tmp, through which any program running as the user could start a trace
-# of the runtime's events in the service. (A dump of its memory that way is refused already: the programs make
-# themselves non-dumpable.) A value the user set is kept. DADRIVE_DIAGNOSTICS_OFF says that it was set here: the app
-# takes it back out for the programs it opens files and pages with.
-if [ -z "${DOTNET_EnableDiagnostics:-}" ]; then
-    export DOTNET_EnableDiagnostics=0 DADRIVE_DIAGNOSTICS_OFF=1
-fi
+# Nothing set outside DA Drive may load code into its programs, trace them, or turn on a report of what they do; and
+# nothing of that kind is passed on to the programs they start. Set here, before anything is run, whatever was set
+# before (a value the user set is not kept):
+#   - The .NET runtime without its diagnostics: its debugger and tracing threads, three in each process that nothing of
+#     DA Drive's uses; its diagnostics socket in /tmp, through which any program running as the user could start a
+#     trace of the runtime's events in the service; and a profiler, a library the runtime loads into the process when
+#     told to. (A dump of its memory is refused already: the programs make themselves non-dumpable.)
+# Taken out:
+#   - DOTNET_STARTUP_HOOKS: assemblies the runtime would load before the program's own code (the programs refuse them
+#     as well: src/Directory.Build.props).
+#   - CORECLR_*: which profiler to load, and from where (CORECLR_ENABLE_PROFILING, CORECLR_PROFILER,
+#     CORECLR_PROFILER_PATH and its _32, _64 and _ARM64 forms, and the notification profilers').
+#   - DOTNET_DiagnosticPorts (and its older COMPlus_ name): a socket the runtime would connect to, to be traced through.
+#   - DOTNET_EnableEventPipe and DOTNET_EventPipe* (and their COMPlus_ names): a trace of the runtime's events, written
+#     to a file the variable names.
+#   - DOTNET_ADDITIONAL_DEPS and DOTNET_SHARED_STORE: more assemblies, and a store of packages, to load from.
+#   - OTEL_* and SENTRY_*: settings that turn on OpenTelemetry's export or Sentry's reports in any program that carries
+#     them. DA Drive carries neither; nor are they passed to what it starts.
+# DADRIVE_DIAGNOSTICS_OFF says that the diagnostics settings were made here: the app takes them back out for the
+# programs it opens files and pages with, which run as they would anywhere else.
+export DOTNET_EnableDiagnostics=0 DOTNET_EnableDiagnostics_Profiler=0 DADRIVE_DIAGNOSTICS_OFF=1
+for name in $(compgen -e); do
+    case "$name" in
+        DOTNET_STARTUP_HOOKS | CORECLR_* | DOTNET_DiagnosticPorts | COMPlus_DiagnosticPorts \
+            | DOTNET_EnableEventPipe | COMPlus_EnableEventPipe | DOTNET_EventPipe* | COMPlus_EventPipe* \
+            | DOTNET_ADDITIONAL_DEPS | DOTNET_SHARED_STORE | OTEL_* | SENTRY_*)
+            unset "$name"
+            ;;
+    esac
+done
 
 say() {
     printf 'DA Drive: %s\n' "$*" >&2
