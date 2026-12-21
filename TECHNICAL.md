@@ -590,13 +590,31 @@ Only the requests the work needs, to Proton, over HTTPS.
   locked with the code.
 - The sign-in page is opened through the desktop portal where there is one, so that its address,
   which carries a key, is not on a command line other users can read.
-- Besides the work itself, some requests are made regularly: the Drive's change feed, about every
-  90 seconds, for all sync folders together; every ten minutes, how much of the Drive is used,
-  whether a folder above a sync folder's Drive folder went to the trash, and (unless turned off in
-  Settings) new invitations; and every six hours, each encrypted folder's header. While something
-  is waiting: held items every hour, held change records every five minutes, Proton's time every
-  minute while the clocks differ, Proton itself every 30 seconds while it cannot be reached, and a
-  sync folder's missing Drive folder every two minutes.
+- Besides what you ask for, the sync service makes these requests by itself, all to Proton and all
+  about your own account and Drive. The window makes none: it talks only to the service, and opens
+  Proton's sign-in page in your browser when you sign in.
+  - **While signed in:** the Drive's change feed, about every 90 seconds (a little more or less
+    each time), for all sync folders together, and once more as each sync folder starts; every ten
+    minutes, your account's record (for how much of the Drive is used), whether a folder above a
+    sync folder's Drive folder went to the trash, and (unless turned off in Settings) new
+    invitations, also at sign-in; and each encrypted folder's header every six hours and just after
+    each start. At
+    start, the stored session is checked once (while that fails, again after 10 seconds, then at
+    longer gaps up to five minutes).
+  - **While something is waiting:** held items every hour; held change records, and other
+    computers' record files with them, every five minutes; your account's record every minute
+    while the clocks differ, for Proton's time; the change feed every 30 seconds while Proton
+    cannot be reached, and about every minute while a sync folder has changes it could not pass on
+    yet; every two minutes, a sync folder's missing Drive folder, two sync folders whose Drive
+    folders lie one inside the other, an encrypted folder moved from the top of the Drive or whose
+    place is not known, and items in an encrypted folder that DA Drive did not encrypt (every 30
+    seconds while not connected); and every minute, a file that could not yet be compared with the
+    Drive.
+  - **After a failure, at growing gaps:** a sync folder that did not start (after 1, 5 and 15
+    minutes, then every hour); a first comparison with the Drive that did not finish (from 10
+    seconds up to five minutes); an encrypted folder's header (after five minutes); the change
+    records' reads and writes (up to every 15 minutes); and file transfers (Proton's own back-off,
+    up to 30 minutes).
 - With [change records](#change-records) on: this computer's record files, locked with the code.
 
 ### No telemetry
