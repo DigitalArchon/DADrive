@@ -176,6 +176,82 @@ public sealed class ProtonAccountTests : IDisposable
         Assert.Contains(_proton.Requests, r => r.Uri.Host == "fra-storage.proton.me");
     }
 
+    /// <summary>
+    /// Proton's API layer comes with clients for usage statistics, metrics, reports of failed pin checks and bug
+    /// reports, and Proton's crash reports go to the same place (21 December 2026). Whatever calls one, and however the
+    /// address is written, nothing goes to Proton under /data/ or /core/v4/reports/, and the refusal is logged.
+    /// </summary>
+    [Fact]
+    public async Task Nothing_reaches_Protons_reports_statistics_or_metrics_whoever_asks()
+    {
+        var log = new RecordingLogger();
+        await using var api = ProtonApi.Create(null, log.Factory(), new ProtonApiSettings { TestNetwork = () => new Forwarder(_proton) });
+        var http = api.Services.GetRequiredService<IHttpClientFactory>();
+        var ct = TestContext.Current.CancellationToken;
+        string[] refused =
+        [
+            "https://drive-api.proton.me/data/v1/stats/multiple",
+            "https://drive-api.proton.me/data/v1/metrics",
+            "https://drive-api.proton.me/core/v4/reports/tls",
+            "https://drive-api.proton.me/core/v4/reports/bug",
+            "https://drive-api.proton.me/core/v4/reports/sentry/3/envelope/",
+            "https://drive-api.proton.me/data",
+            "https://drive-api.proton.me/DATA/v1/stats",
+            "https://drive-api.proton.me//core//v4/Reports/bug",
+            "https://drive-api.proton.me/drive/../data/v1/metrics",
+            "https://drive-api.proton.me/core/v4/./reports/tls",
+            "https://drive-api.proton.me/core/v4%2Freports/bug",
+            "https://drive-api.proton.me/%64ata/v1/metrics",
+            "https://mail.proton.me/api/core/v4/reports/bug",
+            "https://account.proton.me/api/data/v1/stats",
+        ];
+
+        // Every client of Proton's layer, those made for the reports among them, and one by a name nothing configures.
+        string[] names =
+        [
+            .. NamedClients,
+            ApiClientConfigurator.TlsPinningReportHttpClientName,
+            ApiClientConfigurator.ErrorReportHttpClientName,
+            ApiClientConfigurator.DataHttpClientName + "-NonCritical",
+            "named-by-nobody",
+        ];
+        foreach (var name in names)
+        {
+            using var client = http.CreateClient(name);
+            foreach (var address in refused)
+            {
+                var error = await Assert.ThrowsAsync<RefusedAddressException>(() => client.PostAsync(address, new StringContent("{}"), ct));
+                Assert.Contains("reports, statistics or metrics", error.Message, StringComparison.Ordinal);
+            }
+        }
+
+        // Proton's own clients for them, as its Windows app would call them.
+        await Refused(() => api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Instrumentation.Telemetry.ITelemetryApiClient>()
+            .SendEventsAsync(new([]), ct));
+        await Refused(() => api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Instrumentation.Observability.IObservabilityApiClient>()
+            .SendMetricsAsync(new([]), ct));
+        await Refused(() => api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.BugReport.IBugReportClient>()
+            .SendAsync(new() { Title = "t", Description = "d" }, [], ct));
+
+        Assert.Empty(_proton.Requests);
+        Assert.Contains(log.Lines, line => line.Contains("Refused a request to Proton's reports", StringComparison.Ordinal));
+
+        // Proton's other addresses, and names that only begin the same, are reached as before.
+        foreach (var address in (string[])["https://drive-api.proton.me/core/v4/users", "https://drive-api.proton.me/core/v4/reportsx", "https://drive-api.proton.me/drive/volumes/data"])
+        {
+            using var plain = http.CreateClient("named-by-nobody");
+            using var answer = await plain.GetAsync(address, ct);
+        }
+
+        Assert.Equal(3, _proton.Requests.Count);
+
+        static async Task Refused(Func<Task> send)
+        {
+            var error = await Assert.ThrowsAnyAsync<Exception>(send);
+            Assert.True(error is RefusedAddressException || error.InnerException is RefusedAddressException, error.ToString());
+        }
+    }
+
     [Fact]
     public async Task A_certificate_is_refused_unless_it_is_valid_and_carries_one_of_Protons_keys()
     {

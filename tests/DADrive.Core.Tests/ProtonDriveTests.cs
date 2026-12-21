@@ -48,6 +48,7 @@ public sealed class ProtonDriveTests : IDisposable
         // Nothing the client asked for was missing from the stand-in, and the server never saw a name.
         Assert.Empty(_drive.Proton.Unexpected);
         Assert.DoesNotContain(_drive.Proton.Requests, r => r.Body?.Contains("Tax return", StringComparison.Ordinal) == true);
+        NothingWentToReports();
     }
 
     [Fact]
@@ -414,6 +415,18 @@ public sealed class ProtonDriveTests : IDisposable
 
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Empty(_drive.Proton.Unexpected);
+        NothingWentToReports();
+    }
+
+    /// <summary>
+    /// Nothing was sent to Proton's reports, statistics or metrics (/data/, /core/v4/reports/), and nothing asked to
+    /// send anything there only to be refused (21 December 2026).
+    /// </summary>
+    private void NothingWentToReports()
+    {
+        Assert.DoesNotContain(_drive.Proton.Requests, r => r.Uri.AbsolutePath.StartsWith("/data", StringComparison.OrdinalIgnoreCase)
+            || r.Uri.AbsolutePath.Contains("/reports", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(_drive.Log.Lines, line => line.Contains("Refused a request to Proton's reports", StringComparison.Ordinal));
     }
 
     /// <summary>An upload's last request: the one that makes the new file the one on the Drive.</summary>

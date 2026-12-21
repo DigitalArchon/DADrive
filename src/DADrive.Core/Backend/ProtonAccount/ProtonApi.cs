@@ -245,11 +245,12 @@ internal sealed class ProtonApi : IAsyncDisposable
                 var reach = new ReachWatch();
         var changes = new ProtonChangeWatch();
         var signOuts = new SignOutWitness();
+        var refusals = loggerFactory.CreateLogger<HttpsToProtonOnly>();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
-            // supplied the address (the server does, for file storage).
-            builder.AdditionalHandlers.Insert(0, new HttpsToProtonOnly());
+            // supplied the address (the server does, for file storage); nor does one to Proton's reports.
+            builder.AdditionalHandlers.Insert(0, new HttpsToProtonOnly(refusals));
 
             // Every answer's time, for the clock OpenPGP uses (within an allowance of this computer's).
             builder.AdditionalHandlers.Insert(1, new ProtonClockHandler(ProtonClock.Shared));
