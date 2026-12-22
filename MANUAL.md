@@ -1,6 +1,6 @@
 # DA Drive manual
 
-This manual describes DA Drive 1.3.0-beta.1: how to set it up and use it, with the security
+This manual describes DA Drive 1.3.0-beta.2: how to set it up and use it, with the security
 notes you need along the way. DA Drive is a public beta: what is described here
 works in the tests and was tried on real Proton accounts, but there is no track record yet. Use
 it with files you also keep elsewhere, and not yet with an account that holds data you cannot

@@ -576,8 +576,8 @@ Only the requests the work needs, to Proton, over HTTPS.
 - No telemetry, crash reports, analytics, reports of failed checks or feature flags, and no
   update check: see [No telemetry](#no-telemetry).
 - Besides what the work needs, each request carries only:
-  - `x-pm-appversion: external-drive-dadrive@1.3.0-beta+1`, as Proton asks of third-party apps;
-  - `User-Agent: DADrive/1.3.0-beta.1`: DA Drive's name and version;
+  - `x-pm-appversion: external-drive-dadrive@1.3.0-beta+2`, as Proton asks of third-party apps;
+  - `User-Agent: DADrive/1.3.0-beta.2`: DA Drive's name and version;
   - on requests made through Proton's SDK, `x-pm-drive-sdk-version:
     dotnet-csharp@0.32.1-rust+99a87d6637885d27b03a9bb11d2ecede29653bda`: the SDK's version and the
     commit of Proton's source it is built from, the same in every copy of this release;

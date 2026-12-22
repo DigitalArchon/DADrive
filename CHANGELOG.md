@@ -8,6 +8,14 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.3.0-beta.2] - 2026-12-22
+
+No telemetry of any kind, and nothing set outside DA Drive can turn any on. DA Drive never sent telemetry or crash
+reports, but Proton's sync engine is built with a crash-reporting library (Sentry) that was still shipped, unused,
+in the AppImage; it is gone, and the ways a setting from outside could have loaded code into DA Drive, traced it or
+reported on it are closed. Nothing about how DA Drive keeps your files has changed: computers on 1.3.0-beta.1 and
+1.3.0-beta.2 sync the same account side by side. Proton is told `external-drive-dadrive@1.3.0-beta+2`.
+
 ### Security
 
 - **No telemetry, and nothing from outside can turn it on.** Sentry, the crash-reporting library Proton's sync
