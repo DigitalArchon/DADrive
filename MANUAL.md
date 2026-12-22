@@ -1214,9 +1214,11 @@ update.
 
 ## Privacy and logs
 
-DA Drive sends nothing but the requests the work needs, to Proton, over HTTPS: no telemetry, crash
-reports or analytics, and nothing set outside DA Drive can turn any on ([No
-telemetry](TECHNICAL.md#no-telemetry) says what is off and how to check). Your session, your keys,
+DA Drive sends nothing but the requests the work needs, to Proton, over HTTPS. It contains no
+telemetry, analytics or crash reporting of its own, leaves the reporting in Proton's code unwired,
+and its AppImage takes out of the environment the settings known to turn reporting on or load
+code into it ([No telemetry](TECHNICAL.md#no-telemetry) says exactly what is done, how to check
+it, and what the checks cannot show). Your session, your keys,
 your DA Drive code, your folders' keys and the checksums of your files are kept encrypted on this
 computer, with the key in your desktop keyring.
 The sync engine's records, with your file names, are not encrypted, as the files themselves are

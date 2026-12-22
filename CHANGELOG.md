@@ -10,22 +10,22 @@ then is listed under it.
 
 ## [1.3.0-beta.2] - 2026-12-22
 
-No telemetry of any kind, and nothing set outside DA Drive can turn any on. DA Drive never sent telemetry or crash
-reports, but Proton's sync engine is built with a crash-reporting library (Sentry) that was still shipped, unused,
-in the AppImage; it is gone, and the ways a setting from outside could have loaded code into DA Drive, traced it or
-reported on it are closed. Nothing about how DA Drive keeps your files has changed: computers on 1.3.0-beta.1 and
-1.3.0-beta.2 sync the same account side by side. Proton is told `external-drive-dadrive@1.3.0-beta+2`.
+Less reporting code, and fewer ways in from outside. DA Drive never sent telemetry or crash reports, but Proton's sync
+engine is built with a crash-reporting library (Sentry) that was still shipped, unused, in the AppImage; it is gone,
+and the AppImage now takes out the settings known to load code into DA Drive, trace it or turn reporting on. Nothing
+about how DA Drive keeps your files has changed: computers on 1.3.0-beta.1 and 1.3.0-beta.2 sync the same account side
+by side. Proton is told `external-drive-dadrive@1.3.0-beta+2`.
 
 ### Security
 
-- **No telemetry, and nothing from outside can turn it on.** Sentry, the crash-reporting library Proton's sync
-  engine is built with, is no longer in the AppImage (DA Drive never started it), and the settings built in no
-  longer hold the key for Proton's crash reports. The AppImage now starts DA Drive with the .NET runtime's
-  diagnostics off whatever was set before, and without `DOTNET_STARTUP_HOOKS`, profilers, diagnostic ports,
-  `OTEL_*` or `SENTRY_*` settings, for DA Drive and for the programs it starts; the window and the sync service
-  also refuse startup hooks themselves. A request to Proton's addresses for reports, statistics or metrics is
-  refused before it is sent. TECHNICAL.md's new **No telemetry** section says what is off and how to check, and
-  lists exactly what each request carries.
+- **Sentry is out of the build, and settings from outside are taken out.** Sentry, the crash-reporting library
+  Proton's sync engine is built with, is no longer in the AppImage (DA Drive never started it), and the settings built
+  in no longer hold the key for Proton's crash reports. The AppImage now starts DA Drive with the .NET runtime's
+  diagnostics off whatever was set before, and without `DOTNET_STARTUP_HOOKS`, profilers, diagnostic ports, `OTEL_*`
+  or `SENTRY_*` settings, for DA Drive and for the programs it starts; the window and the sync service also refuse
+  startup hooks themselves. A request to Proton's addresses for reports, statistics or metrics is refused before it is
+  sent. TECHNICAL.md's new **No telemetry** section says what is off and how to check, and lists exactly what each
+  request carries.
 - **No certificate is fetched from elsewhere.** A server certificate whose chain lacks a certificate is refused as
   it is: DA Drive no longer lets .NET download the missing one from the address the certificate names, which is
   usually plain HTTP to a host of the certificate's choosing. Proton's servers send their whole chain, so nothing

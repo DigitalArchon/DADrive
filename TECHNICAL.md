@@ -573,8 +573,8 @@ says what you then see and can do. An item in the new form may first show up as 
 
 Only the requests the work needs, to Proton, over HTTPS.
 
-- No telemetry, crash reports, analytics, reports of failed checks or feature flags, and no
-  update check: see [No telemetry](#no-telemetry).
+- No telemetry, crash reports or analytics of DA Drive's own, Proton's reports of failed checks
+  and feature flags left unwired, and no update check: see [No telemetry](#no-telemetry).
 - Besides what the work needs, each request carries only:
   - `x-pm-appversion: external-drive-dadrive@1.3.0-beta+2`, as Proton asks of third-party apps;
   - `User-Agent: DADrive/1.3.0-beta.2`: DA Drive's name and version;
@@ -623,8 +623,13 @@ Only the requests the work needs, to Proton, over HTTPS.
 
 ### No telemetry
 
-DA Drive sends no telemetry, crash reports, usage statistics, metrics or analytics, and nothing set
-outside it can turn any on.
+DA Drive contains no telemetry, analytics or crash reporting of its own, and no update check. It
+leaves the reporting in Proton's code unwired, and Sentry, the crash-reporting library Proton's
+engine is built with, out of the build. It refuses requests to Proton's report addresses, and its
+requests carry only the headers listed above. Its AppImage takes out of the environment the
+settings known to load code into a .NET program or to turn reporting on, and turns the .NET
+runtime's diagnostics off; the programs refuse startup hooks. Every build checks that no known
+telemetry or crash-reporting library ships. In detail:
 
 - **Proton's reporting is left out.** Proton's engine and SDK, which DA Drive runs, come with error
   reporting (Sentry), usage statistics and metrics, reports of failed pin checks, bug reports and
@@ -636,8 +641,8 @@ outside it can turn any on.
   patch 49). Proton's code still makes clients for statistics, metrics and bug reports; nothing
   calls them, and DA Drive's network rule refuses every request under `/data/` or
   `/core/v4/reports/` before it is sent.
-- **No update check.** DA Drive never asks anyone whether there is a newer version.
-- **Nothing from outside turns it on.** The AppImage starts DA Drive's programs with the .NET
+- **No update check.** DA Drive has no code that asks whether there is a newer version.
+- **Settings from outside.** The AppImage starts DA Drive's programs with the .NET
   runtime's diagnostics off (its tracing socket, debugger and profiler), whatever was set before,
   and takes out of their environment what could load code into them or turn a report on:
   `DOTNET_STARTUP_HOOKS`, the profiler's `CORECLR_*` settings, `DOTNET_DiagnosticPorts`, the
@@ -656,6 +661,11 @@ outside it can turn any on.
   - Quit DA Drive and start it again with `HTTPS_PROXY` set to a proxy you run on this computer
     that logs the hosts asked for: every connection is to a `proton.me` address. (Proton's pinned
     certificates keep the proxy from reading the requests.)
+
+  These show what DA Drive itself contains and does. They cannot prove that nothing else on the
+  computer reports, and the environment is cleaned of the settings known to matter, not of every
+  possible one: a program running as you can still change DA Drive's own files or start it
+  another way.
 
 ### What DA Drive keeps on your computer
 

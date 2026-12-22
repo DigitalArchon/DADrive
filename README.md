@@ -145,9 +145,10 @@ syncs, re-reads them slowly in the background, and when one has changed without 
 edited it holds the file and offers to restore the good copy from your Drive.
 
 **It keeps to itself**
-- No telemetry, no crash reports, no analytics, no update check, and nothing set outside it can
-  turn any on ([how to check](TECHNICAL.md#no-telemetry)). It talks to Proton only, and only for
-  the work itself.
+- No telemetry, analytics, crash reporting or update check of its own; the reporting in Proton's
+  code is left unwired and its crash-reporting library left out of the build, and the AppImage
+  takes out of the environment the settings known to turn reporting on ([what is done, and how to
+  check](TECHNICAL.md#no-telemetry)). It talks to Proton only, and only for the work itself.
 - You sign in on Proton's own page in your browser; DA Drive never sees your password, and gets a
   session of its own. That page is Proton's code, as at any sign-in on the web (see [What end-to-end
   encryption does not cover](TECHNICAL.md#what-end-to-end-encryption-does-not-cover)).
