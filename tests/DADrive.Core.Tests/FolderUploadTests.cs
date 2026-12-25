@@ -182,16 +182,46 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
     }
 
     [Fact]
-    public async Task A_Drive_that_takes_no_more_is_not_asked_for_every_file_and_what_is_missing_is_counted()
+    public async Task A_full_folder_is_not_asked_for_every_file_and_the_other_folders_still_get_theirs()
     {
         A.Proton.Drive.MostChildren = 6;
         await using var a = await A.StartServiceAsync();
-        var source = Source("Many", [.. Enumerable.Range(0, 60).Select(i => ($"{i:00}.txt", $"{i}"))]);
+        var source = Source("Many", [.. Enumerable.Range(0, 60).Select(i => ($"Full/{i:00}.txt", $"{i}")), ("Other/one.txt", "1"), ("Other/two.txt", "2")]);
+        var asked = 0;
+        A.Proton.HoldAnswer = request =>
+        {
+            if (MakesAFile(request))
+            {
+                Interlocked.Increment(ref asked);
+            }
+
+            return null;
+        };
+        var ended = await EndedAsync(A, a, a.StartUploadFolder(source, a.DriveRoot()));
+        Assert.Equal((ActivityStatus.Failed, true), (ended.Status, ended.CanResume));
+        Assert.StartsWith("54 of 62 files did not go up; the first: \"Full/", ended.Error, StringComparison.Ordinal);
+        Assert.Contains("Proton takes no more items in this folder", ended.Error, StringComparison.Ordinal);
+        var many = await a.ListDriveAsync((await NamedAsync(a, a.DriveRoot(), "Many")).Id, Ct);
+        Assert.Equal(6, (await a.ListDriveAsync(many.Single(i => i.Name == "Full").Id, Ct)).Count);
+        Assert.Equal(["one.txt", "two.txt"], (await a.ListDriveAsync(many.Single(i => i.Name == "Other").Id, Ct)).Select(i => i.Name));
+        Assert.InRange(asked, 8, 20);
+    }
+
+    [Fact]
+    public async Task A_Drive_that_refuses_everything_is_not_asked_for_every_file_and_what_is_missing_is_counted()
+    {
+        await using var a = await A.StartServiceAsync();
+        var source = Source("Refused", [.. Enumerable.Range(0, 60).Select(i => ($"{i:00}.txt", $"{i}"))]);
+        A.Proton.AnswerWith = request => MakesAFile(request) ? Refusal() : null;
         var ended = await EndedAsync(A, a, a.StartUploadFolder(source, a.DriveRoot()));
         Assert.Equal((ActivityStatus.Failed, true), (ended.Status, ended.CanResume));
         Assert.StartsWith("The upload was given up: ", ended.Error, StringComparison.Ordinal);
-        Assert.Contains("54 of 60 files did not go up; the first: ", ended.Error, StringComparison.Ordinal);
-        Assert.Equal(6, (await a.ListDriveAsync((await NamedAsync(a, a.DriveRoot(), "Many")).Id, Ct)).Count);
+        Assert.Contains("60 of 60 files did not go up; the first: ", ended.Error, StringComparison.Ordinal);
+
+        // Taken again: all of it goes up, into the folder made before.
+        A.Proton.AnswerWith = null;
+        var done = await EndedAsync(A, a, a.ResumeTransfer(ended.Id));
+        Assert.Equal((ActivityStatus.Done, "Uploaded 60 files"), (done.Status, done.Outcome));
     }
 
     [Fact]

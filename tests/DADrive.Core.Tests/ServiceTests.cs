@@ -238,6 +238,14 @@ public sealed class ServiceTests
         await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Name == "holiday.jpg" && t.Status == ActivityStatus.Done), "upload done", 30);
         var uploaded = (await f.ListAsync(photos.Id)).Single(i => i.Name == "holiday.jpg");
 
+        // And a folder, with what is in it.
+        Directory.CreateDirectory(Path.Combine(f.Home, "Trip", "Day 1"));
+        File.WriteAllText(Path.Combine(f.Home, "Trip", "Day 1", "beach.jpg"), "sand");
+        var folder = await f.Client.CallAsync<int>(Methods.UploadFolder, new UploadRequest(Path.Combine(f.Home, "Trip"), photos.Id), cancellationToken: Ct);
+        await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Id == folder && t.Name == "Trip" && t.Outcome == "Uploaded 1 file" && t.Status == ActivityStatus.Done), "the folder up", 30);
+        var trip = (await f.ListAsync(photos.Id)).Single(i => i.Name == "Trip");
+        Assert.Equal("beach.jpg", Assert.Single(await f.ListAsync(Assert.Single(await f.ListAsync(trip.Id)).Id)).Name);
+
         var downloads = Path.Combine(f.Home, "Downloads");
         Directory.CreateDirectory(downloads);
         await f.Client.CallAsync<int>(Methods.Download, new DownloadRequest(uploaded.Id, "holiday.jpg", downloads), cancellationToken: Ct);

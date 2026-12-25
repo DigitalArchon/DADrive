@@ -3,6 +3,7 @@
 using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.Interop;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core.Backend;
 
@@ -13,9 +14,9 @@ namespace DADrive.Core.Backend;
 /// into it unless the user said so (<c>addTo</c>), and a file whose name is taken there is left alone, and said to be.
 /// </summary>
 /// <param name="browser">The Drive page's view of the Drive: what goes into an encrypted folder is encrypted on the way.</param>
-/// <param name="makeFolder">Makes a folder on the Drive (in a folder, by a name) as the Drive page does; answers with its ID.</param>
+/// <param name="makeFolder">Makes a folder on the Drive (in a folder, by a name) as the Drive page does; answers with its ID, or throws what the Drive page's view of the Drive threw.</param>
 /// <param name="upload">Uploads a file (its path) into a folder of the Drive as the Drive page does.</param>
-/// <param name="checkName">Throws where a file of that name may not go up.</param>
+/// <param name="checkName">Throws where a file or folder of that name may not go up.</param>
 /// <param name="uploadsMoved">How many signs there have been that an upload of the service moved: one waiting its turn behind them is not stuck.</param>
 /// <param name="uploadMoved">Told when a file of this upload moved.</param>
 /// <param name="limits">How long each kind of wait may go on with nothing moving.</param>
@@ -42,7 +43,11 @@ internal sealed class FolderUpload(
     /// <summary>How many of its files go up at once.</summary>
     internal const int FilesAtOnce = 3;
 
-    /// <summary>After this many things in a row that the Drive did not take, the rest are not tried: it is not answering, or is full.</summary>
+    /// <summary>
+    /// After this many things in a row that the Drive did not take, the rest are not tried: it is not answering, or is
+    /// full. Those refused for what they are themselves (<see cref="OfItAlone"/>) are not counted: ten such at the start
+    /// would have every run, resumed ones too, given up at the same place, and the rest never tried.
+    /// </summary>
     internal const int GivenUpAfter = 10;
 
     /// <summary>How often the line says how far it is, at most.</summary>
@@ -73,6 +78,15 @@ internal sealed class FolderUpload(
 
         /// <summary>Why there is none.</summary>
         public string? NotMade { get; set; }
+
+        private volatile string? _takesNoMore;
+
+        /// <summary>The Drive takes no more items in it, in words: the rest of it is not asked for one by one.</summary>
+        public string? TakesNoMore
+        {
+            get => _takesNoMore;
+            set => _takesNoMore = value;
+        }
 
         /// <summary>The path of something in it, below the folder uploaded.</summary>
         public string Below(string name) => Parent is null ? name : $"{Relative}/{name}";
@@ -360,11 +374,20 @@ internal sealed class FolderUpload(
                 continue;
             }
 
+            if (folder.Same is null && folder.Parent.TakesNoMore is { } full)
+            {
+                folder.NotMade = full;
+                _foldersNotUp.Add((folder.Relative, full));
+
+                continue;
+            }
+
             Say(doing, () => $"Making its folders: {i:N0} of {folders.Count - 1:N0}");
             try
             {
                 if (folder.Same is null)
                 {
+                    ThrowIfNotToGoUp(folder.Name);
                     folder.DriveId = await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
                 }
                 else if (folder.Same is { IsFolder: true, ContentNotOurs: false })
@@ -386,7 +409,12 @@ internal sealed class FolderUpload(
             {
                 folder.NotMade = Why(ex);
                 _foldersNotUp.Add((folder.Relative, folder.NotMade));
-                if (++_inARow >= GivenUpAfter || ex is StalledException)
+                if (IsFull(ex))
+                {
+                    folder.Parent.TakesNoMore = folder.NotMade;
+                }
+
+                if (ex is StalledException || (!OfItAlone(ex) && ++_inARow >= GivenUpAfter))
                 {
                     _gaveUp = folder.NotMade;
                 }
@@ -418,6 +446,9 @@ internal sealed class FolderUpload(
                 sent += more;
                 progress.Report(Math.Min(1, sent / weight));
             }
+
+            // Here too, not only as a file starts: while the last few large ones go up, none does.
+            SayHowFar();
         }
 
         void SayHowFar() => Say(doing, () => $"{Volatile.Read(ref _uploaded) + Volatile.Read(ref _there):N0} of {_files:N0} files are on your Drive");
@@ -434,6 +465,11 @@ internal sealed class FolderUpload(
                 try
                 {
                     SayHowFar();
+                    if (file.Folder.TakesNoMore is { } full)
+                    {
+                        throw new NotGivenException(full);
+                    }
+
                     await UploadAsync(file, part, cancellationToken).ConfigureAwait(false);
                     Interlocked.Increment(ref _uploaded);
                     Volatile.Write(ref _inARow, 0);
@@ -446,7 +482,12 @@ internal sealed class FolderUpload(
                         _filesNotUp.Add((file.Relative, why));
                     }
 
-                    if (ex is StalledException || (ex is not NotGivenException && Interlocked.Increment(ref _inARow) >= GivenUpAfter))
+                    if (IsFull(ex))
+                    {
+                        file.Folder.TakesNoMore = why;
+                    }
+
+                    if (ex is StalledException || (!OfItAlone(ex) && Interlocked.Increment(ref _inARow) >= GivenUpAfter))
                     {
                         _gaveUp ??= why;
                     }
@@ -477,12 +518,8 @@ internal sealed class FolderUpload(
                         throw new NotGivenException("it is no longer a file");
                     }
 
-                    checkName(file.Name);
+                    ThrowIfNotToGoUp(file.Name);
                     using var readable = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-                }
-                catch (ServiceException ex)
-                {
-                    throw new NotGivenException(ex.Message);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -508,6 +545,28 @@ internal sealed class FolderUpload(
             "It made no progress for some minutes: the Drive took nothing, or the folder on this computer stopped answering",
             cancellationToken).ConfigureAwait(false);
     }
+
+    private void ThrowIfNotToGoUp(string name)
+    {
+        try
+        {
+            checkName(name);
+        }
+        catch (ServiceException ex)
+        {
+            throw new NotGivenException(ex.Message);
+        }
+    }
+
+    /// <summary>The folder on the Drive has as many items as Proton takes in one.</summary>
+    private static bool IsFull(Exception ex) => ex is FileSystemClientException { ErrorCode: FileSystemErrorCode.TooManyChildren };
+
+    /// <summary>Whether a failure is of that file or folder alone (its name, its place, its content here), and says nothing of whether the Drive would take the next.</summary>
+    private static bool OfItAlone(Exception ex) => ex is NotGivenException or FileSystemClientException
+    {
+        ErrorCode: FileSystemErrorCode.TooManyChildren or FileSystemErrorCode.InvalidName or FileSystemErrorCode.DuplicateName
+            or FileSystemErrorCode.TransferAbortedDueToFileChange or FileSystemErrorCode.IntegrityFailure or FileSystemErrorCode.LocalStorageError,
+    };
 
     /// <summary>
     /// Runs work for as long as something moves: with nothing for the limit, it is told to stop and let go of, whether or

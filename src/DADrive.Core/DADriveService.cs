@@ -2429,12 +2429,32 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException("Choose a folder to upload.");
         }
 
-        ThrowIfBadName(name);
-        ThrowIfHeaderName(name);
+        void CheckName(string given)
+        {
+            ThrowIfBadName(given);
+            ThrowIfHeaderName(given);
+        }
+
+        CheckName(name);
         var browser = Browser();
         var folder = new FolderUpload(
             browser,
-            CreateDriveFolderAsync,
+            async (into, made, ct) =>
+            {
+                // The folder itself as New folder makes it (at the top of the Drive it is then known here to be plain).
+                // Those in it too, but for the error, which the upload is to see as it is and not in words.
+                if (into == parentId)
+                {
+                    return await CreateDriveFolderAsync(into, made, ct).ConfigureAwait(false);
+                }
+
+                ThrowIfClockHeld();
+                var id = await browser.CreateFolderAsync(into, made, ct).WaitAsync(BrowserCallLimit, ct).ConfigureAwait(false);
+                _backend?.ChangedHere();
+                LookSoon();
+
+                return id;
+            },
             (path, into, progress, ct) =>
             {
                 // Looked at for each file: an upload of many takes long enough for the clock to be found wrong meanwhile.
@@ -2442,11 +2462,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 return browser.UploadAsync(path, into, progress, ct);
             },
-            file =>
-            {
-                ThrowIfBadName(file);
-                ThrowIfHeaderName(file);
-            },
+            CheckName,
             () => UploadsMoved,
             UploadMoved,
             new FolderUpload.Limits(LocalCheckLimit, ListingStallLimit, UploadStallLimit));
