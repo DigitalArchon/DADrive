@@ -370,9 +370,10 @@ public sealed record AvailabilityRequest(IReadOnlyList<string> Paths, string Ava
 public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, DateTime SinceUtc, bool Restoring = false);
 
 /// <summary>A download or upload started from the Drive browser.</summary>
-/// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
+/// <param name="CanResume">A folder download that did not all arrive, and kept what it brought, or a folder upload that did not all go up: it can be started again from there.</param>
 /// <param name="Outcome">What a transfer that ended well found, where it was started to find something out (a comparison of originals): said in place of "Downloaded".</param>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable, string? Outcome = null);
+/// <param name="Doing">What a transfer under way is doing, or how far it is, where it says so itself (a folder upload): said in place of "Uploading…".</param>
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable, string? Outcome = null, string? Doing = null);
 
 /// <summary>
 /// Where a transfer that can be paused stands. <see cref="Resuming"/>: the user resumed it, and it waits for one of the
@@ -1164,6 +1165,13 @@ public static class Methods
     public const string DeleteFromTrash = "deleteFromTrash";
     public const string UploadSharedVersion = "uploadSharedVersion";
     public const string Upload = "upload";
+
+    /// <summary>
+    /// Uploads a folder of this computer with everything below it into a folder of the Drive (<see cref="UploadRequest"/>),
+    /// as one transfer; answers with the transfer's number. Nothing on the Drive is written over; where a folder of its
+    /// name is there already, the transfer fails saying so, and <see cref="ResumeTransfer"/> then adds to that one.
+    /// </summary>
+    public const string UploadFolder = "uploadFolder";
     public const string Download = "download";
 
     /// <summary>
@@ -1203,7 +1211,7 @@ public static class Methods
 
     public const string PauseTransfer = "pauseTransfer";
 
-    /// <summary>Starts a folder download that did not all arrive again from where it got to (<see cref="TransferIdRequest"/>; returns the new transfer's ID).</summary>
+    /// <summary>Starts a folder download that did not all arrive, or a folder upload that did not all go up, again from where it got to (<see cref="TransferIdRequest"/>; returns the new transfer's ID).</summary>
     public const string ResumeTransfer = "resumeTransfer";
 
     /// <summary>Takes finished transfers, failed ones included, off the list.</summary>

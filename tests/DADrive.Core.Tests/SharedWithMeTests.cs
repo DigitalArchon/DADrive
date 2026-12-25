@@ -317,6 +317,29 @@ public sealed class SharedWithMeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_is_uploaded_into_a_shared_folder_by_an_editor()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Work", [], editor: true));
+        var source = Directory.CreateDirectory(_drive.Folder.Combine("Report")).FullName;
+        Directory.CreateDirectory(Path.Combine(source, "Figures"));
+        await File.WriteAllTextAsync(Path.Combine(source, "report.txt"), "the report", Ct);
+        await File.WriteAllTextAsync(Path.Combine(source, "Figures", "one.csv"), new string('1', 300_000), Ct);
+        Assert.Equal("done", await DownloadedAsync(service, service.StartUploadFolder(source, root.Id)));
+        var report = Assert.Single(await service.ListDriveAsync(root.Id, Ct));
+        var inside = await service.ListDriveAsync(report.Id, Ct);
+        Assert.Equal(["Figures", "report.txt"], inside.Select(i => i.Name));
+        Assert.Equal("one.csv", Assert.Single(await service.ListDriveAsync(inside[0].Id, Ct)).Name);
+
+        // Added to: nothing is sent twice.
+        var refused = service.StartUploadFolder(source, root.Id);
+        Assert.Contains("already a folder called \"Report\"", await DownloadedAsync(service, refused), StringComparison.Ordinal);
+        var again = service.ResumeTransfer(refused);
+        Assert.Equal("done", await DownloadedAsync(service, again));
+        Assert.Equal("Uploaded 0 files; 2 were there already (same name, size and time)", service.GetState().Transfers.Single(t => t.Id == again).Outcome);
+    }
+
+    [Fact]
     public async Task A_picture_uploaded_into_a_plain_shared_folder_has_a_preview()
     {
         Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");

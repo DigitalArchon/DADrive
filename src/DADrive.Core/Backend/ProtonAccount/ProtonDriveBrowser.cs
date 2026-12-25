@@ -949,6 +949,13 @@ internal sealed partial class ProtonDriveBrowser(
     internal static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, IFileProgress? progress, CancellationToken cancellationToken)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+        return await Sha1Async(stream, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The same, of a file open already, read from where it is to its end.</summary>
+    internal static async Task<ReadOnlyMemory<byte>> Sha1Async(FileStream stream, IFileProgress? progress, CancellationToken cancellationToken)
+    {
         var size = stream.Length;
         const int bufferSize = 256 * 1024;
         // SHA-1 is the checksum Proton's upload checks again against the bytes actually sent.

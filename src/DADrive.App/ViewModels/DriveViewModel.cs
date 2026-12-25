@@ -170,14 +170,13 @@ public sealed partial class TransferItemViewModel : ObservableObject
     private readonly Func<Task>? _resume;
     private readonly Func<bool, Task>? _pause;
 
-    /// <param name="resume">Starts a folder download that did not all arrive again from where it got to.</param>
+    /// <param name="resume">Starts a folder's download or upload that did not get to its end again from where it got to.</param>
     public TransferItemViewModel(TransferInfo info, Func<Task> cancel, Func<Task>? resume = null, Func<bool, Task>? pause = null)
     {
         _cancel = cancel;
         _resume = resume;
         _pause = pause;
         Id = info.Id;
-        Name = info.Name;
         Icon = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
         Update(info);
     }
@@ -187,7 +186,9 @@ public sealed partial class TransferItemViewModel : ObservableObject
 
     public int Id { get; }
 
-    public string Name { get; }
+    /// <summary>What it is called: for an import of photos, how far it is too, so it changes as that goes on.</summary>
+    [ObservableProperty]
+    public partial string Name { get; private set; } = string.Empty;
 
     public string Icon { get; }
 
@@ -218,7 +219,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
 
     public bool ShowCancel => CanCancel && !IsConfirmingCancel;
 
-    /// <summary>A folder download that did not all arrive, and kept what it brought: Resume goes on from there.</summary>
+    /// <summary>A folder's download or upload that did not get to its end, and kept what it did: Resume goes on from there.</summary>
     [ObservableProperty]
     public partial bool CanResume { get; private set; }
 
@@ -265,6 +266,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
         }
 
         Info = info;
+        Name = info.Name;
         What = info.Status switch
         {
             ActivityStatus.Done => info.Outcome ?? info.Direction switch { TransferDirection.Upload => "Uploaded", TransferDirection.Other => "Done", _ => "Downloaded" },
@@ -275,6 +277,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
             _ when info.Pause == PauseState.Paused => $"Paused at {info.Progress:P0}",
             _ when info.Pause == PauseState.Resuming => $"Paused at {info.Progress:P0}: goes on as soon as another transfer ends",
             _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
+            _ when info.Doing is { Length: > 0 } doing => doing,
             _ => info.Direction switch { TransferDirection.Upload => "Uploading…", TransferDirection.Other => "Reading…", _ => "Downloading…" },
         };
         Progress = info.Progress * 100;
@@ -2388,6 +2391,10 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public Task UploadAsync(string localPath, string folderId) =>
         TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId)));
+
+    /// <summary>Uploads a folder chosen in the folder dialog, with everything in it, into the folder that was shown when the dialog opened: one transfer.</summary>
+    public Task UploadFolderAsync(string localFolder, string folderId) =>
+        TryAsync(() => Service.CallAsync(Methods.UploadFolder, new UploadRequest(localFolder, folderId)));
 
     /// <summary>
     /// Downloads a file to the place and under the name chosen in the save dialog. The file is the one that was

@@ -173,6 +173,7 @@ internal sealed class FakeService : IServiceClient
             Methods.PreviewArchive => ArchivePreviewOf((ArchivePreviewRequest)parameters!),
             Methods.ListDriveArchives => DriveArchives,
             Methods.DownloadFolder => FolderDownloadId,
+            Methods.Upload or Methods.UploadFolder => 79,
             Methods.ArchiveFolder => ArchiveMade((ArchiveRequest)parameters!),
             Methods.ArchiveSheet => new ArchiveSheet("Tax papers", "At the top of your Drive, as the encrypted folder \"Tax papers\"", new string('h', 122), "QF4T", OwnCode: true),
             Methods.CreateDriveFolder => "new-folder",

@@ -8,6 +8,20 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Added
+
+- **Upload a folder from the Drive page.** **Upload a folder…**, beside **Upload…**, copies a folder of this computer
+  with everything in it into the folder you are looking at, as one transfer; only files could be chosen before. Nothing
+  on your Drive is written over: where a folder of that name is there already, nothing goes into it until you press
+  **Resume**, which adds what it does not have. An upload that was stopped, or did not all go up, says so and goes on
+  from there with **Resume** too. Links and special files are left out, and the line says how many.
+
+### Fixed
+
+- An import into Photos counts on its transfer line as it goes: the line stayed at the text it began with, so how many
+  photos went up, and how many were there already, was not shown.
+- An upload into a folder shared with you shows **Checking** while the file is first read, as other uploads do.
+
 ## [1.3.0-beta.2] - 2026-12-22
 
 Less reporting code, and fewer ways in from outside. DA Drive never sent telemetry or crash reports, but Proton's sync

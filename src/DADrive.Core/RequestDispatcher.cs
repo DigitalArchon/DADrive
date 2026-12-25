@@ -529,6 +529,12 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartUpload(request.LocalPath, request.ParentId));
             }
 
+            case Methods.UploadFolder:
+            {
+                var request = Params<UploadRequest>();
+                return JsonValue.Create(service.StartUploadFolder(request.LocalPath, request.ParentId));
+            }
+
             case Methods.Download:
             {
                 var request = Params<DownloadRequest>();

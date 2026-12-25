@@ -90,6 +90,8 @@
         <Button Margin="0,0,8,6" Click="Upload" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource UploadIcon}" Width="13" Height="13" /><TextBlock Text="Upload…" /></StackPanel>
         </Button>
+        <Button Margin="0,0,8,6" Content="Upload a folder…" Click="UploadFolder" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}"
+                ToolTip.Tip="A folder of this computer, with everything in it. It is copied once, not synced: for that, add it on the Folders page." />
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}" IsVisible="{Binding !AtComputers}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
@@ -554,7 +556,7 @@
                             IsVisible="{Binding PauseButton, Converter={x:Static ObjectConverters.IsNotNull}}" IsEnabled="{Binding !IsConfirmingCancel}"
                             ToolTip.Tip="Resume in this session within an hour. Closing the service or signing out stops the transfer." />
                     <Button Classes="link" Content="Cancel" Command="{Binding CancelCommand}" IsVisible="{Binding ShowCancel}" />
-                    <Button Classes="link" Content="Resume" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" ToolTip.Tip="Go on from where it got to: what arrived is kept, and only what is missing or changed is fetched." />
+                    <Button Classes="link" Content="Resume" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" ToolTip.Tip="Go on from where it got to: what is there already is kept, and only the rest is transferred." />
                     <!-- Asked once more: Keep takes Cancel's place, so a second click there by mistake keeps it going. -->
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsConfirmingCancel}">
                       <TextBlock Classes="small" Text="Stop it?" VerticalAlignment="Center" />

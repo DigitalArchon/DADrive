@@ -185,7 +185,7 @@ internal sealed partial class ProtonDriveSharing
             throw new ServiceException("A Proton document or spreadsheet is edited in Proton's Docs, not replaced by a file.");
         if (!DADriveService.IsRegularFile(path)) throw new ServiceException("Only a regular file can be uploaded.");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
-        var sha1 = await SHA1.HashDataAsync(stream, ct).ConfigureAwait(false);
+        var sha1 = await ProtonDriveBrowser.Sha1Async(stream, progress as IFileProgress, ct).ConfigureAwait(false);
         stream.Position = 0;
         var metadata = new FileUploadMetadata { LastModificationTime = File.GetLastWriteTimeUtc(path) };
         var client = SharedClient();

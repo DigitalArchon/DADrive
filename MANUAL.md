@@ -384,6 +384,22 @@ and time left. **Pause** appears on a single-file transfer of more than 4 MiB on
 progress; **Resume** within an hour goes on with the same transfer. A paused transfer gives its
 place to the next one waiting.
 
+**Uploading a folder.** **Upload a folder…** copies a folder of this computer, with everything in it,
+into the folder you are looking at, as one transfer. It is copied once, not kept in sync: for that,
+add it on the Folders page. Its line says how many files are on your Drive so far, and at the end
+how many went up. (The checks of a single file's upload apply to each; **Pause** is not offered.)
+
+- Nothing on your Drive is written over. If a folder of that name is there already, nothing is
+  uploaded and the line says so; **Resume** then adds to it what it does not have. A file with the
+  same name, size and time as one there is taken for the same file and not sent again. Any other
+  file whose name is taken is left out, and the line says so.
+- If you stop it, or some files could not go up, what went up stays on your Drive. The line says
+  how many did not and why the first did not, and **Resume** sends only the rest.
+- Symbolic links, and special files such as pipes and devices, are left out and counted. Hidden
+  files go up like any other: what a sync folder leaves out by its rules is not left out here.
+- A folder of more than 100,000 items is refused before anything is sent: sync it instead. Folders
+  more than 100 levels deep are left out, and said to be.
+
 **Downloads.** **Download…** asks where to save and under what name. Nothing that is already
 there is ever written over: a name that is taken fails the download, saying so. While a file
 comes it is written beside its name as a hidden `.~<name>-<random>-download.tmp` file, and gets

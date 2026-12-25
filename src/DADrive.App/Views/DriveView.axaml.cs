@@ -192,6 +192,25 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void UploadFolder(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        // Into the folder shown when the dialog opened, as for files.
+        var folderId = model.CurrentId;
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose a folder to upload (with everything in it)", AllowMultiple = true });
+        foreach (var folder in folders)
+        {
+            if (folder.TryGetLocalPath() is { } path)
+            {
+                await model.UploadFolderAsync(path, folderId);
+            }
+        }
+    }
+
     private async void DownloadVersion(object? sender, RoutedEventArgs e)
     {
         if (Model is not { Target: { } file } model || (sender as Control)?.DataContext is not VersionItemViewModel version)

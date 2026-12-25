@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using DADrive.App.ViewModels;
@@ -94,6 +95,57 @@ public sealed class DriveSelectionScreenTests
         drive.CancelModeCommand.Execute(null);
         drive.StartNewFolderCommand.Execute(null);
         Assert.Equal(editor, drive.IsNaming);
+    });
+
+    /// <summary>
+    /// A folder is uploaded from the Drive page as files are: a button of its own, offered where files can go up. Its
+    /// line says how far it is and what came of it; and the line of an import of photos, which counts in its name, does
+    /// not stay at the name it began with.
+    /// </summary>
+    [Theory]
+    [InlineData(1040)]
+    [InlineData(760)]
+    public Task A_folder_can_be_uploaded_and_its_line_says_how_far_it_is(int width) => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        window.Width = width;
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Headless.Settle();
+        var button = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Upload a folder…"));
+        Assert.True(button.IsEffectivelyVisible && button.IsEffectivelyEnabled);
+        var right = button.TranslatePoint(new Point(button.Bounds.Width, 0), window)!.Value.X;
+        Assert.True(right <= window.Bounds.Width, $"the button ends at {right} in a window of {window.Bounds.Width}");
+
+        await drive.UploadFolderAsync("/home/jamie/Holiday 2026", "root");
+        Assert.Equal([new UploadRequest("/home/jamie/Holiday 2026", "root")], Sent(service, Methods.UploadFolder));
+
+        void Transfers(params TransferInfo[] transfers)
+        {
+            service.Set(service.State! with { Transfers = transfers });
+            Headless.Settle();
+        }
+
+        Transfers(
+            new TransferInfo(1, "Importing into Photos", TransferDirection.Upload, ActivityStatus.InProgress, 0, null),
+            new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.InProgress, 0.1, null, Doing: "120 of 3,400 files are on your Drive"));
+        var lines = drive.Transfers.ToList();
+        Assert.Equal("120 of 3,400 files are on your Drive", lines[0].What);
+        Headless.Screenshot(window, $"10u-drive-upload-folder-{width}");
+
+        Transfers(
+            new TransferInfo(1, "Importing into Photos: 12 uploaded, 3 there already", TransferDirection.Upload, ActivityStatus.InProgress, 0.5, null),
+            new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, 1, null, Outcome: "Uploaded 3,400 files"));
+        Assert.Equal(lines, drive.Transfers);
+        Assert.Equal("Uploaded 3,400 files", lines[0].What);
+        Assert.Equal("Importing into Photos: 12 uploaded, 3 there already", lines[1].Name);
+
+        // In the trash nothing goes up, a folder no more than a file.
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.False(button.IsEffectivelyVisible);
     });
 
     /// <summary>
