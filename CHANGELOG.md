@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.3.0-beta.4] - 2026-12-26
+
+A small one, about uploading and downloading from the Drive page: a folder says how far it is, its small files go up
+first, and Recent activity on the Overview page shows what was done there. Nothing about how DA Drive keeps your files
+has changed: computers on any 1.3.0 beta sync the same account side by side. Proton is told
+`external-drive-dadrive@1.3.0-beta+4`.
+
 ### Changed
 
 - A folder uploaded from the Drive page goes up smallest files first. Proton's client sends the files behind a large one
