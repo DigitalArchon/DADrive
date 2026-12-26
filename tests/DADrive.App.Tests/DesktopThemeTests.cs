@@ -65,8 +65,26 @@ public sealed class DesktopThemeTests
         public static async Task<PrivateBus> StartAsync()
         {
             Assert.SkipUnless(File.Exists("/usr/bin/dbus-daemon"), "Needs dbus-daemon");
-            var daemon = Start("dbus-daemon", ["--session", "--nofork", "--print-address=1"]);
+
+            // With no services to start: by the desktop's own configuration the bus started the real portal of the
+            // computer the tests run on, which then answered.
+            var config = Path.Combine(AppContext.BaseDirectory, $"private-bus-{Guid.NewGuid():N}.conf");
+            await File.WriteAllTextAsync(config, """
+                <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+                <busconfig>
+                  <type>session</type>
+                  <listen>unix:tmpdir=/tmp</listen>
+                  <auth>EXTERNAL</auth>
+                  <policy context="default">
+                    <allow send_destination="*" eavesdrop="true"/>
+                    <allow eavesdrop="true"/>
+                    <allow own="*"/>
+                  </policy>
+                </busconfig>
+                """, TestContext.Current.CancellationToken);
+            var daemon = Start("dbus-daemon", [$"--config-file={config}", "--nofork", "--print-address=1"]);
             var address = await daemon.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            File.Delete(config);
             Assert.False(string.IsNullOrEmpty(address), "dbus-daemon gave no address");
             return new PrivateBus(daemon, address!);
         }

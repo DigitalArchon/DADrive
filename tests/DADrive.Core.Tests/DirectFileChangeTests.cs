@@ -60,7 +60,19 @@ public sealed class DirectFileChangeTests : HostileServerTestsBase
         }
 
         a.SyncNow();
-        string Here() => File.Exists(path) ? File.ReadAllText(path) : "gone";
+        string Here()
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Looked for first, it could go between that and the reading, which failed the test.
+                return "gone";
+            }
+        }
+
         string Expected() => replace ? "change elsewhere" : "gone";
         await Drive.WaitUntilAsync(() => Here() == Expected() || a.GetState().Folders.Single().NotSynced is { Length: > 0 }, "remote event applied or held");
         if (localFile == LocalFile.Unchanged)

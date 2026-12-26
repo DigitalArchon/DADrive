@@ -251,12 +251,10 @@ public sealed class ArchiveScreenTests
         // Downloaded, whole, into a folder chosen; the download is listed on the page as it goes.
         service.FolderDownloadId = 7;
         await plain.DownloadAsync("/home/jamie/Downloads");
-        Assert.Equal(Methods.DownloadFolder, service.Calls[^1].Method);
-        var asked = Assert.IsType<DownloadRequest>(service.Calls[^1].Parameters);
-        Assert.Equal(new DownloadRequest("a20", "Old projects", "/home/jamie/Downloads"), asked with { Place = null });
+        Assert.Equal((Methods.DownloadFolder, (object?)new DownloadRequest("a20", "Old projects", "/home/jamie/Downloads")), service.Calls[^1]);
 
         // The archive itself is what the activity list's line is about: not shown there while it is locked.
-        Assert.Equal(["a20"], asked.Place!.Folders);
+        Assert.Equal(["a20"], service.Places[^1].Place!.Folders);
         service.Set(service.State with { Transfers = [new TransferInfo(7, "Old projects", TransferDirection.Download, ActivityStatus.InProgress, 0.3, null, Folder: new FolderProgress(7, 12, 6_000_000_000, 21_000_000_000, 10_000_000, new FileOnItsWay("disk image.iso", 5_000_000_000, 19_000_000_000, Checking: false)))] });
         Headless.Settle();
         var coming = Assert.Single(page.Transfers);
