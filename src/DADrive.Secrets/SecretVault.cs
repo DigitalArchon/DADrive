@@ -391,6 +391,10 @@ public sealed class SecretVault
         File.Delete(PathOf(name));
     }
 
+    /// <summary>The names of the items stored whose name starts with <paramref name="prefix"/>: all of one kind.</summary>
+    public IReadOnlyList<string> Names(string prefix) => !Directory.Exists(_directory) ? [] :
+        [.. Directory.GetFiles(_directory, "*.bin").Select(file => Path.GetFileNameWithoutExtension(file)).Where(name => name.StartsWith(prefix, StringComparison.Ordinal))];
+
     /// <summary>
     /// Deletes every item whose name starts with <paramref name="prefix"/> (all of one kind, such as an account's), but
     /// the one named <paramref name="except"/>, if given.

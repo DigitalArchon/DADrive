@@ -385,8 +385,9 @@ progress; **Resume** within an hour goes on with the same transfer. A paused tra
 place to the next one waiting. **Recent activity** on the Overview page shows your uploads and
 downloads too once they have begun, each as one line (a whole folder's as well) with what came of it
 and from where to where; those under way are on top. They stay there when you clear the list on the
-Drive page, until you sign out or DA Drive is restarted. The page shows the 100 newest lines, those of
-your sync folders among them. **Resume** is on the Drive page only, until you clear its list.
+Drive page, until you sign out or DA Drive is restarted; the upload of a folder that is not done is
+there after a restart too. The page shows the 100 newest lines, those of your sync folders among
+them. **Resume** is on the Drive page only, until you clear its list.
 
 **Uploading a folder.** **Upload a folder…** copies a folder of this computer, with everything in
 it, into the folder you are looking at, as one transfer. It is copied once, not kept in sync: for
@@ -408,6 +409,12 @@ files went up. (The checks of a single file's upload apply to each; **Pause** is
   how many did not and why the first did not, and **Resume** sends only the rest. A file that was
   just ending as you pressed Stop may still arrive: DA Drive asks your Drive about it, and with
   [change records](#change-records) on records it as its own.
+- If DA Drive is closed, updated or cut off before the upload is done, its line is on the list again
+  when DA Drive next starts, also where the upload was still waiting its turn, had failed or was
+  stopped by you. Nothing goes on by itself: press **Resume**. Files that went up are not sent again;
+  one that was partly sent starts from its beginning. The line stays until the upload is done, you
+  clear the list or you sign out. One into an archive with a code of its own is shown while that
+  archive is open on this computer.
 - To tell what is there already, files with the same name and size are read again here and compared
   with the checksum on your Drive. In an encrypted folder there is no such checksum: what this upload
   sent is remembered until it is done, and other files are read back from your Drive, which takes as
@@ -418,7 +425,8 @@ files went up. (The checks of a single file's upload apply to each; **Pause** is
   deleted since, or another folder is now in the place of the one on this computer, nothing is
   uploaded and the line says so. The same goes for each folder in it: if one was renamed, moved or
   deleted on your Drive, nothing more goes into that one, or into another that has its name now, and
-  the rest goes up.
+  the rest goes up. After a restart of DA Drive, the folder on this computer is told from another at
+  its place on ext4, btrfs and XFS; on a USB stick or a share, the one that is there is taken for it.
 - Symbolic links, and special files such as pipes and devices, are left out and counted, also one
   put in the place of a file or folder while the upload is going on. Hidden files go up like any
   other: what a sync folder leaves out by its rules is not left out here.

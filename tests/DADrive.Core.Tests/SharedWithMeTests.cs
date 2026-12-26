@@ -339,6 +339,33 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Equal("Uploaded 0 files; 2 were there already (same name and content)", service.GetState().Transfers.Single(t => t.Id == again).Outcome);
     }
 
+    /// <summary>Resumed first thing, before anything shared was looked at: the folder is found again by its ID alone.</summary>
+    [Fact]
+    public async Task A_folder_upload_into_a_shared_folder_goes_on_after_DA_Drive_was_closed()
+    {
+        var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Work", [], editor: true));
+        var source = Directory.CreateDirectory(_drive.Folder.Combine("Report")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(source, "one.txt"), "1", Ct);
+        await File.WriteAllTextAsync(Path.Combine(source, "two.txt"), "22", Ct);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        _drive.Proton.HoldAnswer = request =>
+            request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/files", StringComparison.Ordinal) && Interlocked.Increment(ref asked) > 1 ? release.Task : null;
+        service.StartUploadFolder(source, root.Id, new DrivePlace("Shared with me/Work", [root.Id]));
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref asked) == 2 && service.GetState().Transfers.Single().Folder is { Done: 1 }, "one file up, and one on its way");
+        await service.DisposeAsync();
+        _drive.Proton.HoldAnswer = null;
+        release.TrySetResult();
+
+        await using var after = await _drive.StartServiceAsync(signIn: false);
+        var again = after.ResumeTransfer(Assert.Single(after.GetState().Transfers).Id);
+        Assert.Equal("done", await DownloadedAsync(after, again));
+        Assert.Equal("Uploaded 1 file; 1 was there already (same name and content)", after.GetState().Transfers.Single(t => t.Id == again).Outcome);
+        var report = Assert.Single(await after.ListDriveAsync(root.Id, Ct));
+        Assert.Equal(["one.txt", "two.txt"], (await after.ListDriveAsync(report.Id, Ct)).Select(i => i.Name));
+    }
+
     [Fact]
     public async Task A_picture_uploaded_into_a_plain_shared_folder_has_a_preview()
     {

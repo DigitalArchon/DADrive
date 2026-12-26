@@ -849,6 +849,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         // none at all while none is ending.
         using var ending = _backend is { } uploading ? await uploading.QuietUploadsAsync().ConfigureAwait(false) : null;
         await _stopping.CancelAsync().ConfigureAwait(false);
+        await KeepUploadsAtTheEndAsync().ConfigureAwait(false);
 
         // Unmounted first: a program waiting on a file is told at once, and nothing is left mounted to hang anyone.
         await StopMountsAsync().ConfigureAwait(false);
@@ -994,7 +995,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 ActivityToShow(hiddenActivity),
                 heldFolders,
                 heldMass,
-                [.. _transfers.Values.OrderByDescending(t => t.Id)],
+                [.. _transfers.Values.Where(IsListed).OrderByDescending(t => t.Id)],
                 new SettingsInfo(
                     _settings.JournalEnabled,
                     _settings.JournalRetentionDays,
@@ -1366,6 +1367,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ApplyJournalSetting();
             ClearRestoreDownloads();
             ClearFolderDownloadRecords();
+            Unfinished?.ForgetAll();
             _detailedLog?.Set(false);
             _detailedLog?.Set(_settings.DetailedLog);
         }
@@ -2489,9 +2491,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         // opening waited for to its end: the folder may be on a share that does not answer (see StartUpload).
         folder.Open(UploadFolderOpenWait);
 
-        // Resumed, it goes into the folder of its name that is there, which may be an archive: it is one of the folders
-        // its line is about, as a folder downloaded is.
-        var place = asked.Destination is { } into ? new DrivePlace(asked.Place?.Shown ?? string.Empty, [.. asked.Place?.Folders ?? [], into]) : asked.Place;
+        var over = new CancellationTokenSource();
         var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var transfer = StartTransfer(
             asked.Name,
@@ -2509,16 +2509,33 @@ public sealed partial class DADriveService : IAsyncDisposable
             canResume: () => folder.CanResume,
             neverRan: folder.Close,
             outcome: () => folder.Outcome,
-            activity: new(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(asked.LocalFolder)), place));
+            activity: UploadActivity(asked),
+            whenOver: () => _ = Task.Run(async () =>
+            {
+                await over.CancelAsync().ConfigureAwait(false);
+                UploadOver(asked, await started.Task.ConfigureAwait(false));
+            }));
         lock (_lock)
         {
             _folderUploads[transfer] = asked;
+            asked.Line = transfer;
+            asked.Over = asked.Settled = asked.StoppedHere = false;
+            asked.Archives = OwnCodeArchivesIn(asked.Place);
         }
 
         started.SetResult(transfer);
 
+        // Written down from here on, one that waits its turn too: DA Drive may be closed before it is done.
+        _ = KeepUploadAsync(asked, folder.Opening, over.Token);
+
         return transfer;
     }
+
+    /// <summary>What the activity list says of a folder upload.</summary>
+    private static TransferActivity UploadActivity(FolderUpload.Asked asked) =>
+        // Resumed, it goes into the folder of its name that is there, which may be an archive: it is one of the folders
+        // its line is about, as a folder downloaded is.
+        new(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(asked.LocalFolder)), asked.Destination is { } into ? new DrivePlace(asked.Place?.Shown ?? string.Empty, [.. asked.Place?.Folders ?? [], into]) : asked.Place);
 
     /// <summary>
     /// Starts a download into a local folder, under the name asked for (the file's own, or another the user chose);
@@ -3399,7 +3416,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
     /// <param name="outcome">Asked when the transfer ended well: what it found, for one started to find something out (<see cref="TransferInfo.Outcome"/>).</param>
     /// <param name="activity">What the activity list says of it. None, and it is not told of there (a private copy, a comparison).</param>
-    internal int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null, TransferActivity? activity = null)
+    /// <param name="whenOver">Called when it is over and its line says how it ended.</param>
+    internal int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null, TransferActivity? activity = null, Action? whenOver = null)
     {
         asItIsNow ??= static line => line;
         int id;
@@ -3568,6 +3586,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     neverRan?.Invoke();
                 }
+
+                whenOver?.Invoke();
             }
         });
 
@@ -3591,6 +3611,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         lock (_lock)
         {
             _transferCancels.TryGetValue(id, out cancel);
+            if (_folderUploads.TryGetValue(id, out var upload))
+            {
+                upload.StoppedHere = true;
+            }
         }
 
         if (cancel is not null)
@@ -3618,16 +3642,22 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
-    /// <summary>Takes every finished transfer off the list, failed ones included (they have been seen).</summary>
+    /// <summary>
+    /// Takes every finished transfer off the list, failed ones included (they have been seen). One that is not shown now
+    /// (<see cref="IsListed"/>) has not been, and stays.
+    /// </summary>
     public void ClearTransfers()
     {
         lock (_lock)
         {
-            foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)).ToList())
+            foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting) && IsListed(t)).ToList())
             {
                 _transfers.Remove(done.Id);
                 _folderDownloads.Remove(done.Id);
-                _folderUploads.Remove(done.Id);
+                if (_folderUploads.Remove(done.Id, out var upload))
+                {
+                    ForgetUploads([upload]);
+                }
             }
         }
 
@@ -3666,7 +3696,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     _transfers.Remove(old.Id);
                     _folderDownloads.Remove(old.Id);
-                    _folderUploads.Remove(old.Id);
+                    if (_folderUploads.Remove(old.Id, out var upload))
+                    {
+                        ForgetUploads([upload]);
+                    }
                 }
 
                 TrimTransferLines();
@@ -3757,6 +3790,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _transfersOf = backend.AccountId;
             }
 
+            TakeUpUnfinishedUploads(backend.AccountId);
             if (AnotherAccountThanSetUp(backend) is { } other)
             {
                 // Not the account this computer is set up for (the browser was signed in to another, most likely).

@@ -11,9 +11,18 @@ then is listed under it.
 ## [1.3.0-beta.4] - 2026-12-26
 
 A small one, about uploading and downloading from the Drive page: a folder says how far it is, its small files go up
-first, and Recent activity on the Overview page shows what was done there. Nothing about how DA Drive keeps your files
+first, its upload can be resumed after DA Drive was closed or updated, and Recent activity on the Overview page shows
+what was done there. Nothing about how DA Drive keeps your files
 has changed: computers on any 1.3.0 beta sync the same account side by side. Proton is told
 `external-drive-dadrive@1.3.0-beta+4`.
+
+### Added
+
+- **A folder's upload can be resumed after DA Drive was closed.** One that is not done when DA Drive is closed, updated
+  or cut off is on the Drive page's list again the next time, with **Resume**, which sends only what is not on your Drive
+  yet. It was forgotten: what had gone up stayed, but the folder had to be chosen again, and the line only then said that
+  there was one of its name to resume into. Nothing goes on by itself, and a file that was partly sent starts from its
+  beginning. This holds for uploads started with this version, not for one under way in an earlier version as you update.
 
 ### Changed
 

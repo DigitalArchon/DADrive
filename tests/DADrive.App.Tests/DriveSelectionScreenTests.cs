@@ -161,6 +161,14 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal(("Uploaded 3,400 files", string.Empty), (lines[0].What, lines[0].FileWhat));
         Assert.Equal("Importing into Photos: 12 uploaded, 3 there already", lines[1].Name);
 
+        // Left by an earlier run of DA Drive: what became of it is there to its end, and so is Resume.
+        const string cutOff = "DA Drive ended before this was done. What went up is on your Drive, in \"Holiday 2026\". Resume goes on from there.";
+        Transfers(new TransferInfo(1, "Holiday 2026", TransferDirection.Upload, ActivityStatus.Cancelled, 0, cutOff, CanResume: true));
+        var left = Assert.Single(drive.Transfers);
+        Assert.Contains(cutOff, left.What, StringComparison.Ordinal);
+        Assert.All(window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == left.What && t.IsEffectivelyVisible).TextLayout.TextLines, line => Assert.False(line.HasCollapsed));
+        Headless.Screenshot(window, $"10y-drive-upload-folder-left-{width}");
+
         // In the trash nothing goes up, a folder no more than a file.
         await drive.ShowTrashCommand.ExecuteAsync(null);
         Headless.Settle();

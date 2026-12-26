@@ -686,9 +686,13 @@ telemetry or crash-reporting library ships. In detail:
 Only your user account can open these folders.
 
 - **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account, the
-  record of your sync folders' content, your DA Drive code, change records, and each encrypted
-  folder's key and header, each in a file encrypted with AES-256-GCM, with the key in your desktop
-  keyring. There is no readable fallback: without the keyring, DA Drive does not sign in.
+  record of your sync folders' content, your DA Drive code, change records, each encrypted folder's
+  key and header, and each folder upload that is not done (where from and where to, the folders in it
+  by name, and what was sent into a place whose checksums the Drive does not have), each in a file
+  encrypted with AES-256-GCM, with the key in your desktop keyring. There is no readable fallback:
+  without the keyring, DA Drive does not sign in. An upload's record is deleted when the upload is
+  done, when you clear the list on the Drive page, when you sign out and when another account signs
+  in.
 - **What is held for your answer** (`~/.local/share/dadrive/safety.json`): removals waiting for
   you, damaged files and held Drive items, with the folder and file names concerned. Not
   encrypted, as it must work without the keyring.

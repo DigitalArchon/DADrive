@@ -51,10 +51,44 @@ internal sealed class FolderUpload(
 
     /// <summary>
     /// A folder upload as the user asked for it, kept with its line on the list: what it is of and goes into, once that
-    /// is known, and what the runs so far sent. Resume is another run of the same.
+    /// is known, and what the runs so far sent. Resume is another run of the same, also after DA Drive was started again
+    /// (<see cref="UnfinishedUploads"/>).
     /// </summary>
-    internal sealed class Asked(string localFolder, string name, string parentId, DADrive.Ipc.DrivePlace? place = null)
+    /// <param name="key">What its record is kept under; a new one's own if not given.</param>
+    internal sealed class Asked(string localFolder, string name, string parentId, DADrive.Ipc.DrivePlace? place = null, string? key = null)
     {
+        /// <summary>What its record is kept under.</summary>
+        public string Key { get; } = key ?? Guid.NewGuid().ToString("N");
+
+        public DateTime StartedUtc { get; init; } = DateTime.UtcNow;
+
+        /// <summary>The transfer that is its run, or was its last.</summary>
+        public int Line { get; set; }
+
+        /// <summary>No run of it is going on, or waits its turn.</summary>
+        public volatile bool Over;
+
+        /// <summary>The user stopped the run: it did not end because DA Drive does.</summary>
+        public volatile bool StoppedHere;
+
+        /// <summary>It is done, or off the list: nothing of it is to be written down any more.</summary>
+        public volatile bool Forgotten;
+
+        /// <summary>What its last run came to is written down, or its record deleted.</summary>
+        public volatile bool Settled;
+
+        /// <summary>Held while its record is written, or deleted.</summary>
+        public Lock Saving { get; } = new();
+
+        /// <summary>DA Drive ends, and wrote its record for the last time: what a run of it that is still ending has to add comes too late. Under <see cref="Saving"/>.</summary>
+        public bool Closed { get; set; }
+
+        /// <summary>The archives with a code of their own that it goes into.</summary>
+        public IReadOnlyList<string> Archives { get; set; } = [];
+
+        /// <summary>How far it is, as its record would say it: written again when this has changed.</summary>
+        public (string? Destination, bool Begun, int Folders, int Unanswered, int Sent) HowFar => (Destination, Begun, Folders.Count, Unanswered.Count, Sent.Count);
+
         public string LocalFolder { get; } = localFolder;
 
         /// <summary>The folder's name, here and on the Drive.</summary>
@@ -71,6 +105,9 @@ internal sealed class FolderUpload(
 
         /// <summary>Which folder of this computer it is: another one found at its path later is not sent.</summary>
         internal (ulong Device, ulong Inode, long Id)? Here { get; set; }
+
+        /// <summary>The same for after a restart: known from an earlier run of DA Drive, or since the folder was first opened.</summary>
+        internal FolderIdentity? Before { get; set; }
 
         /// <summary>
         /// The folder on the Drive the content goes into: the one made for it, or the one of its name that was there and
@@ -247,6 +284,9 @@ internal sealed class FolderUpload(
         Task.WaitAny([_opening], waitAtMost);
     }
 
+    /// <summary>The opening: over when the folder is open, or cannot be opened.</summary>
+    public Task Opening => _opening ?? Task.CompletedTask;
+
     /// <summary>Lets go of the folder on this computer: the run is over, or there will be none. Closed when it opens, if it has not yet.</summary>
     public void Close() => _opening?.ContinueWith(
         static done =>
@@ -375,7 +415,7 @@ internal sealed class FolderUpload(
     {
         try
         {
-            var (root, found) = await WhileMovingAsync(
+            var (root, found, lasting) = await WhileMovingAsync(
                 _ =>
                 {
                     var opened = openFolder(asked.LocalFolder);
@@ -384,7 +424,7 @@ internal sealed class FolderUpload(
                         var stat = LinuxFs.StatRaw(opened);
                         LinuxFs.TryGetId(opened.Value, out var id, out var _);
 
-                        return Task.FromResult(new Opened(opened, (stat.Device, stat.Inode, id)));
+                        return Task.FromResult(new Opened(opened, (stat.Device, stat.Inode, id), new FolderIdentity(LinuxFs.GetFileSystemType(opened, out var _), LinuxFs.GetFileSystemId(opened), id, stat.Inode)));
                     }
                     catch
                     {
@@ -396,11 +436,15 @@ internal sealed class FolderUpload(
                 limits.Local,
                 $"The folder on this computer does not answer (a share that is gone, perhaps). {NothingUploaded}",
                 CancellationToken.None).ConfigureAwait(false);
-            if ((asked.Here ??= found) != found)
+
+            // After a restart it is told by what lasts, once: from then on by what it is now, which tells more on some disks.
+            if ((asked.Here is null && asked.Before is { } before && !before.CanBe(lasting)) || (asked.Here ??= found) != found)
             {
                 root.Dispose();
                 throw Refused("The folder at that place on this computer is not the one this upload was started with.", " Put that one back and press Resume, or upload the folder again.");
             }
+
+            asked.Before = lasting;
 
             return root;
         }
@@ -414,7 +458,7 @@ internal sealed class FolderUpload(
         }
     }
 
-    private sealed record Opened(SafeFd Root, (ulong Device, ulong Inode, long Id) Identity) : IDisposable
+    private sealed record Opened(SafeFd Root, (ulong Device, ulong Inode, long Id) Identity, FolderIdentity Lasting) : IDisposable
     {
         public void Dispose() => Root.Dispose();
     }

@@ -103,6 +103,7 @@ internal sealed partial class FakeDrive
             ("POST", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions"]) when CanEdit(id) => CreateRevision(id, json!),
             ("GET", ["drive", "v2", "volumes", FriendVolumeId, "links", var id, "revisions", var rev, "verification"]) when CanEdit(id) => Verification(id, rev),
             ("PUT", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions", var rev]) when CanEdit(id) => Commit(id, rev, json!),
+            ("POST", ["drive", "v2", "volumes", FriendVolumeId, "delete_multiple"]) when json!["LinkIDs"]!.AsArray().All(i => CanEdit(i!.GetValue<string>())) => DeleteDrafts(json!),
             ("PUT", ["drive", "volumes", FriendVolumeId, "links", "move-multiple"]) when CanEdit(Text(json!, "ParentLinkID")) => RenameFriendChildren(json!),
             ("POST", ["drive", "volumes", FriendVolumeId, "revisions", "thumbnails"]) => RevisionThumbnailTargets(json!),
             ("GET", ["drive", "shares", var id]) when FriendShares.TryGetValue(id, out var share) => share.MemberId is null ? Refuse(2501, "Share not found") : Ok(MemberShareAnswer(share)),

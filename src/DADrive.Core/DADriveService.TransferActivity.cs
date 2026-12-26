@@ -34,9 +34,13 @@ public sealed partial class DADriveService
     /// <param name="Done">What to say when it ended well and has nothing to say itself, where "Uploaded" or "Downloaded" would not say it.</param>
     internal sealed record TransferActivity(string? Here, DrivePlace? Place, string? There = null, string? Done = null, bool NewVersion = false);
 
-    private sealed class TransferLine(TransferActivity activity, TransferInfo transfer, IReadOnlyList<string> archives)
+    /// <param name="leftUtc">When an earlier run of DA Drive last wrote it down; null for a transfer of this run.</param>
+    private sealed class TransferLine(TransferActivity activity, TransferInfo transfer, IReadOnlyList<string> archives, DateTime? leftUtc = null)
     {
-        private DateTime _updatedUtc = DateTime.UtcNow;
+        private DateTime _updatedUtc = leftUtc ?? DateTime.UtcNow;
+
+        /// <summary>An earlier run of DA Drive left it: a folder upload that was not done.</summary>
+        public bool FromBefore { get; } = leftUtc is not null;
 
         public TransferInfo Last { get; private set; } = transfer;
 
@@ -125,6 +129,7 @@ public sealed partial class DADriveService
         _transferLines.Clear();
         _transfers.Clear();
         _folderDownloads.Clear();
+        ForgetUploads([.. _folderUploads.Values]);
         _folderUploads.Clear();
         foreach (var cancel in _transferCancels.Values)
         {
