@@ -397,8 +397,8 @@ line) and the time left (not while small files go up and most of what is left is
 which go faster). A file of more than 4 MiB has a second line of its own while it goes up (the one
 being sent, if there are several): first **Checking**, its read for the checksum, during which
 nothing of it is sent, then **Uploading**. A folder you download shows the same; resumed, it says
-**Checking** while it reads a large file that is here already. At the end the line says how many files went up. (The checks of a single
-file's upload apply to each; **Pause** is not offered.)
+**Checking** while it reads a large file that is here already. At the end the line says how many
+files went up. (The checks of a single file's upload apply to each; **Pause** is not offered.)
 
 - Nothing on your Drive is written over. If a folder of that name is there already, nothing is
   uploaded and the line says so; **Resume** then adds to it what it does not have. A file with the
