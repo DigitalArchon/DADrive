@@ -122,6 +122,15 @@ public sealed class DriveSelectionScreenTests
         await drive.UploadFolderAsync("/home/jamie/Holiday 2026", "root");
         Assert.Equal([new UploadRequest("/home/jamie/Holiday 2026", "root")], Sent(service, Methods.UploadFolder));
 
+        // Where the page is goes with it, for the activity list: "My files", where everything is, is left out of it.
+        Assert.Equal(string.Empty, drive.CurrentPlace.Shown);
+        drive.Path.Add(new Crumb("work", "Work"));
+        drive.Path.Add(new Crumb("2019", "2019"));
+        Assert.Equal("Work/2019", drive.CurrentPlace.Shown);
+        Assert.Equal([drive.Path[0].Id, "work", "2019"], drive.CurrentPlace.Folders);
+        drive.Path.RemoveAt(2);
+        drive.Path.RemoveAt(1);
+
         void Transfers(params TransferInfo[] transfers)
         {
             service.Set(service.State! with { Transfers = transfers });

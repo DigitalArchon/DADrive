@@ -382,7 +382,9 @@ delete without syncing anything. An item DA Drive cannot read or verify is shown
 **Checking** (its first read, for the checksum) and then **Uploading**, with the average speed
 and time left. **Pause** appears on a single-file transfer of more than 4 MiB once it has made
 progress; **Resume** within an hour goes on with the same transfer. A paused transfer gives its
-place to the next one waiting.
+place to the next one waiting. **Recent activity** on the Overview page shows your uploads and
+downloads too, each as one line (a whole folder's as well) with what came of it and from where to
+where. They stay there when you clear the list on the Drive page, until DA Drive is restarted.
 
 **Uploading a folder.** **Upload a folder…** copies a folder of this computer, with everything in it,
 into the folder you are looking at, as one transfer. It is copied once, not kept in sync: for that,

@@ -249,6 +249,7 @@ public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Nam
 /// A file of a folder with files on demand that came from the Drive and is shown here, its content not downloaded (to
 /// be fetched when it is opened). "Downloaded" said of it was not so.
 /// </param>
+/// <param name="Transfer">For a transfer started in the app (on the Drive page, say) and not by a sync folder: what else is said of it. Its FolderId is 0.</param>
 public sealed record ActivityInfo(
     int FolderId,
     string Name,
@@ -263,7 +264,14 @@ public sealed record ActivityInfo(
     string? OldName = null,
     string? OldFolder = null,
     bool NewVersion = false,
-    bool ShownOnly = false);
+    bool ShownOnly = false,
+    ActivityTransferInfo? Transfer = null);
+
+/// <summary>What the activity list says of a transfer that the user started, beside what it says of any line.</summary>
+/// <param name="Here">The folder of this computer it is from or goes into, in full; null where there is none to name.</param>
+/// <param name="There">Where on the Drive, or elsewhere, the other end is, in words for the user.</param>
+/// <param name="Said">What it is doing, or what came of it, where it says so itself: said in place of "Uploading" or "Uploaded".</param>
+public sealed record ActivityTransferInfo(string? Here, string There, string? Said = null);
 
 /// <param name="FolderId">The sync folder it is in; 0 where not known (held before this was kept).</param>
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc, int FolderId = 0);
@@ -1523,11 +1531,21 @@ public sealed record RenameRequest(string Id, string NewName);
 /// </param>
 public sealed record MoveRequest(string Id, string NewParentId, bool? IsFolder = null);
 
-public sealed record UploadSharedVersionRequest(string LocalPath, string FileId);
+public sealed record UploadSharedVersionRequest(string LocalPath, string FileId, DrivePlace? Place = null);
 
-public sealed record UploadRequest(string LocalPath, string ParentId);
+/// <param name="Place">Where on the Drive that is, for the activity list.</param>
+public sealed record UploadRequest(string LocalPath, string ParentId, DrivePlace? Place = null);
 
-public sealed record DownloadRequest(string Id, string Name, string LocalFolder);
+/// <summary>A folder of the Drive as the Drive page shows it: what the activity list says of a transfer from or into it.</summary>
+/// <param name="Shown">Its path in words ("Work/2019"); empty for the top of the Drive.</param>
+/// <param name="Folders">
+/// The IDs of the folders on the way down to it, itself included: a line about an archive whose code is not kept here is
+/// not shown, as none of its sync is.
+/// </param>
+public sealed record DrivePlace(string Shown, IReadOnlyList<string> Folders);
+
+/// <param name="Place">The folder of the Drive it is in, for the activity list.</param>
+public sealed record DownloadRequest(string Id, string Name, string LocalFolder, DrivePlace? Place = null);
 
 /// <summary>An item in an encrypted folder that DA Drive did not make, to encrypt into the folder.</summary>
 /// <param name="Name">Its name as the user was shown it: taken in only if it still has that name.</param>
@@ -1552,11 +1570,11 @@ public sealed record DriveVersionInfo(string Id, DateTime? CreatedUtc, long? Sto
 public sealed record DriveVersionsInfo(IReadOnlyList<DriveVersionInfo> Versions, bool Complete);
 
 /// <summary>An older version of a file to download beside the others, under a name of its own.</summary>
-public sealed record VersionDownloadRequest(string Id, string VersionId, string Name, string LocalFolder);
+public sealed record VersionDownloadRequest(string Id, string VersionId, string Name, string LocalFolder, DrivePlace? Place = null);
 
 /// <summary>An older version of a file to make its newest again.</summary>
 /// <param name="Name">The file's name, for showing what is being restored.</param>
-public sealed record VersionRestoreRequest(string Id, string VersionId, string Name);
+public sealed record VersionRestoreRequest(string Id, string VersionId, string Name, DrivePlace? Place = null);
 
 /// <summary>What an item in a sync folder is, as a file manager marks it.</summary>
 public enum ItemState

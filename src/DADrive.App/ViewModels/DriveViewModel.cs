@@ -2190,6 +2190,14 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public string CurrentId => Path.Count > 0 ? Path[^1].Id : string.Empty;
 
+    /// <summary>
+    /// The folder shown, as the activity list says it: its path without "My files", which is where everything is. Taken
+    /// when a dialog opens, as <see cref="CurrentId"/> is: the page may have moved on by the time it closes.
+    /// </summary>
+    public DrivePlace CurrentPlace => new(
+        string.Join('/', Path.Skip(AwayFromMyFiles ? 0 : 1).Select(crumb => crumb.Name)),
+        [.. Path.Select(crumb => crumb.Id)]);
+
     private int _pageVisit;
 
     // ShownAsync reads this location afresh. Keep the path, layout and filters,
@@ -2386,22 +2394,22 @@ public sealed partial class DriveViewModel : PageViewModel
     private Task ClearTransfersAsync() => TryAsync(() => Service.CallAsync(Methods.ClearTransfers));
 
     /// <summary>Uploads a file chosen in the file dialog into the folder that was shown when the dialog opened.</summary>
-    public Task UploadSharedVersionAsync(string localPath, string id) =>
-        TryAsync(() => Service.CallAsync(Methods.UploadSharedVersion, new UploadSharedVersionRequest(localPath, id)));
+    public Task UploadSharedVersionAsync(string localPath, string id, DrivePlace? place = null) =>
+        TryAsync(() => Service.CallAsync(Methods.UploadSharedVersion, new UploadSharedVersionRequest(localPath, id, place)));
 
-    public Task UploadAsync(string localPath, string folderId) =>
-        TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId)));
+    public Task UploadAsync(string localPath, string folderId, DrivePlace? place = null) =>
+        TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId, place)));
 
     /// <summary>Uploads a folder chosen in the folder dialog, with everything in it, into the folder that was shown when the dialog opened: one transfer.</summary>
-    public Task UploadFolderAsync(string localFolder, string folderId) =>
-        TryAsync(() => Service.CallAsync(Methods.UploadFolder, new UploadRequest(localFolder, folderId)));
+    public Task UploadFolderAsync(string localFolder, string folderId, DrivePlace? place = null) =>
+        TryAsync(() => Service.CallAsync(Methods.UploadFolder, new UploadRequest(localFolder, folderId, place)));
 
     /// <summary>
     /// Downloads a file to the place and under the name chosen in the save dialog. The file is the one that was
     /// selected when the dialog opened: the page may have moved on by the time it closes.
     /// </summary>
-    public Task DownloadAsync(DriveItemViewModel item, string localPath) => item is { IsFolder: false } && PlaceOf(localPath) is var (folder, name)
-        ? TryAsync(() => Service.CallAsync(item.IsNotOurs ? Methods.DownloadNotEncrypted : Methods.Download, new DownloadRequest(item.Info.Id, name, folder)))
+    public Task DownloadAsync(DriveItemViewModel item, string localPath, DrivePlace? place = null) => item is { IsFolder: false } && PlaceOf(localPath) is var (folder, name)
+        ? TryAsync(() => Service.CallAsync(item.IsNotOurs ? Methods.DownloadNotEncrypted : Methods.Download, new DownloadRequest(item.Info.Id, name, folder, place)))
         : Task.CompletedTask;
 
     /// <summary>
@@ -2411,7 +2419,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// is written over. A folder that cannot be read here, or that DA Drive did not make for its encrypted folder, is
     /// left out, and said to be.
     /// </summary>
-    public async Task DownloadManyAsync(IReadOnlyList<DriveItemViewModel> items, string localFolder)
+    public async Task DownloadManyAsync(IReadOnlyList<DriveItemViewModel> items, string localFolder, DrivePlace? place = null)
     {
         var wanted = items.Where(item => item.CanBeDownloaded).ToList();
         if (wanted.Count == 0 || string.IsNullOrEmpty(localFolder))
@@ -2423,7 +2431,7 @@ public sealed partial class DriveViewModel : PageViewModel
         foreach (var item in wanted)
         {
             var method = item.IsFolder ? Methods.DownloadFolder : item.IsNotOurs ? Methods.DownloadNotEncrypted : Methods.Download;
-            if (!await TryAsync(() => Service.CallAsync(method, new DownloadRequest(item.Info.Id, item.Name, localFolder))))
+            if (!await TryAsync(() => Service.CallAsync(method, new DownloadRequest(item.Info.Id, item.Name, localFolder, WithItself(place, item)))))
             {
                 // Said already: the service refused, or does not answer. The rest are not asked for.
                 return;
@@ -2438,6 +2446,10 @@ public sealed partial class DriveViewModel : PageViewModel
             Report($"{Counted(started, "download")} started. {Counted(left, "folder")} among what was selected {(left == 1 ? "was" : "were")} left out: a folder that is held, or that DA Drive did not make for its encrypted folder, is not downloaded whole.");
         }
     }
+
+    /// <summary>A folder downloaded may be an archive itself: it is one of the folders its line is about.</summary>
+    private static DrivePlace? WithItself(DrivePlace? place, DriveItemViewModel item) =>
+        place is not null && item.IsFolder ? place with { Folders = [.. place.Folders, item.Info.Id] } : place;
 
     /// <summary>
     /// Opens the page at a folder on the Drive, with an item in it selected: where a sync folder's card sends the user
@@ -2675,8 +2687,8 @@ public sealed partial class DriveViewModel : PageViewModel
     /// Downloads one version of a file to the place and under the name chosen in the save dialog (which offers
     /// <see cref="VersionItemViewModel.DownloadName"/>). The file is the one whose versions were shown when the dialog opened.
     /// </summary>
-    public Task DownloadVersionAsync(DriveItemViewModel item, VersionItemViewModel version, string localPath) => PlaceOf(localPath) is var (folder, name)
-        ? TryAsync(() => Service.CallAsync(Methods.DownloadVersion, new VersionDownloadRequest(item.Info.Id, version.Info.Id, name, folder)))
+    public Task DownloadVersionAsync(DriveItemViewModel item, VersionItemViewModel version, string localPath, DrivePlace? place = null) => PlaceOf(localPath) is var (folder, name)
+        ? TryAsync(() => Service.CallAsync(Methods.DownloadVersion, new VersionDownloadRequest(item.Info.Id, version.Info.Id, name, folder, place)))
         : Task.CompletedTask;
 
     [RelayCommand]
@@ -2689,7 +2701,7 @@ public sealed partial class DriveViewModel : PageViewModel
     private async Task ConfirmRestoreAsync()
     {
         if (Target is { } item && RestoreCandidate is { } version
-            && await TryAsync(() => Service.CallAsync(Methods.RestoreVersion, new VersionRestoreRequest(item.Info.Id, version.Info.Id, item.Name))))
+            && await TryAsync(() => Service.CallAsync(Methods.RestoreVersion, new VersionRestoreRequest(item.Info.Id, version.Info.Id, item.Name, CurrentPlace))))
         {
             CancelMode();
         }

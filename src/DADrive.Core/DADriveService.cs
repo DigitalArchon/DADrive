@@ -991,7 +991,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _otherAccount,
                     _vaultKeyMissing && _vault is null),
                 folders,
-                [.. _activity.Where(item => !hiddenActivity.Contains(item.FolderId))],
+                ActivityToShow(hiddenActivity),
                 heldFolders,
                 heldMass,
                 [.. _transfers.Values.OrderByDescending(t => t.Id)],
@@ -1292,6 +1292,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     + (_folders.AccountName is { } whose ? $" to {whose}." : " to the same account.")
                     + (_folders.Folders.Any(f => f.Encrypted) ? " An encrypted folder needs your DA Drive code pasted again then (Account, DA Drive code)." : string.Empty);
                 _activity.Clear();
+                _transferLines.Clear();
                 _heldBack.Clear();
                 _failing.Forget();
                 _transfers.Clear();
@@ -2381,7 +2382,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>
-    public int StartUploadSharedVersion(string path, string id)
+    public int StartUploadSharedVersion(string path, string id, DrivePlace? place = null)
     {
         ThrowIfClockHeld();
         if (!ProtonDriveBrowser.IsSharedWithMe(id)) throw new ServiceException("Choose a file shared with you.");
@@ -2389,10 +2390,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         // A file shared with you keeps its owner's history, under the owner's plan, which is not known here: not guarded
         // (see ThrowIfRestoreWouldEmptyHistoryAsync).
         return StartTransfer(Path.GetFileName(path), TransferDirection.Upload,
-            (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct), interactive: true);
+            (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct), interactive: true,
+            activity: new(Path.GetDirectoryName(path), place, NewVersion: true));
     }
 
-    public int StartUpload(string localPath, string parentId)
+    public int StartUpload(string localPath, string parentId, DrivePlace? place = null)
     {
         ThrowIfClockHeld();
         var browser = Browser();
@@ -2421,7 +2423,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ThrowIfHeaderName(Path.GetFileName(localPath));
 
             return browser.UploadAsync(localPath, parentId, progress, ct);
-        }, interactive: true);
+        }, interactive: true, activity: new(Path.GetDirectoryName(localPath), place));
     }
 
     /// <summary>How long the request for a folder upload waits for that folder to be opened: one that is there answers in far less.</summary>
@@ -2439,14 +2441,14 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// the same name that is there already: the transfer fails, saying so, and <see cref="ResumeTransfer"/> is how the
     /// user says to add to it.
     /// </summary>
-    public int StartUploadFolder(string localFolder, string parentId)
+    public int StartUploadFolder(string localFolder, string parentId, DrivePlace? place = null)
     {
         if (!Path.IsPathRooted(localFolder) || Path.GetFileName(Path.TrimEndingDirectorySeparator(localFolder)) is not { Length: > 0 } name)
         {
             throw new ServiceException("Choose a folder to upload.");
         }
 
-        return StartUploadFolder(new FolderUpload.Asked(localFolder, name, parentId));
+        return StartUploadFolder(new FolderUpload.Asked(localFolder, name, parentId, place));
     }
 
     private int StartUploadFolder(FolderUpload.Asked asked)
@@ -2508,7 +2510,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             () => folder.StoppedNote,
             canResume: () => folder.CanResume,
             neverRan: folder.Close,
-            outcome: () => folder.Outcome);
+            outcome: () => folder.Outcome,
+            activity: new(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(asked.LocalFolder)), asked.Place));
         lock (_lock)
         {
             _folderUploads[transfer] = asked;
@@ -2523,7 +2526,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Starts a download into a local folder, under the name asked for (the file's own, or another the user chose);
     /// the file appears there once complete. Nothing that is there is written over.
     /// </summary>
-    public int StartDownload(string id, string name, string localFolder)
+    public int StartDownload(string id, string name, string localFolder, DrivePlace? place = null)
     {
         ThrowIfBadName(name);
         var target = Path.Combine(localFolder, name);
@@ -2545,7 +2548,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var named = new System.Runtime.CompilerServices.StrongBox<bool>();
 
             return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadAsync(id, target, watched, limited, _ => Volatile.Write(ref named.Value, true)), hasName: () => Volatile.Read(ref named.Value));
-        }, interactive: true);
+        }, interactive: true, activity: new(localFolder, place));
     }
 
     /// <summary>
@@ -2608,7 +2611,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// A download that did not all arrive keeps what it brought, and a record of it (<see cref="FolderDownloadRecord"/>):
     /// started again into the same folder, by <see cref="ResumeTransfer"/> or as a new download, it goes on from there.
     /// </remarks>
-    public int StartDownloadFolder(string id, string name, string localFolder)
+    public int StartDownloadFolder(string id, string name, string localFolder, DrivePlace? place = null)
     {
         ThrowIfBadName(name);
         var browser = Browser();
@@ -2631,10 +2634,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             () => download.StoppedNote,
             download.LetGo,
             canResume: () => download.CanResume,
-            asItIsNow: download.AsItIsNow);
+            asItIsNow: download.AsItIsNow,
+            activity: new(localFolder, place));
         lock (_lock)
         {
-            _folderDownloads[transfer] = (id, name, localFolder);
+            _folderDownloads[transfer] = (id, name, localFolder, place);
         }
 
         // Its folder, said to be left behind, removed after all: the line says so, and offers no Resume. Removed before
@@ -2648,7 +2652,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private readonly HashSet<string> _folderDownloadsUnderWay = new(StringComparer.Ordinal);
 
     /// <summary>What each folder download on the list was asked for, by its transfer: what resuming it starts again. Under <see cref="_lock"/>.</summary>
-    private readonly Dictionary<int, (string Id, string Name, string LocalFolder)> _folderDownloads = [];
+    private readonly Dictionary<int, (string Id, string Name, string LocalFolder, DrivePlace? Place)> _folderDownloads = [];
 
     /// <summary>
     /// Starts a folder download that did not all arrive again, into the same folder: what it brought is kept where it is
@@ -2662,7 +2666,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             if (_transfers.TryGetValue(id, out var transfer) && transfer.CanResume)
             {
-                again = _folderDownloads.TryGetValue(id, out var down) ? () => StartDownloadFolder(down.Id, down.Name, down.LocalFolder)
+                again = _folderDownloads.TryGetValue(id, out var down) ? () => StartDownloadFolder(down.Id, down.Name, down.LocalFolder, down.Place)
                     : _folderUploads.TryGetValue(id, out var up) ? () =>
                     {
                         up.Again = true;
@@ -2693,6 +2697,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         lock (_lock)
         {
             _transfers.Remove(id);
+            _transferLines.Remove(id);
             _folderDownloads.Remove(id);
             _folderUploads.Remove(id);
         }
@@ -2720,7 +2725,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Starts downloading one version of a file into a folder, under a name that is free there; its progress shows in
     /// the state's transfers. The file on the Drive and in any sync folder is left as it is.
     /// </summary>
-    public int StartDownloadVersion(string id, string versionId, string name, string localFolder)
+    public int StartDownloadVersion(string id, string versionId, string name, string localFolder, DrivePlace? place = null)
     {
         ThrowIfBadName(name);
         var target = Path.Combine(localFolder, name);
@@ -2741,7 +2746,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var named = new System.Runtime.CompilerServices.StrongBox<bool>();
 
             return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, target, watched, limited, (_, _) => Volatile.Write(ref named.Value, true)), hasName: () => Volatile.Read(ref named.Value));
-        });
+        }, activity: new(localFolder, place));
     }
 
     /// <summary>
@@ -2754,7 +2759,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// signed earlier than what every DA Drive of the user's has seen for the file, which is exactly what a server
     /// rolling a file back looks like: they hold it. A new version is a change like any other, and syncs.
     /// </remarks>
-    public int StartRestoreVersion(string id, string versionId, string name)
+    public int StartRestoreVersion(string id, string versionId, string name, DrivePlace? place = null)
     {
         ThrowIfBadName(name);
         ThrowIfClockHeld();
@@ -2788,7 +2793,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _logger.LogWarning("A version downloaded to be restored could not be deleted ({ExceptionType}); it goes at the next start", ex.GetType().Name);
                 }
             }
-        });
+        }, activity: new(null, place, Done: "An earlier version was made the newest again"));
     }
 
     /// <summary>
@@ -3390,7 +3395,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="asItIsNow">Given the line as it is said when the transfer was stopped or failed: the line as it is to read, if what it says has changed since.</param>
     /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
     /// <param name="outcome">Asked when the transfer ended well: what it found, for one started to find something out (<see cref="TransferInfo.Outcome"/>).</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null)
+    /// <param name="activity">What the activity list says of it. None, and it is not told of there (a private copy, a comparison).</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null, TransferActivity? activity = null)
     {
         asItIsNow ??= static line => line;
         int id;
@@ -3406,6 +3412,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             _transfers[id] = new TransferInfo(id, name, direction, ActivityStatus.Waiting, 0, null);
             _transferCancels[id] = cancel;
+            if (activity is not null)
+            {
+                _transferLines[id] = new TransferLine(activity, _transfers[id], OwnCodeArchivesIn(activity.Place));
+            }
         }
 
         OnChanged();
@@ -3626,12 +3636,18 @@ public sealed partial class DADriveService : IAsyncDisposable
         lock (_lock)
         {
             var ended = false;
-            if (_transfers.TryGetValue(id, out var transfer))
+
+            // Cleared from the list right after it was stopped, a transfer may still say how it ended (that it did go
+            // through, say): its line in the activity list goes by that.
+            var line = _transferLines.GetValueOrDefault(id);
+            var listed = _transfers.TryGetValue(id, out var transfer);
+            if ((transfer ?? line?.Last) is { } before)
             {
-                var changed = change(transfer);
+                var changed = change(before);
                 if (IsOver(changed)) changed = changed with { Pause = PauseState.Unavailable, Doing = null };
-                _transfers[id] = changed;
-                ended = IsOver(changed) && !IsOver(transfer);
+                if (listed) _transfers[id] = changed;
+                ended = IsOver(changed) && !IsOver(before);
+                line?.Update(changed);
             }
 
             // Of those finished, the latest few are kept, and failures until they are cleared (the most recent hundred).
@@ -3649,6 +3665,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _folderDownloads.Remove(old.Id);
                     _folderUploads.Remove(old.Id);
                 }
+
+                TrimTransferLines();
             }
         }
 
@@ -3847,6 +3865,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _code = null;
             _codeProblem = null;
             _activity.Clear();
+            _transferLines.Clear();
             _heldBack.Clear();
             _failing.Forget();
             _heldItems = null;
@@ -6360,7 +6379,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 OnChanged();
             }
-        }, pastStopping: () => Volatile.Read(ref pastStopping.Value));
+        }, pastStopping: () => Volatile.Read(ref pastStopping.Value), activity: new(Path.GetDirectoryName(path), new DrivePlace(folder.RemoteFolderName, [folder.RemoteFolderId]), Done: "Damaged here: put back from your Drive"));
     }
 
     /// <param name="pastStopping">Set once Stop can no longer end it: from there it goes on to its end.</param>

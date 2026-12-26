@@ -81,7 +81,7 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Starts downloading a file DA Drive did not make, as Proton has it, under the name asked for.</summary>
-    public int StartDownloadNotEncrypted(string id, string name, string localFolder)
+    public int StartDownloadNotEncrypted(string id, string name, string localFolder, DrivePlace? place = null)
     {
         ThrowIfBadName(name);
         var target = Path.Combine(localFolder, name);
@@ -101,7 +101,7 @@ public sealed partial class DADriveService
 
             var foreign = await ForeignAsync(ct).ConfigureAwait(false);
             await WatchedAsync(progress, ct, (watched, limited) => foreign.DownloadAsync(id, target, watched, limited)).ConfigureAwait(false);
-        });
+        }, activity: new(localFolder, place));
     }
 
     /// <summary>Counts, on the Drive, what taking a folder DA Drive did not make into its encrypted folder would take.</summary>
@@ -148,7 +148,7 @@ public sealed partial class DADriveService
             }
 
             NoLongerNotOurs(item);
-        });
+        }, activity: new(null, null, Done: "Encrypted into its folder"));
     }
 
     /// <summary>An item was dealt with from here: it is off its folder's count at once, not when the Drive's change feed says so.</summary>

@@ -8,6 +8,14 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Fixed
+
+- Recent activity on the Overview page shows what you upload and download from the Drive page, a whole folder included:
+  one line for each, with how far it is, what came of it ("Uploaded 3,400 files"), and from where to where. It showed only
+  what sync folders did, so a folder uploaded from the Drive page left no trace there. The lines stay when the Drive page's
+  own list is cleared. Saving a copy of a private photo is still not shown, nor is anything from an archive with a code of
+  its own while its key is not on this computer.
+
 ## [1.3.0-beta.3] - 2026-12-26
 
 A folder can be uploaded from the Drive page, and three older faults around uploads, held changes and folders that are

@@ -44,6 +44,15 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
 
     internal static string RouteOf(ActivityInfo info, FolderInfo? folder)
     {
+        if (info.Transfer is { } started)
+        {
+            var place = started.Here is { Length: > 0 } local ? Desktop.Home(local.Length > 1 ? local.TrimEnd('/') : local) : null;
+
+            return place is null ? started.There
+                : info.Direction == TransferDirection.Upload ? $"{place} → {started.There}"
+                : $"{started.There} → {place}";
+        }
+
         var inside = string.IsNullOrEmpty(info.Folder) ? string.Empty : "/" + info.Folder.Replace(System.IO.Path.DirectorySeparatorChar, '/');
         if (folder is null)
         {
@@ -67,6 +76,10 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
     private static string WhatOf(ActivityInfo info) => (info.Direction, info.Status) switch
     {
         (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
+        (_, ActivityStatus.Cancelled) when info.Transfer is not null => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
+        _ when info.Transfer?.Said is { Length: > 0 } said => said,
+        (TransferDirection.Upload, ActivityStatus.Done) when info is { Transfer: not null, NewVersion: false } => "Uploaded",
+        (TransferDirection.Download, ActivityStatus.Done) when info is { Transfer: not null, NewVersion: false } => "Downloaded",
         (TransferDirection.Matched, _) => "Already on the Drive and the same: nothing sent",
         (TransferDirection.Unchanged, _) => "Written over with the same content: nothing sent",
         (TransferDirection.Upload, ActivityStatus.Done) when info.IsFolder => "Folder created on the Drive",
@@ -182,7 +195,9 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
     public override void Update(ServiceState state)
     {
         HasFolders = state.Folders.Count > 0;
-        var inProgress = state.Activity.Count(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting);
+
+        // Of the sync folders' work alone: a transfer started on the Drive page is not being synced.
+        var inProgress = state.Activity.Count(a => a.Transfer is null && a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting);
         var missing = state.Folders.Count(f => f.Status is FolderStatus.Missing);
         var incomplete = state.Folders.Count(f => f.Status is FolderStatus.Incomplete);
 

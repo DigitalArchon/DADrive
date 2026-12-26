@@ -104,7 +104,8 @@ public sealed partial class DADriveService
                     () => download.StoppedNote,
                     download.LetGo,
                     asItIsNow: download.AsItIsNow,
-                    neverRan: opened.Dispose);
+                    neverRan: opened.Dispose,
+                    activity: new(localFolder, null, There: "A public link"));
             }
             else
             {
@@ -130,7 +131,8 @@ public sealed partial class DADriveService
                             await WatchedAsync(progress, ct, (watched, limitedDownload) => link.DownloadAsync(root.Id, target, watched, limitedDownload)).ConfigureAwait(false);
                         }
                     },
-                    neverRan: opened.Dispose);
+                    neverRan: opened.Dispose,
+                    activity: new(localFolder, null, There: "A public link"));
             }
 
             handedOver = true;

@@ -162,7 +162,7 @@ public sealed partial class DADriveService
 
                 throw new ServiceException($"{notImported}{notLookedAt}Import again to try once more: what went up is not uploaded twice.");
             }
-        });
+        }, activity: new(null, null, There: "Photos on your Drive", Done: "Import finished"));
         started.SetResult(id);
 
         return id;

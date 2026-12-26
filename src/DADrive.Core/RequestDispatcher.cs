@@ -521,30 +521,30 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.UploadSharedVersion:
                 var replacement = Params<UploadSharedVersionRequest>();
-                return JsonValue.Create(service.StartUploadSharedVersion(replacement.LocalPath, replacement.FileId));
+                return JsonValue.Create(service.StartUploadSharedVersion(replacement.LocalPath, replacement.FileId, replacement.Place));
 
             case Methods.Upload:
             {
                 var request = Params<UploadRequest>();
-                return JsonValue.Create(service.StartUpload(request.LocalPath, request.ParentId));
+                return JsonValue.Create(service.StartUpload(request.LocalPath, request.ParentId, request.Place));
             }
 
             case Methods.UploadFolder:
             {
                 var request = Params<UploadRequest>();
-                return JsonValue.Create(service.StartUploadFolder(request.LocalPath, request.ParentId));
+                return JsonValue.Create(service.StartUploadFolder(request.LocalPath, request.ParentId, request.Place));
             }
 
             case Methods.Download:
             {
                 var request = Params<DownloadRequest>();
-                return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
+                return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder, request.Place));
             }
 
             case Methods.DownloadFolder:
             {
                 var request = Params<DownloadRequest>();
-                return JsonValue.Create(service.StartDownloadFolder(request.Id, request.Name, request.LocalFolder));
+                return JsonValue.Create(service.StartDownloadFolder(request.Id, request.Name, request.LocalFolder, request.Place));
             }
 
             case Methods.SignInAsSetUpAccount:
@@ -577,7 +577,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.DownloadNotEncrypted:
             {
                 var request = Params<DownloadRequest>();
-                return JsonValue.Create(service.StartDownloadNotEncrypted(request.Id, request.Name, request.LocalFolder));
+                return JsonValue.Create(service.StartDownloadNotEncrypted(request.Id, request.Name, request.LocalFolder, request.Place));
             }
 
             case Methods.MoveNotEncryptedOut:
@@ -671,13 +671,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.DownloadVersion:
             {
                 var request = Params<VersionDownloadRequest>();
-                return JsonValue.Create(service.StartDownloadVersion(request.Id, request.VersionId, request.Name, request.LocalFolder));
+                return JsonValue.Create(service.StartDownloadVersion(request.Id, request.VersionId, request.Name, request.LocalFolder, request.Place));
             }
 
             case Methods.RestoreVersion:
             {
                 var request = Params<VersionRestoreRequest>();
-                return JsonValue.Create(service.StartRestoreVersion(request.Id, request.VersionId, request.Name));
+                return JsonValue.Create(service.StartRestoreVersion(request.Id, request.VersionId, request.Name, request.Place));
             }
 
             case Methods.AnswerEarlierCopy:

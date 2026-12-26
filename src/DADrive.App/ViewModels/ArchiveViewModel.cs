@@ -530,7 +530,7 @@ public sealed partial class ArchiveViewModel : PageViewModel
     internal async Task DownloadAsync(string id, string name, string localFolder)
     {
         int started = 0;
-        if (await TryAsync(async () => started = await Service.CallAsync<int>(Methods.DownloadFolder, new DownloadRequest(id, name, localFolder), TimeSpan.FromSeconds(75))))
+        if (await TryAsync(async () => started = await Service.CallAsync<int>(Methods.DownloadFolder, new DownloadRequest(id, name, localFolder, new DrivePlace(string.Empty, [id])), TimeSpan.FromSeconds(75))))
         {
             _transfers.Add(started);
             Report($"Downloading \"{DisplayText.Safe(name)}\" into {DisplayText.Safe(localFolder)}: it shows below as it goes.");

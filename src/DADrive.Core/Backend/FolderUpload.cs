@@ -53,7 +53,7 @@ internal sealed class FolderUpload(
     /// A folder upload as the user asked for it, kept with its line on the list: what it is of and goes into, once that
     /// is known, and what the runs so far sent. Resume is another run of the same.
     /// </summary>
-    internal sealed class Asked(string localFolder, string name, string parentId)
+    internal sealed class Asked(string localFolder, string name, string parentId, DADrive.Ipc.DrivePlace? place = null)
     {
         public string LocalFolder { get; } = localFolder;
 
@@ -62,6 +62,9 @@ internal sealed class FolderUpload(
 
         /// <summary>The folder on the Drive it was put into.</summary>
         public string ParentId { get; } = parentId;
+
+        /// <summary>Where that is, as the Drive page shows it: for the activity list.</summary>
+        public DADrive.Ipc.DrivePlace? Place { get; } = place;
 
         /// <summary>This run is not the first: the user pressed Resume.</summary>
         public bool Again { get; set; }

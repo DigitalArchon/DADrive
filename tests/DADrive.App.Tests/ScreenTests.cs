@@ -586,6 +586,55 @@ public sealed class ScreenTests
     });
 
     /// <summary>
+    /// The owner, 2026-12-26: Overview showed nothing of a folder uploaded from the Drive page. Its line says what came of
+    /// it, and from where to where; it is not counted among what is being synced.
+    /// </summary>
+    [Fact]
+    public Task Overview_shows_what_was_uploaded_and_downloaded_from_the_Drive_page() => Headless.RunAsync(async () =>
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var busy = FakeService.Busy();
+        ActivityInfo Line(string name, TransferDirection direction, ActivityStatus status, ActivityTransferInfo transfer, string? error = null, long? size = null, bool newVersion = false) =>
+            new(0, name, string.Empty, direction, status, status == ActivityStatus.InProgress ? 0.4 : 1, size, error, DateTime.UtcNow, NewVersion: newVersion, Transfer: transfer);
+        var service = new FakeService
+        {
+            State = busy with
+            {
+                Activity =
+                [
+                    Line("Camera", TransferDirection.Upload, ActivityStatus.InProgress, new(Path.Combine(home, "Pictures"), "Drive", "120 of 3,400 files are on your Drive")),
+                    Line("Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, new(Path.Combine(home, "Pictures"), "Drive: Trips", "Uploaded 3,400 files")),
+                    Line("Trip", TransferDirection.Upload, ActivityStatus.Cancelled, new(home, "Drive"), "What went up is on your Drive, in \"Trip\". Resume goes on from there."),
+                    Line("plan.odt", TransferDirection.Download, ActivityStatus.Done, new("/mnt/usb", "Drive: Work/2019"), size: 3_000_000),
+                    Line("minutes.odt", TransferDirection.Upload, ActivityStatus.Done, new(home, "Drive: Shared with me"), newVersion: true),
+                    Line("budget.ods", TransferDirection.Upload, ActivityStatus.Done, new(null, "Drive: Work", "An earlier version was made the newest again")),
+                    .. busy.Activity,
+                ],
+            },
+        };
+        var (window, model) = Headless.Open(service);
+        var overview = model.Pages.OfType<OverviewViewModel>().Single();
+        model.SelectedPage = overview;
+        Headless.Settle();
+        await Task.Yield();
+
+        Assert.Equal(
+            [
+                ("120 of 3,400 files are on your Drive", "~/Pictures → Drive", "UploadIcon", true),
+                ("Uploaded 3,400 files", "~/Pictures → Drive: Trips", "UploadIcon", false),
+                ("Stopped. What went up is on your Drive, in \"Trip\". Resume goes on from there.", "~ → Drive", "UploadIcon", false),
+                ("Downloaded · " + Desktop.Bytes(3_000_000), "Drive: Work/2019 → /mnt/usb", "DownloadIcon", false),
+                ("Uploaded a new version", "~ → Drive: Shared with me", "UploadIcon", false),
+                ("An earlier version was made the newest again", "Drive: Work", "UploadIcon", false),
+            ],
+            overview.Activity.Take(6).Select(line => (line.What, line.Route, line.Icon, line.ShowProgress)));
+
+        // Two of the sync folders' files are on their way: the folder going up from the Drive page is not a third.
+        Assert.Equal("2 items are being synced right now.", overview.Detail);
+        Headless.Screenshot(window, "01t-overview-transfers");
+    });
+
+    /// <summary>
     /// The owner, 2026-12-06: "Uploaded" beside a file's name was not useful: it said neither where from nor where to, nor
     /// whether it was a new file or a new version of one there already. Each line now says both.
     /// </summary>
@@ -1090,7 +1139,8 @@ public sealed class ScreenTests
 
         drive.AskToRestoreCommand.Execute(drive.Versions[2]);
         await drive.ConfirmRestoreCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.RestoreVersion, (object?)new VersionRestoreRequest("f1", "v1", "Budget 2026.ods")), service.Calls[^1]);
+        Assert.Equal(Methods.RestoreVersion, service.Calls[^1].Method);
+        Assert.Equal(new VersionRestoreRequest("f1", "v1", "Budget 2026.ods"), Assert.IsType<VersionRestoreRequest>(service.Calls[^1].Parameters) with { Place = null });
         Assert.False(drive.IsShowingVersions);
         Assert.Empty(drive.Versions);
 

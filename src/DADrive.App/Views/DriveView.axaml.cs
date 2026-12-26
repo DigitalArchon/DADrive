@@ -168,9 +168,10 @@ public sealed partial class DriveView : UserControl
     {
         if (Model is not { CanUploadSharedVersion: true, Selected: { } file } model ||
             TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
+        var place = model.CurrentPlace;
         var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = $"Choose a new version of {file.Name}" });
         if (picked.FirstOrDefault()?.TryGetLocalPath() is { } path)
-            await model.UploadSharedVersionAsync(path, file.Info.Id);
+            await model.UploadSharedVersionAsync(path, file.Info.Id, place);
     }
 
     private async void Upload(object? sender, RoutedEventArgs e)
@@ -181,13 +182,13 @@ public sealed partial class DriveView : UserControl
         }
 
         // Into the folder shown when the dialog opened: the page may have moved on by the time it closes.
-        var folderId = model.CurrentId;
+        var (folderId, place) = (model.CurrentId, model.CurrentPlace);
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Choose files to upload", AllowMultiple = true });
         foreach (var file in files)
         {
             if (file.TryGetLocalPath() is { } path)
             {
-                await model.UploadAsync(path, folderId);
+                await model.UploadAsync(path, folderId, place);
             }
         }
     }
@@ -200,13 +201,13 @@ public sealed partial class DriveView : UserControl
         }
 
         // Into the folder shown when the dialog opened, as for files.
-        var folderId = model.CurrentId;
+        var (folderId, place) = (model.CurrentId, model.CurrentPlace);
         var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose a folder to upload (with everything in it)", AllowMultiple = true });
         foreach (var folder in folders)
         {
             if (folder.TryGetLocalPath() is { } path)
             {
-                await model.UploadFolderAsync(path, folderId);
+                await model.UploadFolderAsync(path, folderId, place);
             }
         }
     }
@@ -218,9 +219,10 @@ public sealed partial class DriveView : UserControl
             return;
         }
 
+        var place = model.CurrentPlace;
         if (await SaveAsAsync("Save this version as", version.DownloadName) is { } path)
         {
-            await model.DownloadVersionAsync(file, version, path);
+            await model.DownloadVersionAsync(file, version, path, place);
         }
     }
 
@@ -304,13 +306,13 @@ public sealed partial class DriveView : UserControl
         }
 
         // What was selected when the dialog opened: the page may have moved on by the time it closes.
-        var chosen = model.Selection.ToList();
+        var (chosen, place) = (model.Selection.ToList(), model.CurrentPlace);
         if (chosen is [{ IsFolder: false } file])
         {
             // One file: where to save it, and under what name.
             if (await SaveAsAsync("Save as", file.Name) is { } path)
             {
-                await model.DownloadAsync(file, path);
+                await model.DownloadAsync(file, path, place);
             }
 
             return;
@@ -326,7 +328,7 @@ public sealed partial class DriveView : UserControl
         var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title, AllowMultiple = false });
         if (folders.Count == 1 && folders[0].TryGetLocalPath() is { } folder)
         {
-            await model.DownloadManyAsync(chosen, folder);
+            await model.DownloadManyAsync(chosen, folder, place);
         }
     }
 

@@ -85,6 +85,9 @@ public sealed class PrivateMediaTests : HostileServerTestsBase
             await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
             if (stop) Assert.Equal(ActivityStatus.Cancelled, service.PrivateSaveStatus(new(session, Stop: true)).Status);
             await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Status == ActivityStatus.Cancelled), "private transfer stopped");
+
+            // Of private copies the activity list says nothing at all.
+            Assert.DoesNotContain(service.GetState().Activity, line => line.Transfer is not null && line.Direction == TransferDirection.Other);
         }
         finally { Drive.Proton.HoldAnswer = null; release.TrySetResult(); }
         await Drive.WaitUntilAsync(async () =>
