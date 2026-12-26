@@ -46,11 +46,17 @@ then is listed under it.
 - **An archive says when its copy is no longer on your Drive.** It went on saying "Archived as of" its date after the
   copy had been moved to the trash or deleted, in Proton's web app, say. DA Drive now looks every hour, and before an
   update, and says which of the two it is, on the card, the overview and its icon.
-
 - **Three fixes of Proton's own**, from Proton Drive for Windows 3.2.0. Signing out while the sign-in had just expired
   (after the computer slept, say) left the session valid at Proton; it is now ended. A change in a folder could stay
   unseen until the next full reading of the sync folder, where something else in it had just failed. And two parts of DA
   Drive that first used the Drive at the same moment after signing in could close each other's connection.
+
+### Security
+
+- **.NET 10.0.16.** DA Drive is built with, and ships, Microsoft's security release of 8 December (1.3.0-beta.2 had
+  10.0.15). Of what it fixes, two faults are in parts DA Drive uses on data that comes from outside: JSON made to use
+  up the processor or the memory, and a ZIP file made to say a wrong size, which counts when you open an encrypted
+  folder from a downloaded ZIP. The one about certificates on Linux is in a check DA Drive does not use (OCSP).
 
 ## [1.3.0-beta.2] - 2026-12-22
 

@@ -399,7 +399,7 @@
         "type": "CentralTransitive",
         "requested": "[0.40.1, )",
         "resolved": "0.40.1",
-        "contentHash": "QiIDV7LaWHHRSpF6hZqnEKDGoyH9IT2n47lAL8/cHMrZ74DDFUoAPyeHHwepmJlpH27RyVFjf32TAdHxqHr8aQ==",
+        "contentHash": "QzqTE1J8VBM7w/ifmZXp1xrnjkV5oYMHN+qbgUTwdNKj50jcgNohvXGz/7hCSNFK74Pxy7DNupDO2d7UoobV/A==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2"
         }
