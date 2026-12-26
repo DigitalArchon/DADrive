@@ -168,6 +168,9 @@ internal sealed class ChangeRecords
     private readonly Dictionary<UInt128, HeldChange> _held = [];
     private readonly Dictionary<UInt128, PendingRelease> _releasing = [];
     private readonly HashSet<string> _startedRoots = new(StringComparer.Ordinal);
+
+    /// <summary>The sync folders' own folders on the Drive: those started, and those an engine is held to these records in.</summary>
+    private readonly HashSet<UInt128> _roots = [];
     private readonly Func<DateTime> _now;
     private long _sequence;
     private long _baseSequence = -1;
@@ -243,13 +246,105 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>
+    /// The held changes that wait for the user, or for another computer's record of them. Not those of items whose folder
+    /// has left the sync folders since, by a DA Drive's own record (moved to the trash, or out): there is nothing here for
+    /// such a change to be made to, and nothing on the Drive to answer about. Until 26 December they stayed on the list
+    /// for good, the change feed speaking of the folder only. They are kept (<see cref="HeldOrLeft"/>) and count again
+    /// with the folder back in a sync folder: whatever shows it to an engine then may say nothing of what is in it.
+    /// </summary>
     public IReadOnlyList<HeldChange> Held
     {
         get
         {
             lock (_lock)
             {
+                var known = new Dictionary<UInt128, bool>();
+
+                return [.. _held.Values.Where(h => !HasLeft(h, known)).OrderBy(h => h.SinceUtc)];
+            }
+        }
+    }
+
+    /// <summary>Every held change, those of items whose folder has left the sync folders too.</summary>
+    public IReadOnlyList<HeldChange> HeldOrLeft
+    {
+        get
+        {
+            lock (_lock)
+            {
                 return [.. _held.Values.OrderBy(h => h.SinceUtc)];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether what a held change is of has left the sync folders, by what DA Drives recorded. Of an item they know, that
+    /// is for its recorded place to say: the server's word that it is elsewhere is the very change that is held.
+    /// </summary>
+    private bool HasLeft(HeldChange held, Dictionary<UInt128, bool> known)
+    {
+        var recorded = Current(held.Seen.Item).FirstOrDefault(e => !e.Removed);
+        if (recorded is not null && !HasLeft(recorded.Parent, known))
+        {
+            return false;
+        }
+
+        return held.Seen.Removed ? recorded is not null : HasLeft(held.Seen.Parent, known);
+    }
+
+    /// <summary>
+    /// Whether a folder has left the sync folders: DA Drives recorded it, or a folder above it, as removed, or as being in
+    /// a folder that is in none of them. A folder they know nothing of has not, as far as anyone here can say.
+    /// </summary>
+    private bool HasLeft(UInt128 folder, Dictionary<UInt128, bool> known)
+    {
+        var walked = new List<UInt128>();
+        var current = folder;
+        var left = false;
+        for (var depth = 0; depth < MaxDepth && !_roots.Contains(current); depth++)
+        {
+            if (known.TryGetValue(current, out left))
+            {
+                break;
+            }
+
+            var entries = Current(current);
+            if (entries.Count == 0)
+            {
+                // Outside, where a record led here.
+                left = depth > 0;
+                break;
+            }
+
+            walked.Add(current);
+            if (entries.FirstOrDefault(e => !e.Removed) is not { } there)
+            {
+                left = true;
+                break;
+            }
+
+            current = there.Parent;
+        }
+
+        walked.ForEach(step => known[step] = left);
+
+        return left;
+    }
+
+    /// <summary>
+    /// Drops the held changes of items whose folder left the sync folders so long ago that the record of its removal may be
+    /// dropped too, which is all that says so. Called under the lock, before entries go.
+    /// </summary>
+    private void DropHeldLongLeft()
+    {
+        if (_held.Count > 0)
+        {
+            var known = new Dictionary<UInt128, bool>();
+            var before = _now() - RemovalKeptFor;
+            foreach (var held in _held.Values.Where(h => h.SinceUtc <= before && HasLeft(h, known)).ToList())
+            {
+                _held.Remove(held.Seen.Item);
             }
         }
     }
@@ -293,6 +388,7 @@ internal sealed class ChangeRecords
         lock (_lock)
         {
             _startedRoots.Add(syncRootId);
+            _roots.Add(IdKey.Of(syncRootId));
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
@@ -304,6 +400,7 @@ internal sealed class ChangeRecords
         lock (_lock)
         {
             _startedRoots.Remove(syncRootId);
+            _roots.Remove(IdKey.Of(syncRootId));
 
             // What was found in it at the start goes with it: nothing here asks about it any more.
             var byParent = _starting.Values.ToLookup(e => e.Parent);
@@ -485,7 +582,7 @@ internal sealed class ChangeRecords
 
     private void RecordOwn(string id, ObservedItem seen, byte[]? sha256)
     {
-        bool passOn;
+        bool passOn, heldInIt;
         lock (_lock)
         {
             _ids[seen.Item] = id;
@@ -509,11 +606,18 @@ internal sealed class ChangeRecords
             {
                 _releasing[seen.Item] = new(id, seen.Removed, held.FolderId);
             }
+
+            // Its going, or coming back, says whether what is held in a folder still counts.
+            heldInIt = seen.IsFolder && _held.Count > 0;
+        }
+
+        if (passOn || heldInIt)
+        {
+            HeldChanged?.Invoke(this, EventArgs.Empty);
         }
 
         if (passOn)
         {
-            HeldChanged?.Invoke(this, EventArgs.Empty);
             ReleaseWanted?.Invoke(this, EventArgs.Empty);
         }
 
@@ -760,12 +864,19 @@ internal sealed class ChangeRecords
     // --- Held changes.
 
     /// <summary>Holds a change no DA Drive recorded (one already held keeps its first time).</summary>
-    public void Hold(string id, int folderId, ObservedItem seen, string name, HeldChangeKind? kind = null)
+    /// <param name="root">The sync folder's own folder on the Drive.</param>
+    public void Hold(string id, int folderId, ObservedItem seen, string name, HeldChangeKind? kind = null, UInt128? root = null)
     {
         lock (_lock)
         {
             _ids[seen.Item] = id;
-            if (_held.TryGetValue(seen.Item, out var already) && already.Seen == seen && kind is null)
+            if (root is { } own)
+            {
+                _roots.Add(own);
+            }
+
+            // Held for another sync folder: the folder it is in went from that one to this one, with it as it was.
+            if (_held.TryGetValue(seen.Item, out var already) && already.Seen == seen && already.FolderId == folderId && kind is null)
             {
                 return;
             }
@@ -999,6 +1110,26 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>
+    /// The Drive shows an item outside the sync folder now. One held there as new, and still known to no DA Drive, is no
+    /// longer held for it: nothing of it is here.
+    /// </summary>
+    public void SeenOutside(UInt128 item, int folderId)
+    {
+        lock (_lock)
+        {
+            if (!_held.TryGetValue(item, out var held) || held.FolderId != folderId || held.Kind != HeldChangeKind.New || Current(item).Count > 0)
+            {
+                return;
+            }
+
+            _held.Remove(item);
+        }
+
+        HeldChanged?.Invoke(this, EventArgs.Empty);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>Forgets the held changes of a sync folder that is no longer synced.</summary>
     public void ForgetFolder(int folderId)
     {
@@ -1158,6 +1289,7 @@ internal sealed class ChangeRecords
     {
         lock (_lock)
         {
+            DropHeldLongLeft();
             foreach (var file in files)
             {
                 _sequence = Math.Max(_sequence, file.Sequence);
@@ -1206,6 +1338,7 @@ internal sealed class ChangeRecords
 
         lock (_lock)
         {
+            DropHeldLongLeft();
             if (!_others.TryGetValue(file.Computer, out var other))
             {
                 other = new OtherComputer(file.Computer);
@@ -1509,7 +1642,9 @@ internal sealed class ChangeRecords
 
                 for (var i = reader.Read7BitEncodedInt(); i > 0; i--)
                 {
-                    _startedRoots.Add(reader.ReadString());
+                    var root = reader.ReadString();
+                    _startedRoots.Add(root);
+                    _roots.Add(IdKey.Of(root));
                 }
 
                 for (var i = format >= 2 ? reader.Read7BitEncodedInt() : 0; i > 0; i--)

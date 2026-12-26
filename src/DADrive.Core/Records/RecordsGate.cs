@@ -346,8 +346,9 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 {
                     // Recorded as removed already (a removal accepted here, say): the engine is shown what the records
                     // hold, and that is noted. It was not, and an accepted removal stayed on the list to pass on: sent
-                    // to every engine for an hour, and held as "removed" if the item came back meanwhile.
-                    if (target.Knows(item) && target.Vouches(gone))
+                    // to every engine for an hour, and held as "removed" if the item came back meanwhile. One no DA
+                    // Drive knows of, held here as new, is not held any more once it is gone.
+                    if (target.Vouches(gone))
                     {
                         target.Passed(gone, _folderId);
                     }
@@ -374,6 +375,8 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                     || !(target.IsInside(IdKey.Of(parent), _root) || target.IsRecordedInside(item, _root)))
                 {
                     // Not in this sync folder, by the records: the engine decides what it is to it.
+                    target.SeenOutside(item, _folderId);
+
                     return true;
                 }
 
@@ -402,7 +405,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         _logger?.LogDebug(
             "Change records: held in sync folder {FolderId}, from the {Where}: {Change} of {ItemKind} {Id} \"{Name}\" in {Parent}",
             _folderId, where, seen.Removed ? "the removal" : "a change", seen.IsFolder ? "folder" : "file", id, name, seen.Parent.ToString("x"));
-        target.Hold(id, _folderId, seen, name);
+        target.Hold(id, _folderId, seen, name, root: _root);
     }
 
     private static ObservedItem Observe(string id, string parentId, string name, bool isFolder, string? revisionId) =>

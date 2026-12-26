@@ -185,7 +185,7 @@ public sealed partial class DADriveService
             }
         }
 
-        var held = records.Held;
+        var held = records.HeldOrLeft;
         var waiting = records.PendingReleases;
         lock (_lock)
         {

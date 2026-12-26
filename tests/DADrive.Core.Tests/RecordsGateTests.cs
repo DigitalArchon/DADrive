@@ -150,6 +150,30 @@ public sealed class RecordsGateTests
     }
 
     [Fact]
+    public void A_new_item_that_is_held_is_not_any_more_once_it_is_deleted_or_moved_out_with_no_record_of_it()
+    {
+        var gate = new RecordsGate(() => _inUse, 1, Root, () => { }, DriveTop);
+        var feed = new Feed();
+        var gated = gate.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
+        gated.LogEntriesReceived += (_, _) => { };
+        EventLogEntry<string> Change(EventLogChangeType type, string id, string? parent) =>
+            new(type) { Id = id, ParentId = parent, Name = $"{id}.txt", RevisionId = "v1" };
+
+        // Two made in the web app: neither was ever here. And a file that is here.
+        feed.Raise(Change(EventLogChangeType.Created, "deleted", "papers"), Change(EventLogChangeType.Created, "moved", "papers"));
+        Assert.Equal(["deleted", "moved"], _records.Held.Select(h => h.Id).Order());
+
+        // From one folder to another of this sync folder: held as it is now.
+        feed.Raise(Change(EventLogChangeType.Moved, "moved", "other"));
+        Assert.Equal(["deleted", "moved"], _records.Held.Select(h => h.Id).Order());
+
+        feed.Raise(Change(EventLogChangeType.Deleted, "deleted", null), Change(EventLogChangeType.Moved, "moved", "outside"), Change(EventLogChangeType.Moved, "will", "outside"));
+
+        // What is here is another matter: its going is what the user is asked about.
+        Assert.Equal(("will", HeldChangeKind.Moved), Assert.Single(_records.Held) is var left ? (left.Id, left.Kind) : default);
+    }
+
+    [Fact]
     [Trait("Attack", "Records")]
     public void A_batch_of_the_change_feed_from_which_something_was_held_is_dealt_with_only_once_the_hold_is_saved()
     {

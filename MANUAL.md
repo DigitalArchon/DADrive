@@ -1080,7 +1080,9 @@ sync folder, and what changed. A change is shown only after two minutes, as anot
 computers may not have written its records yet. **Accept** syncs it here and records it, so your
 other computers take it without asking; an answer counts only for the change as listed.
 **Accept all** accepts the ones listed. Look at a change before you accept it: the name shown is
-the Drive's, which a server with your password can choose.
+the Drive's, which a server with your password can choose. A held change whose folder went to the
+trash, or was moved out of your sync folders, by one of your DA Drives is not listed while that is
+so; it is listed again if the folder comes back.
 
 **Where they are kept.** In `DADrive-Records` at the top of your Drive (called `DA Drive records`
 before 1.3.0-beta.1, and renamed in place by the first computer of this version that starts with
