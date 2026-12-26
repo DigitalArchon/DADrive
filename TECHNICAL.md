@@ -296,9 +296,11 @@ waiting for the answer (**Stop**, a pause), Proton may have taken it all the sam
 which version that file has: four times within a minute and a half, and while Proton does not answer
 at longer gaps up to 15 minutes, for a day at most. Only if it is exactly the version DA Drive had
 sent is it recorded, with the SHA-256 of what was read here, so nothing the server puts in its place
-is vouched for. Before quitting or signing out, DA Drive sends no more last requests and waits up to
-two seconds for the answers still out. If it is killed at that moment, or the answer takes longer,
-the file is held for your answer.
+is vouched for. A folder found where DA Drive had asked for one is recorded only if no DA Drive knew
+of it before. Before quitting or signing out, DA Drive sends no more last requests and waits up to
+two seconds for the answers still out, and as long again for a sync folder's own. The question is not
+kept past the end of DA Drive: if it is killed at that moment, or quits or is signed out before
+Proton has answered (no connection, say), the file is held for your answer.
 
 **How they are kept.** In `DADrive-Records` at the top of your Drive, two files per computer,
 compressed and locked with AES-256-GCM under a key derived from the code. A record file altered,

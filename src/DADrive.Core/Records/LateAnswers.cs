@@ -39,6 +39,12 @@ internal sealed class LastRequest
     /// <summary>Follows the upload that the calling method, and what it calls from here on, is about.</summary>
     public static LastRequest Follow() => Followed.Value = new LastRequest();
 
+    /// <summary>
+    /// What the calling method does from here on is no part of an upload followed. Work begun from inside one (looking
+    /// for changes again as the Drive is back, say) carries on with it, and what that uploads itself would be taken for it.
+    /// </summary>
+    public static void FollowNone() => Followed.Value = null;
+
     /// <summary>It is sent now.</summary>
     public void Sending(string id, string revisionId)
     {

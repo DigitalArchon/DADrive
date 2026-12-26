@@ -80,7 +80,7 @@ internal sealed class FolderUpload(
 
         /// <summary>
         /// The folders in it that the Drive was asked to make, and did not answer about (stopped, or the connection lost), by
-        /// their path below it: which folder of the Drive each was to be made in. One found there by the next run is this
+        /// their path below it (nothing for the folder itself): which folder of the Drive each was to be made in. One found there by the next run is this
         /// upload's own.
         /// </summary>
         internal ConcurrentDictionary<string, string> Unanswered { get; } = new(StringComparer.Ordinal);
@@ -325,6 +325,7 @@ internal sealed class FolderUpload(
                 throw Refused($"The folder \"{name}\" that this goes into is not where it was on your Drive: it was renamed, moved or deleted{(same is null ? string.Empty : ", and something else has its name now")}.", " Put it back and press Resume, or upload the folder again.");
             }
 
+            await KnowMadeAsync(top, asked.ParentId, same, cancellationToken).ConfigureAwait(false);
             Compare(top, await ListAsync(destination, cancellationToken).ConfigureAwait(false));
             top.DriveId = destination;
         }
@@ -342,7 +343,7 @@ internal sealed class FolderUpload(
         }
         else
         {
-            top.DriveId = asked.Destination = await makeFolder(asked.ParentId, name, cancellationToken).ConfigureAwait(false);
+            top.DriveId = asked.Destination = await MakeAsync(top, asked.ParentId, cancellationToken).ConfigureAwait(false);
         }
 
         asked.Begun = true;
@@ -592,11 +593,7 @@ internal sealed class FolderUpload(
                 }
                 else if (folder.Same is { IsFolder: true, ContentNotOurs: false })
                 {
-                    if (asked.Unanswered.TryRemove(folder.Relative, out var into) && into == parentId)
-                    {
-                        await browser.MadeHereAsync(folder.Same, cancellationToken).ConfigureAwait(false);
-                    }
-
+                    await KnowMadeAsync(folder, parentId, folder.Same, cancellationToken).ConfigureAwait(false);
                     asked.Folders[folder.Relative] = folder.Same.Id;
                     Compare(folder, await ListAsync(folder.Same.Id, cancellationToken).ConfigureAwait(false));
                     folder.DriveId = folder.Same.Id;
@@ -635,12 +632,25 @@ internal sealed class FolderUpload(
         {
             return await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!OfItAlone(ex))
+        catch (Exception ex) when (!OfItAlone(ex) || ex is FileSystemClientException { ErrorCode: FileSystemErrorCode.DuplicateName })
         {
-            asked.Unanswered[folder.Relative] = parentId;
+            // The name was free a moment ago: taken now, it is most likely by this very request, sent again by Proton's
+            // code as the connection was lost before the answer to it was here.
+            asked.Unanswered[PathBelow(folder)] = parentId;
             throw;
         }
     }
+
+    /// <summary>A folder found on the Drive that a run before asked for, without hearing the answer: noted as made here.</summary>
+    private async Task KnowMadeAsync(LocalFolder folder, string parentId, DriveItem found, CancellationToken cancellationToken)
+    {
+        if (asked.Unanswered.TryRemove(PathBelow(folder), out var into) && into == parentId)
+        {
+            await browser.MadeHereAsync(found, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static string PathBelow(LocalFolder folder) => folder.Parent is null ? string.Empty : folder.Relative;
 
     private async Task UploadFilesAsync(List<LocalFolder> folders, Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
     {

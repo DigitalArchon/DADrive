@@ -200,6 +200,41 @@ public sealed class StoppedFolderMakingRecordsTests : ChangeRecordsSyncBase
         await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Trip", "Day 1", "notes.txt")), "all of it in the sync folder");
         Assert.Empty(a.GetState().Records!.HeldChanges);
     }
+
+    /// <summary>
+    /// The folder uploaded itself, made by the Drive as the connection was lost: found by Resume, which asks before
+    /// anything goes into a folder that is there already, and is recorded once the user has said so. The connection is back
+    /// at once here: Proton's code asks again by itself, and is told that the name is taken.
+    /// </summary>
+    [Fact]
+    public async Task The_folder_uploaded_whose_making_was_not_heard_of_is_recorded_once_resumed_into()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        var source = Directory.CreateDirectory(A.Folder.Combine("Trip")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(source, "notes.txt"), "rain", Ct);
+
+        var made = 0;
+        A.Proton.HoldAnswer = request =>
+            request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/folders", StringComparison.Ordinal) && Interlocked.Increment(ref made) == 1
+                ? Task.FromException(new HttpRequestException("the connection was lost"))
+                : null;
+        var upload = a.StartUploadFolder(source, remote);
+        await EndsAsync(upload, ActivityStatus.Failed);
+        A.Proton.HoldAnswer = null;
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChanges is [{ Name: "Trip" }], "the folder held: this computer does not know that it made it");
+
+        upload = a.ResumeTransfer(upload);
+        await EndsAsync(upload, ActivityStatus.Failed);
+        Assert.Contains("There is already a folder called \"Trip\"", a.GetState().Transfers.Single(t => t.Id == upload).Error, StringComparison.Ordinal);
+        upload = a.ResumeTransfer(upload);
+        await EndsAsync(upload, ActivityStatus.Done);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Trip", "notes.txt")), "all of it in the sync folder");
+        Assert.Empty(a.GetState().Records!.HeldChanges);
+
+        Task EndsAsync(int id, ActivityStatus how) => A.WaitUntilAsync(
+            () => a.GetState().Transfers.Single(t => t.Id == id).Status == how, () => $"the upload {how}: {a.GetState().Transfers.Single(t => t.Id == id)}");
+    }
 }
 
 /// <summary>

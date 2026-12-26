@@ -44,7 +44,9 @@ public sealed partial class DADriveService
             while (true)
             {
                 await Task.Delay(tick, _stopping.Token).ConfigureAwait(false);
-                if (_backend is not { } backend || !_backendReady)
+
+                // Signed in to another account than the one the archives are of: its Drive has none of them, and says so.
+                if (_backend is not { } backend || !_backendReady || _otherAccount is not null)
                 {
                     continue;
                 }
@@ -97,6 +99,11 @@ public sealed partial class DADriveService
 
         lock (_lock)
         {
+            if (_otherAccount is not null)
+            {
+                return _archiveCopiesGone.GetValueOrDefault(archive.Id);
+            }
+
             if (!ReferenceEquals(_backend, backend) || !_folders.Folders.Any(f => f.Id == archive.Id && f.RemoteFolderId == archive.RemoteFolderId)
                 || _archiveCopiesGone.GetValueOrDefault(archive.Id) == copy)
             {

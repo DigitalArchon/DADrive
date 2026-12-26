@@ -7243,7 +7243,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private bool HoldsArchiveChange(int folderId) =>
         _records is { } records && _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.Archive is not null
-        && records.Held.Any(h => h.FolderId == folderId);
+        && records.HoldsIn(folderId);
 
     private string? NotSyncedIn(int folderId)
     {

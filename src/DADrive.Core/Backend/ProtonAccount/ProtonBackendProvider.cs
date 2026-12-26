@@ -23,7 +23,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// </summary>
 public sealed class ProtonBackendProvider : IBackendProvider
 {
-    private static readonly TimeSpan SignOutLimit = TimeSpan.FromSeconds(10);
+    /// <summary>How long Proton's answer to the end of a session is waited for.</summary>
+    internal TimeSpan SignOutLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>For ending the session of a sign-in that was cancelled or failed: the user is waiting on it.</summary>
     private static readonly TimeSpan AbandonLimit = TimeSpan.FromSeconds(5);
@@ -94,6 +95,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
             // Before the vault is cleared: closing the backend afterwards would otherwise save the record again.
             proton.Api.SignatureTimes.Discard();
             ended = await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
+            proton.Api.LetGoOfVault();
         }
 
         Forget(vault);
@@ -117,6 +119,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
             }
 
             await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
+            proton.Api.LetGoOfVault();
         }
 
         ForgetSession(vault);
@@ -180,6 +183,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
                 }
             }
 
+            api.LetGoOfVault();
             ForgetSession(vault);
             await api.DisposeAsync().ConfigureAwait(false);
 

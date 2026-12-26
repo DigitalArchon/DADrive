@@ -619,6 +619,37 @@ public sealed class ProtonAccountTests : IDisposable
         Assert.Contains(_proton.Requests, r => r.Method == HttpMethod.Delete && r.Uri.AbsolutePath == "/auth/v4" && r.Authorization == "Bearer access-2");
     }
 
+    /// <summary>
+    /// The same, with Proton slower than the wait: the new tokens came after everything was forgotten here, and were
+    /// written to the vault, where the next session may be by then (review of 26 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task Tokens_that_come_after_signing_out_gave_up_waiting_are_not_kept()
+    {
+        var vault = await OpenVaultAsync();
+        var provider = Provider(TimeSpan.FromMilliseconds(200));
+        await using var backend = await SignInAsync(provider, vault);
+        await backend.WaitUntilReadyAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.EndsWith("/refresh", StringComparison.Ordinal) ? answer.Task : null;
+        _proton.AccessTokenExpired = true;
+
+        Assert.False(await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken));
+        Assert.Null(vault.Read("proton-Session"));
+        vault.WriteString("proton-Session", "the next one");
+        answer.TrySetResult();
+
+        // The session is ended with the new token, after which Proton's code forgets it once more.
+        for (var i = 0; i < 6000 && !_proton.LoggedOut; i++)
+        {
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+
+        Assert.True(_proton.LoggedOut);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.Equal("the next one", vault.ReadString("proton-Session"));
+    }
+
         [Fact]
     public async Task Signing_out_while_Proton_cannot_be_reached_forgets_everything_here_and_says_Proton_did_not_confirm()
     {
@@ -816,8 +847,11 @@ public sealed class ProtonAccountTests : IDisposable
 
     private readonly RecordingLogger _log = new();
 
-    private ProtonBackendProvider Provider() =>
-        new(_log.Factory(), new ProtonApiSettings { SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton) });
+    private ProtonBackendProvider Provider(TimeSpan? signOutLimit = null) =>
+        new(_log.Factory(), new ProtonApiSettings { SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton) })
+        {
+            SignOutLimit = signOutLimit ?? TimeSpan.FromSeconds(10),
+        };
 
     private async Task<Backend.IDriveBackend> SignInAsync(ProtonBackendProvider provider, SecretVault vault)
     {

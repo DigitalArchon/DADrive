@@ -120,6 +120,62 @@ public sealed class OtherAccountTests : EncryptedFolderSyncBase
         await Assert.ThrowsAsync<ServiceException>(() => a.SignInAsSetUpAccountAsync(Ct));
     }
 
+    /// <summary>
+    /// The other account's Drive has none of the archives set up here, and says so: that was taken for "deleted for good",
+    /// and still said once signed in to the right account again (review of 26 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task Nothing_is_asked_or_said_of_an_archive_while_another_account_is_signed_in()
+    {
+        A.Options = options => options with { ArchiveCopyLookEvery = TimeSpan.FromMilliseconds(200) };
+        var a = await A.StartServiceAsync();
+        await using var _a = a;
+        var local = Directory.CreateDirectory(A.Folder.Combine("Projects")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "plan.txt"), "the plan");
+        await a.ArchiveFolderAsync(new ArchiveRequest(local, "Projects", ArchiveEncryption.None), Ct);
+        await A.WaitUntilAsync(() => a.GetState().Archives is [{ Paused: true, Archive.DoneUtc: not null }], "archived");
+        var archive = a.GetState().Archives!.Single();
+        var asked = 0;
+        await A.WaitUntilAsync(() => Asked(), "asked about, as it is regularly");
+
+        A.Proton.AnswersAsUser = "user-2";
+        await SignedInAgainAsync(a);
+        Assert.NotNull(a.GetState().Account.OtherAccount);
+        await Task.Delay(TimeSpan.FromMilliseconds(500), Ct);
+        asked = 0;
+        A.Proton.FailWith = request =>
+        {
+            if (Names(request))
+            {
+                Interlocked.Increment(ref asked);
+            }
+
+            return null;
+        };
+        var refused = await Record.ExceptionAsync(() => a.UpdateArchiveAsync(archive.Id, code: null, passphrase: false, Ct));
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        Assert.Equal(0, Volatile.Read(ref asked));
+        Assert.NotEqual(DADriveService.ArchiveDeletedText, refused?.Message);
+        Assert.Equal((ArchiveCopy.There, null), (a.GetState().Archives!.Single().Archive!.Copy, a.GetState().Archives!.Single().Problem));
+
+        bool Asked()
+        {
+            A.Proton.FailWith ??= request =>
+            {
+                if (Names(request))
+                {
+                    Interlocked.Increment(ref asked);
+                }
+
+                return null;
+            };
+
+            return Volatile.Read(ref asked) > 0;
+        }
+
+        bool Names(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.Contains(archive.RemoteFolderId, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task With_nothing_set_up_another_account_is_simply_signed_in()
     {

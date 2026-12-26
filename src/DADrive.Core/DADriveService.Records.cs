@@ -1080,7 +1080,7 @@ public sealed partial class DADriveService
         // A change of older state, which says no folder, is a sync folder's: counted for an archive too, it kept the
         // archive's update from ending, Syncing for good with nothing said (review of ec1169c).
         var archive = _folders.Folders.FirstOrDefault(f => f.Id == folderId)?.Archive is not null;
-        return records.HasPendingRelease(folderId, includeUnowned: !archive) || records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
+        return records.HasPendingRelease(folderId, includeUnowned: !archive) || records.HoldsIn(folderId, after: heldSince);
     }
 
     private void OnRecordsReleaseWanted(object? sender, EventArgs e)
@@ -1107,7 +1107,7 @@ public sealed partial class DADriveService
         // (or will have, once it writes them): they are read again in a little while, not only when the change feed
         // shows them written. A computer that started watching the feed after that write would otherwise wait for
         // the next regular reading, minutes away.
-        if (sender is ChangeRecords { Held.Count: > 0 } records && records == _records)
+        if (sender is ChangeRecords { HoldsAnything: true } records && records == _records)
         {
             ScheduleRecordsReadAfterHold();
 
@@ -2123,6 +2123,7 @@ public sealed partial class DADriveService
 
     private static async Task UploadAsync(IFileSystemClient<string> client, string folderId, NodeInfo<string>? existing, string name, byte[] data, CancellationToken cancellationToken)
     {
+        LastRequest.FollowNone();
         var now = DateTime.UtcNow;
 #pragma warning disable CA5350 // Proton's checksum: against corruption on the way, not tampering (the file is locked with the group's key).
         var checksum = new FileContentChecksum { Sha1 = SHA1.HashData(data) };

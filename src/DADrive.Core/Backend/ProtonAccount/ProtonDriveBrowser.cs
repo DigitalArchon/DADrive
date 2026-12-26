@@ -232,7 +232,7 @@ internal sealed partial class ProtonDriveBrowser(
     {
         if (await clientAsync(cancellationToken).ConfigureAwait(false) is IRestoredItems noting)
         {
-            await noting.RestoredAsync(NodeInfo<string>.Directory().WithId(folder.Id).WithParentId(folder.ParentId).WithName(folder.Name), cancellationToken).ConfigureAwait(false);
+            await noting.MadeHereAsync(NodeInfo<string>.Directory().WithId(folder.Id).WithParentId(folder.ParentId).WithName(folder.Name), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1156,13 +1156,15 @@ internal sealed partial class ProtonDriveBrowser(
 
 /// <summary>An item on the Drive that could not be read or verified: DA Drive leaves it as it is.</summary>
 /// <summary>
-/// Told of an item put back from the Drive's trash by this computer (or made by it, where the answer to that was not
-/// heard), as it is on the Drive now: implemented by the layer on the Drive page's client that keeps note of what this
+/// Told of an item put back from the Drive's trash by this computer, or of a folder made by it where the answer to that
+/// was not heard, as it is on the Drive now: implemented by the layer on the Drive page's client that keeps note of what this
 /// computer does (change records).
 /// </summary>
 internal interface IRestoredItems
 {
     ValueTask RestoredAsync(NodeInfo<string> now, CancellationToken cancellationToken);
+
+    ValueTask MadeHereAsync(NodeInfo<string> now, CancellationToken cancellationToken);
 }
 
 internal sealed class HeldItemException : Exception

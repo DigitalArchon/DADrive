@@ -3,6 +3,7 @@
 using System.Net;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Records;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core.Tests;
 
@@ -130,6 +131,113 @@ public sealed class LateAnswersTests
         }
 
         Assert.Equal(perhaps ? ("link", "revision") : null, last.PerhapsTaken);
+    }
+
+    [Fact]
+    public async Task What_an_upload_sets_off_beside_itself_is_not_taken_for_it()
+    {
+        var last = LastRequest.Follow();
+
+        await RecordFileAsync();
+        Assert.Null(last.PerhapsTaken);
+
+        LastRequest.Current!.Sending("file", "v1");
+        Assert.Equal(("file", "v1"), last.PerhapsTaken);
+
+        // As the upload of a record file begun from inside the user's upload.
+        static async Task RecordFileAsync()
+        {
+            LastRequest.FollowNone();
+            await Task.Yield();
+            LastRequest.Current?.Sending("record file", "v9");
+        }
+    }
+
+    /// <summary>
+    /// Proton has answered the last request, and the upload is given up before it is finished here (a pause, the file saved
+    /// again, at just that moment): it was in no record and in no question.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_upload_given_up_between_the_answer_and_its_end_is_asked_about(bool finished)
+    {
+        var records = new ChangeRecords(Encryption.DADriveCode.New(), Guid.NewGuid(), "this computer");
+        var client = new RecordingFileSystemClient(Uploads.Client(), () => records, Late(_ => "v1"));
+        await using (var revision = await client.CreateFileAsync(NodeInfo<string>.File().WithParentId("root").WithName("a.txt"), null, null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream([1, 2, 3]), new FileContentChecksum(), Ct);
+            Assert.False(records.Knows(IdKey.Of("file")));
+            if (finished)
+            {
+                await revision.FinishAsync(new FileContentChecksum(), Ct);
+                Assert.True(records.Knows(IdKey.Of("file")));
+            }
+        }
+
+        for (var i = 0; i < 2000 && !records.Knows(IdKey.Of("file")); i++)
+        {
+            await Task.Delay(5, Ct);
+        }
+
+        Assert.True(records.Knows(IdKey.Of("file")));
+        Assert.Equal(finished ? 0 : 1, _asked);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([1, 2, 3]), records.ExpectedContent(IdKey.Of("file"), IdKey.Of("v1")).Sha256);
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_folder_taken_for_one_made_here_is_not_one_that_was_known_before()
+    {
+        var records = new ChangeRecords(Encryption.DADriveCode.New(), Guid.NewGuid(), "this computer");
+        var client = new RecordingFileSystemClient(Uploads.Client(), () => records, late: null);
+        records.RecordPresent("old", "root", "Day 1", isFolder: true, null, null);
+        records.RecordPresent("in it", "old", "secret.txt", isFolder: false, "v1", null);
+        records.RecordRemoved("old");
+        var before = records.ChangeCount;
+
+        // The answer to "make Day 1" was not heard, and the server offers the one the user had moved to the trash.
+        await client.MadeHereAsync(NodeInfo<string>.Directory().WithId("old").WithParentId("root").WithName("Day 1"), Ct);
+        Assert.Equal(before, records.ChangeCount);
+
+        await client.MadeHereAsync(NodeInfo<string>.Directory().WithId("new").WithParentId("root").WithName("Day 1"), Ct);
+        Assert.True(records.Knows(IdKey.Of("new")));
+
+        // What the user puts back from the trash is recorded, known or not.
+        await client.RestoredAsync(NodeInfo<string>.Directory().WithId("old").WithParentId("root").WithName("Day 1"), Ct);
+        Assert.Equal(before + 2, records.ChangeCount);
+    }
+
+    /// <summary>A Drive that takes any upload as "file", version "v1", its last request sent and answered.</summary>
+    private class Uploads : System.Reflection.DispatchProxy, IDestinationRevision<string>
+    {
+        public NodeInfo<string> FileInfo => NodeInfo<string>.File();
+
+        public NodeInfo<string> BackupInfo { get; set; } = NodeInfo<string>.Empty();
+
+        public bool ImmediateHydrationRequired => false;
+
+        public bool ChecksumVerificationEnabled => false;
+
+        public bool CanGetContentStream => false;
+
+        public static IFileSystemClient<string> Client() => Create<IFileSystemClient<string>, Uploads>();
+
+        public Stream GetContentStream() => throw new NotSupportedException();
+
+        public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+        {
+            await source.CopyToAsync(Stream.Null, cancellationToken);
+            LastRequest.Current!.Sending("file", "v1");
+        }
+
+        public Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken) =>
+            Task.FromResult(NodeInfo<string>.File().WithId("file").WithRevisionId("v1"));
+
+        public ValueTask DisposeAsync() => default;
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod?.Name == nameof(IFileSystemClient<string>.CreateFileAsync) ? Task.FromResult<IDestinationRevision<string>>(this) : throw new NotSupportedException(targetMethod?.Name);
     }
 
     private sealed class Answers(HttpStatusCode? status) : HttpMessageHandler

@@ -713,7 +713,7 @@ public sealed partial class DADriveService
         }
 
         // An update of a copy that is not there has nothing to end with: it stood at "Its folder is not there".
-        if (_backend is { } backend && _backendReady
+        if (_backend is { } backend && _backendReady && _otherAccount is null
             && ArchiveCopyText(await LookAtArchiveCopyAsync(folder, backend, cancellationToken).ConfigureAwait(false)) is { } noCopy)
         {
             throw new ServiceException(noCopy);

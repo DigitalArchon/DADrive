@@ -36,8 +36,8 @@ then is listed under it.
   out or quitting just as Proton was taking an upload could leave the file on your Drive with DA Drive not knowing it.
   With change records on, every computer then held that file as "recorded by no DA Drive", and **Resume** did not help.
   DA Drive now asks your Drive about exactly the version it had sent, and records it if it is there; before it signs out
-  or quits, it waits up to two seconds for uploads that are just ending. The same goes for a folder made as an upload
-  was stopped, once **Resume** finds it.
+  or quits, it waits a moment (a few seconds at most) for uploads that are just ending. The same goes for a folder made
+  as an upload was stopped, or as the connection was lost, once **Resume** finds it.
 - **A held change no longer counts once its folder is gone.** A change waiting for your answer stayed on the Account
   page, and DA Drive's icon at "needs your attention", also after its folder had gone to the trash or been moved out of
   your sync folders. It is now left out while that is so, by what your own computers recorded and not by the server's

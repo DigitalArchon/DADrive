@@ -25,6 +25,9 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// </summary>
 internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger) : IRepositoryFactory
 {
+    private readonly Lock _writing = new();
+    private bool _closed;
+
     /// <summary>Vault items that belong to the API layer start with this, so signing out can remove all of them.</summary>
     public const string ItemPrefix = "proton-";
 
@@ -40,10 +43,24 @@ internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger)
     {
         var name = ItemPrefix + new string(Path.GetFileNameWithoutExtension(fileName).Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_').ToArray());
 
-        return vault is null ? new MemoryRepository<T>() : new VaultRepository<T>(vault, name, logger);
+        return vault is null ? new MemoryRepository<T>() : new VaultRepository<T>(this, vault, name, logger);
     }
 
-    private sealed class VaultRepository<T>(SecretVault vault, string name, ILogger logger) : IRepository<T>
+    /// <summary>
+    /// From here on this session's API layer writes nothing to the vault, and removes nothing from it: what it held is
+    /// about to be forgotten. Ending the session at Proton is not waited for beyond a limit, and an answer that comes
+    /// after it (new tokens for a session whose own had expired) was written over what had just been forgotten; or,
+    /// signed in again by then, over the next session's.
+    /// </summary>
+    public void Close()
+    {
+        lock (_writing)
+        {
+            _closed = true;
+        }
+    }
+
+    private sealed class VaultRepository<T>(VaultRepositoryFactory owner, SecretVault vault, string name, ILogger logger) : IRepository<T>
     {
         private static readonly JsonUtf8Serializer Serializer = new();
 
@@ -72,16 +89,28 @@ internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger)
         {
             try
             {
-                if (value is null)
+                using var stream = new MemoryStream();
+                if (value is not null)
                 {
-                    vault.Delete(name);
-
-                    return;
+                    Serializer.Serialize(value, stream);
                 }
 
-                using var stream = new MemoryStream();
-                Serializer.Serialize(value, stream);
-                vault.Write(name, stream.GetBuffer().AsSpan(0, (int)stream.Length));
+                lock (owner._writing)
+                {
+                    if (owner._closed)
+                    {
+                        return;
+                    }
+
+                    if (value is null)
+                    {
+                        vault.Delete(name);
+                    }
+                    else
+                    {
+                        vault.Write(name, stream.GetBuffer().AsSpan(0, (int)stream.Length));
+                    }
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || Serializer.IsExpectedException(ex))
             {

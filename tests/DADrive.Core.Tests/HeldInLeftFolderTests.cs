@@ -148,12 +148,56 @@ public sealed class HeldInLeftFolderTests
         Assert.False(_records.Knows(IdKey.Of("japan")));
         Assert.Equal(["later"], Shown);
         Assert.Equal(["later"], _records.HeldOrLeft.Select(h => h.Id));
+    }
 
-        void Write()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_held_for_months_is_kept_when_its_folder_leaves_and_counts_again_with_it_back(bool movedOut)
+    {
+        HoldNew();
+        _now += ChangeRecords.RemovalKeptFor + TimeSpan.FromDays(10);
+        if (movedOut)
         {
-            var count = _records.ChangeCount;
-            _records.Written(_records.NextFiles(), count);
+            // However long it stays out: the record of a move is not dropped, and may bring it back any day.
+            _records.RecordMoved("japan", "a folder of the Drive no one syncs", "Japan", isFolder: true);
+            _now += ChangeRecords.RemovalKeptFor + TimeSpan.FromDays(10);
         }
+        else
+        {
+            _records.RecordRemoved("japan");
+            _now += TimeSpan.FromDays(1);
+        }
+
+        Write();
+        Assert.Empty(Shown);
+        Assert.False(_records.HoldsIn(1));
+
+        _records.RecordRestored("japan", "trips", "Japan", isFolder: true, null);
+        Assert.Equal(["web"], Shown);
+        Assert.True(_records.HoldsIn(1));
+        Assert.False(_records.HoldsIn(2));
+        Assert.False(_records.HoldsIn(1, after: _now));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Two_computers_that_put_its_folder_in_different_places_at_once_do_not_hide_it(bool outHere)
+    {
+        // Neither had read the other's records: one moved the folder out, the other to another place inside.
+        HoldNew();
+        _records.RecordMoved("japan", outHere ? "a folder of the Drive no one syncs" : Root, "Japan", isFolder: true);
+        var theirs = new ObservedItem(IdKey.Of("japan"), IdKey.Of(outHere ? Root : "a folder of the Drive no one syncs"), "Japan", true, UInt128.Zero, false).ToEntry(null, 1, _now);
+        Assert.Equal(ReceivedFile.Taken, _records.Received(new RecordsFile(RecordsFileKind.Base, Guid.NewGuid(), "laptop", 1, 1, [theirs])));
+
+        Assert.Equal(["web"], Shown);
+    }
+
+    private void Write()
+    {
+        var count = _records.ChangeCount;
+        _records.Written(_records.NextFiles(), count);
     }
 }
 

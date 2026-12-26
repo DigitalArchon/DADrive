@@ -142,6 +142,9 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     public IServiceProvider Services => _services;
 
+    /// <summary>The session is ended here: nothing it still does is written to the vault (see <see cref="VaultRepositoryFactory.Close"/>).</summary>
+    internal void LetGoOfVault() => ((VaultRepositoryFactory)_services.GetRequiredService<IRepositoryFactory>()).Close();
+
     /// <summary>When each item's name and version were signed, the latest seen (kept across sessions of one account).</summary>
     internal SignatureTimes SignatureTimes => _signatureTimes;
 

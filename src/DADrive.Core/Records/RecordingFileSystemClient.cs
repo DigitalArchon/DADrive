@@ -37,6 +37,19 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         }
     }
 
+    /// <summary>
+    /// A folder found where this computer asked for one of its name, the answer to that not heard. Recorded only where no
+    /// DA Drive knows of it: one they do is another, there or removed before, and that it is here (back from the trash,
+    /// say) is a change to be held as any other. The server chooses what is found, and could offer such a one.
+    /// </summary>
+    public async ValueTask MadeHereAsync(NodeInfo<string> now, CancellationToken cancellationToken)
+    {
+        if (records() is { } target && now.Id is { Length: > 0 } id && !target.Knows(IdKey.Of(id)))
+        {
+            await RestoredAsync(now, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private readonly Encrypted.IEncryptedPlaces? _places = inner as Encrypted.IEncryptedPlaces;
 
     /// <summary>Passed down to the layer that knows the encrypted folders; without one, nothing is in an encrypted folder.</summary>
@@ -212,6 +225,8 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
     private sealed class RecordingRevision(IDestinationRevision<string> inner, Action<NodeInfo<string>, byte[]?> finished, Action<string, string, byte[]?> notHeard) : IDestinationRevision<string>
     {
         private HashingStream? _hashing;
+        private LastRequest? _last;
+        private bool _told;
 
         public NodeInfo<string> FileInfo => inner.FileInfo;
 
@@ -237,15 +252,14 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
             var hashing = _hashing = new HashingStream(source, writing: false);
-            var last = LastRequest.Follow();
+            _last = LastRequest.Follow();
             try
             {
                 await inner.WriteContentAsync(Backend.TransferPause.Through(source, hashing), expectedChecksum, cancellationToken).ConfigureAwait(false);
             }
-            catch when (last.PerhapsTaken is not null)
+            catch
             {
-                var (id, revisionId) = last.PerhapsTaken!.Value;
-                notHeard(id, revisionId, hashing.Finish());
+                TellIfNotHeard();
                 throw;
             }
         }
@@ -253,6 +267,7 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
         public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
             var done = await inner.FinishAsync(expectedChecksum, cancellationToken).ConfigureAwait(false);
+            _told = true;
             finished(done, _hashing?.Finish());
 
             return done;
@@ -260,9 +275,21 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
 
         public ValueTask DisposeAsync()
         {
+            // Given up between Proton's answer to its last request and its end here (stopped, or its file saved again, at
+            // just that moment).
+            TellIfNotHeard();
             _hashing?.DisposeHashOnly();
 
             return inner.DisposeAsync();
+        }
+
+        private void TellIfNotHeard()
+        {
+            if (!_told && _last?.PerhapsTaken is { } sent)
+            {
+                _told = true;
+                notHeard(sent.Id, sent.RevisionId, _hashing?.Finish());
+            }
         }
     }
 }

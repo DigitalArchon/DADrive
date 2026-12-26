@@ -124,6 +124,9 @@ internal sealed class ChangeRecords
     /// <summary>How long a removal stays in this computer's records, for computers that were away to catch up with.</summary>
     internal static TimeSpan RemovalKeptFor { get; set; } = TimeSpan.FromDays(90);
 
+    /// <summary>For a folder out of the sync folders by a move, not a removal: that is never long ago (<see cref="LeftSince(UInt128, Dictionary{UInt128, DateTime?})"/>).</summary>
+    private static readonly DateTime MovedOut = DateTime.MaxValue;
+
     // Local state only. Format 3 remembers which sync folder is waiting for each accepted change.
     private const byte StateFormat = 3;
     private const int MaxDepth = 256;
@@ -259,10 +262,36 @@ internal sealed class ChangeRecords
         {
             lock (_lock)
             {
-                var known = new Dictionary<UInt128, bool>();
+                var known = new Dictionary<UInt128, DateTime?>();
 
-                return [.. _held.Values.Where(h => !HasLeft(h, known)).OrderBy(h => h.SinceUtc)];
+                return [.. _held.Values.Where(h => LeftSince(h, known) is null).OrderBy(h => h.SinceUtc)];
             }
+        }
+    }
+
+    /// <summary>
+    /// Whether any change is held, whether it counts or not: for what is asked at every change held, of which there may
+    /// be tens of thousands at once.
+    /// </summary>
+    public bool HoldsAnything
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _held.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>Whether a change that counts (<see cref="Held"/>) is held in a sync folder; since a time, if one is given.</summary>
+    public bool HoldsIn(int folderId, DateTime? after = null)
+    {
+        lock (_lock)
+        {
+            var known = new Dictionary<UInt128, DateTime?>();
+
+            return _held.Values.Any(h => h.FolderId == folderId && (after is not { } since || h.SinceUtc > since) && LeftSince(h, known) is null);
         }
     }
 
@@ -279,29 +308,38 @@ internal sealed class ChangeRecords
     }
 
     /// <summary>
-    /// Whether what a held change is of has left the sync folders, by what DA Drives recorded. Of an item they know, that
-    /// is for its recorded place to say: the server's word that it is elsewhere is the very change that is held.
+    /// Since when what a held change is of has been out of the sync folders, by what DA Drives recorded; null if it is
+    /// not. Of an item they know, that is for its recorded place to say: the server's word that it is elsewhere is the
+    /// very change that is held.
     /// </summary>
-    private bool HasLeft(HeldChange held, Dictionary<UInt128, bool> known)
+    private DateTime? LeftSince(HeldChange held, Dictionary<UInt128, DateTime?> known)
     {
-        var recorded = Current(held.Seen.Item).FirstOrDefault(e => !e.Removed);
-        if (recorded is not null && !HasLeft(recorded.Parent, known))
+        DateTime? recorded = null;
+        foreach (var entry in Current(held.Seen.Item).Where(e => !e.Removed))
         {
-            return false;
+            // Two computers that recorded it at the same time may differ on where it is: it is here if either has it here.
+            if (LeftSince(entry.Parent, known) is not { } since)
+            {
+                return null;
+            }
+
+            recorded = since;
         }
 
-        return held.Seen.Removed ? recorded is not null : HasLeft(held.Seen.Parent, known);
+        return held.Seen.Removed ? recorded : LeftSince(held.Seen.Parent, known);
     }
 
     /// <summary>
-    /// Whether a folder has left the sync folders: DA Drives recorded it, or a folder above it, as removed, or as being in
-    /// a folder that is in none of them. A folder they know nothing of has not, as far as anyone here can say.
+    /// Since when a folder has been out of the sync folders: DA Drives recorded it, or a folder above it, as removed (the
+    /// time of that), or as being in a folder that is in none of them (<see cref="MovedOut"/>). Null if it is in one. A
+    /// folder they know nothing of has not left, as far as anyone here can say; nor has one two computers recorded in
+    /// different places at the same time: what is held in it goes on being shown.
     /// </summary>
-    private bool HasLeft(UInt128 folder, Dictionary<UInt128, bool> known)
+    private DateTime? LeftSince(UInt128 folder, Dictionary<UInt128, DateTime?> known)
     {
         var walked = new List<UInt128>();
         var current = folder;
-        var left = false;
+        DateTime? left = null;
         for (var depth = 0; depth < MaxDepth && !_roots.Contains(current); depth++)
         {
             if (known.TryGetValue(current, out left))
@@ -313,18 +351,24 @@ internal sealed class ChangeRecords
             if (entries.Count == 0)
             {
                 // Outside, where a record led here.
-                left = depth > 0;
+                left = depth > 0 ? MovedOut : null;
                 break;
             }
 
             walked.Add(current);
-            if (entries.FirstOrDefault(e => !e.Removed) is not { } there)
+            var there = entries.Where(e => !e.Removed).Select(e => e.Parent).Distinct().Take(2).ToList();
+            if (there.Count == 0)
             {
-                left = true;
+                left = entries.Max(e => e.RecordedUtc);
                 break;
             }
 
-            current = there.Parent;
+            if (there.Count > 1)
+            {
+                break;
+            }
+
+            current = there[0];
         }
 
         walked.ForEach(step => known[step] = left);
@@ -333,16 +377,18 @@ internal sealed class ChangeRecords
     }
 
     /// <summary>
-    /// Drops the held changes of items whose folder left the sync folders so long ago that the record of its removal may be
-    /// dropped too, which is all that says so. Called under the lock, before entries go.
+    /// Drops the held changes of items whose folder was removed so long ago that the record of its removal may be dropped
+    /// too, which is all that says so. By the time of the removal, not of the change: one held for months would otherwise
+    /// go as soon as its folder does, and be shown nowhere should that come back the next day. One whose folder was moved
+    /// out is kept: that record stays. Called under the lock, before entries go.
     /// </summary>
     private void DropHeldLongLeft()
     {
         if (_held.Count > 0)
         {
-            var known = new Dictionary<UInt128, bool>();
+            var known = new Dictionary<UInt128, DateTime?>();
             var before = _now() - RemovalKeptFor;
-            foreach (var held in _held.Values.Where(h => h.SinceUtc <= before && HasLeft(h, known)).ToList())
+            foreach (var held in _held.Values.Where(h => LeftSince(h, known) <= before).ToList())
             {
                 _held.Remove(held.Seen.Item);
             }
