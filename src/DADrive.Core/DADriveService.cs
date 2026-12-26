@@ -3396,7 +3396,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
     /// <param name="outcome">Asked when the transfer ended well: what it found, for one started to find something out (<see cref="TransferInfo.Outcome"/>).</param>
     /// <param name="activity">What the activity list says of it. None, and it is not told of there (a private copy, a comparison).</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null, TransferActivity? activity = null)
+    internal int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null, bool interactive = false, Func<string?>? outcome = null, TransferActivity? activity = null)
     {
         asItIsNow ??= static line => line;
         int id;

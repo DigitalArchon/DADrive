@@ -49,64 +49,77 @@ public sealed class TransferActivityTests : FolderUploadTestBase
     }
 
     [Fact]
-    public async Task An_upload_under_way_is_shown_one_stopped_says_so_even_if_cleared_at_once_and_one_resumed_has_one_line()
+    public async Task An_upload_under_way_is_shown_one_stopped_says_so_and_one_resumed_has_one_line()
     {
         await using var a = await A.StartServiceAsync();
         var root = a.DriveRoot();
         var source = Source("Trip", ("file.txt", "text"));
 
-        async Task<int> StoppedAsync(Func<int> start, bool clear)
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        A.Proton.HoldAnswer = request =>
         {
-            var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            A.Proton.HoldAnswer = request =>
+            if (!MakesAFile(request))
             {
-                if (!MakesAFile(request))
-                {
-                    return null;
-                }
-
-                asked.TrySetResult();
-
-                return release.Task;
-            };
-            try
-            {
-                var transfer = start();
-                await asked.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
-                Assert.Contains(Lines(a), line => line is { Name: "Trip", Status: ActivityStatus.InProgress });
-
-                // Work of the user's, not of a sync folder: no folder is syncing for it.
-                Assert.NotEqual(OverallStatus.Syncing, a.GetState().Status);
-                a.CancelTransfer(transfer);
-                if (clear)
-                {
-                    a.ClearTransfers();
-                    Assert.Empty(a.GetState().Transfers);
-                }
-
-                return transfer;
+                return null;
             }
-            finally
-            {
-                A.Proton.HoldAnswer = null;
-                release.TrySetResult();
-            }
-        }
+
+            asked.TrySetResult();
+
+            return release.Task;
+        };
+        var first = a.StartUploadFolder(source, root);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        Assert.Contains(Lines(a), line => line is { Name: "Trip", Status: ActivityStatus.InProgress });
+
+        // Work of the user's, not of a sync folder: no folder is syncing for it.
+        Assert.NotEqual(OverallStatus.Syncing, a.GetState().Status);
+        a.CancelTransfer(first);
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
 
         // What there is to say of it comes a moment after Stop, when it has ended.
         const string note = "What went up is on your Drive, in \"Trip\"";
-        var first = await StoppedAsync(() => a.StartUploadFolder(source, root), clear: false);
         await A.WaitUntilAsync(() => Lines(a) is [{ Status: ActivityStatus.Cancelled, Error: { } said }] && said.StartsWith(note, StringComparison.Ordinal), "the stopped upload's line");
         await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == first).CanResume, "Resume offered");
 
         // Resumed, its line is taken by the new one's: one line for one upload.
         await EndedAsync(A, a, a.ResumeTransfer(first));
         Assert.Equal((ActivityStatus.Done, "Uploaded 1 file"), Assert.Single(Lines(a)) is var line ? (line.Status, line.Transfer!.Said) : default);
+    }
 
-        await a.TrashDriveItemAsync((await NamedAsync(a, root, "Trip")).Id, Ct);
-        await StoppedAsync(() => a.StartUploadFolder(source, root), clear: true);
-        await A.WaitUntilAsync(() => Lines(a) is [{ Status: ActivityStatus.Cancelled, Error: { } said }, _] && said.StartsWith(note, StringComparison.Ordinal), "the line of the one cleared at once");
+    /// <summary>
+    /// Stopped, a transfer is said to be so at once, and may take a while to end. Cleared from the Drive page's list by
+    /// then, it is not there again; its line in the activity list still says what came of it, not that it was stopped.
+    /// </summary>
+    [Theory]
+    [InlineData(false, ActivityStatus.Cancelled)]
+    [InlineData(true, ActivityStatus.Done)]
+    public async Task One_cleared_before_it_has_ended_still_says_how_it_ended(bool tooLateToStop, ActivityStatus ends)
+    {
+        await using var a = await A.StartServiceAsync();
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transfer = a.StartTransfer(
+            "slow.bin",
+            TransferDirection.Download,
+            (_, _) =>
+            {
+                begun.SetResult();
+
+                return end.Task;
+            },
+            stoppedNote: () => "What came is kept.",
+            pastStopping: () => tooLateToStop,
+            activity: new(null, null, Done: "All of it came"));
+        await begun.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        a.CancelTransfer(transfer);
+        a.ClearTransfers();
+        Assert.Empty(a.GetState().Transfers);
+        Assert.Equal((ActivityStatus.Cancelled, null), Assert.Single(Lines(a)) is var stopped ? (stopped.Status, stopped.Error) : default);
+
+        end.SetResult();
+        await A.WaitUntilAsync(() => Lines(a) is [{ } line] && line.Status == ends && (line.Error ?? line.Transfer!.Said) is { } said && said == (tooLateToStop ? "All of it came" : "What came is kept."), "the line saying how it ended");
         Assert.Empty(a.GetState().Transfers);
     }
 

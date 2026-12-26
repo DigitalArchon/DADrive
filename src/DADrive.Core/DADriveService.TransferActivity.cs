@@ -29,7 +29,7 @@ public sealed partial class DADriveService
     /// <param name="Place">Where on the Drive the other end is, as the Drive page shows it; null where that is not known.</param>
     /// <param name="There">What to call the other end, where it is no folder of the Drive.</param>
     /// <param name="Done">What to say when it ended well and has nothing to say itself, where "Uploaded" or "Downloaded" would not say it.</param>
-    private sealed record TransferActivity(string? Here, DrivePlace? Place, string? There = null, string? Done = null, bool NewVersion = false);
+    internal sealed record TransferActivity(string? Here, DrivePlace? Place, string? There = null, string? Done = null, bool NewVersion = false);
 
     private sealed class TransferLine(TransferActivity activity, TransferInfo transfer, IReadOnlyList<string> archives)
     {
