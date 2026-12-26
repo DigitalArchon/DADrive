@@ -100,6 +100,7 @@ public sealed class TransferActivityTests : FolderUploadTestBase
         await using var a = await A.StartServiceAsync();
         var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var transfer = a.StartTransfer(
             "slow.bin",
             TransferDirection.Download,
@@ -110,7 +111,12 @@ public sealed class TransferActivityTests : FolderUploadTestBase
                 return end.Task;
             },
             stoppedNote: () => "What came is kept.",
-            pastStopping: () => tooLateToStop,
+            pastStopping: () =>
+            {
+                stopping.TrySetResult();
+
+                return tooLateToStop;
+            },
             activity: new(null, null, Done: "All of it came"));
         await begun.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         a.CancelTransfer(transfer);
@@ -118,6 +124,8 @@ public sealed class TransferActivityTests : FolderUploadTestBase
         Assert.Empty(a.GetState().Transfers);
         Assert.Equal((ActivityStatus.Cancelled, null), Assert.Single(Lines(a)) is var stopped ? (stopped.Status, stopped.Error) : default);
 
+        // Ended only once the stop has got through to it. Before that it did go through, stopped or not, and says so.
+        await stopping.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         end.SetResult();
         await A.WaitUntilAsync(() => Lines(a) is [{ } line] && line.Status == ends && (line.Error ?? line.Transfer!.Said) is { } said && said == (tooLateToStop ? "All of it came" : "What came is kept."), "the line saying how it ended");
         Assert.Empty(a.GetState().Transfers);
