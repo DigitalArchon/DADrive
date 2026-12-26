@@ -8,7 +8,7 @@ namespace DADrive.Core.Tests;
 /// <summary>
 /// A folder upload keeps to the two folders the user chose, here and on the Drive, whatever has their names later; takes
 /// a file for one that is there by its content only; and can still be resumed after a run that got nowhere (review of
-/// 26 December).
+/// 26 December). What waits its turn, and what several do at once: <see cref="FolderUploadQueueTests"/>.
 /// </summary>
 public sealed class FolderUploadResumeTests : FolderUploadTestBase
 {
@@ -319,5 +319,57 @@ public sealed class FolderUploadResumeTests : FolderUploadTestBase
         Assert.Equal((ActivityStatus.Failed, true), (ended.Status, ended.CanResume));
         Assert.StartsWith("1 of 2 files did not go up: \"…\" (its name is not text).", ended.Error, StringComparison.Ordinal);
         Assert.Equal("readme.txt", Assert.Single(await a.ListDriveAsync((await NamedAsync(a, a.DriveRoot(), "Old disk")).Id, Ct)).Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_folder_in_it_that_is_not_where_it_was_on_the_Drive_gets_nothing_more_nor_does_another_of_its_name(bool addedTo)
+    {
+        await using var a = await A.StartServiceAsync();
+        var root = a.DriveRoot();
+        var source = Source("Reports", ("Team/notes.txt", "for the team"), ("Team/Deep/more.txt", "more"), ("Other/other.txt", "other"));
+
+        // Made by the first run; or there before, and added to on the user's word.
+        TransferInfo failed;
+        if (addedTo)
+        {
+            var there = await a.CreateDriveFolderAsync(root, "Reports", Ct);
+            await a.CreateDriveFolderAsync(there, "Team", Ct);
+            var told = await EndedAsync(A, a, a.StartUploadFolder(source, root));
+            failed = await WithoutItsFilesAsync(a, () => a.ResumeTransfer(told.Id));
+        }
+        else
+        {
+            failed = await WithoutItsFilesAsync(a, () => a.StartUploadFolder(source, root));
+        }
+
+        var reports = (await NamedAsync(a, root, "Reports")).Id;
+        var team = (await NamedAsync(a, reports, "Team")).Id;
+
+        // Renamed: none is made in its place, and the rest goes up.
+        await a.RenameDriveItemAsync(team, "Old team", Ct);
+        var gone = await EndedAsync(A, a, a.ResumeTransfer(failed.Id));
+        Assert.Equal((ActivityStatus.Failed, true), (gone.Status, gone.CanResume));
+        Assert.Equal(
+            "2 folders did not go up, or not whole; the first: \"Team\" (its folder on your Drive was renamed, moved or deleted). 2 of 3 files did not go up; the first: \"Team/notes.txt\" (its folder on your Drive was renamed, moved or deleted). Put back what is not where it was and press Resume, or upload the folder again.",
+            gone.Error);
+        Assert.Equal(["Old team", "Other"], (await a.ListDriveAsync(reports, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
+
+        // Another has its name now: nothing goes into that one.
+        var other = await a.CreateDriveFolderAsync(reports, "Team", Ct);
+        var replaced = await EndedAsync(A, a, a.ResumeTransfer(gone.Id));
+        Assert.Equal((ActivityStatus.Failed, true), (replaced.Status, replaced.CanResume));
+        Assert.Contains("and something else has its name now", replaced.Error, StringComparison.Ordinal);
+        Assert.Empty(await a.ListDriveAsync(other, Ct));
+        Assert.DoesNotContain(await a.ListDriveAsync(team, Ct), i => !i.IsFolder);
+
+        // Put back: it goes on where it was.
+        await a.RenameDriveItemAsync(other, "New team", Ct);
+        await a.RenameDriveItemAsync(team, "Team", Ct);
+        var done = await EndedAsync(A, a, a.ResumeTransfer(replaced.Id));
+        Assert.Equal((ActivityStatus.Done, "Uploaded 2 files; 1 was there already (same name and content)"), (done.Status, done.Outcome));
+        Assert.Equal(new SortedDictionary<string, string>(StringComparer.Ordinal) { ["Deep/more.txt"] = "more", ["notes.txt"] = "for the team" }, await OnDriveAsync(a, team));
+        Assert.Empty(await a.ListDriveAsync(other, Ct));
     }
 }

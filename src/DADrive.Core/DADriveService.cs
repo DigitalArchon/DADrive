@@ -2410,6 +2410,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         }, interactive: true);
     }
 
+    /// <summary>How long the request for a folder upload waits for that folder to be opened: one that is there answers in far less.</summary>
+    private static readonly TimeSpan UploadFolderOpenWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>What opens the folder of a folder upload. A test has nothing else to stand in for a share that does not answer.</summary>
+    internal Func<string, SafeFd> OpensUploadFolder { get; set; } = FolderUpload.OpenFolder;
+
     /// <summary>What each folder upload on the list was asked for, and what it found, by its transfer: what resuming it goes on with. Under <see cref="_lock"/>.</summary>
     private readonly Dictionary<int, FolderUpload.Asked> _folderUploads = [];
 
@@ -2470,9 +2476,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             CheckName,
             () => UploadsMoved,
             UploadMoved,
-            new FolderUpload.Limits(LocalCheckLimit, ListingStallLimit, UploadStallLimit));
+            new FolderUpload.Limits(LocalCheckLimit, ListingStallLimit, UploadStallLimit),
+            OpensUploadFolder);
 
-        // The folder is looked at by the transfer, not here, as a file is (see StartUpload).
+        // Opened now, as it is the one chosen now, and looked through by the transfer, when its turn comes. Nor is the
+        // opening waited for to its end: the folder may be on a share that does not answer (see StartUpload).
+        folder.Open(UploadFolderOpenWait);
         var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var transfer = StartTransfer(
             asked.Name,
@@ -2484,6 +2493,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             },
             () => folder.StoppedNote,
             canResume: () => folder.CanResume,
+            neverRan: folder.Close,
             outcome: () => folder.Outcome);
         lock (_lock)
         {
@@ -2646,10 +2656,26 @@ public sealed partial class DADriveService : IAsyncDisposable
                         return StartUploadFolder(up);
                     }
                     : null;
+                if (again is not null)
+                {
+                    // Taken: pressed again before the new line is there, it would be started twice.
+                    _transfers[id] = transfer with { CanResume = false };
+                }
             }
         }
 
-        var resumed = (again ?? throw new ServiceException("That transfer cannot be resumed."))();
+        int resumed;
+        try
+        {
+            resumed = (again ?? throw new ServiceException("That transfer cannot be resumed."))();
+        }
+        catch when (again is not null)
+        {
+            // Not started (the clock is held, say): it can still be.
+            UpdateTransfer(id, t => t with { CanResume = true });
+            throw;
+        }
+
         lock (_lock)
         {
             _transfers.Remove(id);

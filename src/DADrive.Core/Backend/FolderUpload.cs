@@ -15,12 +15,14 @@ namespace DADrive.Core.Backend;
 /// into it unless the user said so (by Resume), and a file whose name is taken there is left alone, and said to be.
 /// </summary>
 /// <remarks>
-/// Both ends are the ones the user chose, for as long as the upload is on the list. Here: the folder is opened once for
-/// a run and everything in it opened from there, no link followed, and each file is checked and sent through one open
-/// file; a run after the first is of that very folder, or of none. On the Drive: the folder its content goes into is
-/// known by its ID, not by its name, and a run that does not find that one where it was stops and says so. (By name, a
-/// renamed encrypted folder had an ordinary one made in its place, and the files went into that one, readable by
-/// Proton's own apps: review of 26 December.)
+/// Both ends are the ones the user chose, for as long as the upload is on the list. Here: the folder is opened as the
+/// upload is asked for (<see cref="Open"/>), not when its turn comes, and once for a run; everything in it is opened from
+/// there, no link followed, and each file is checked and sent through one open file; a run after the first is of that
+/// very folder, or of none. On the Drive: the folder its content goes into is known by its ID, not by its name, and a run
+/// that does not find that one where it was stops and says so. (By name, a renamed encrypted folder had an ordinary one
+/// made in its place, and the files went into that one, readable by Proton's own apps: review of 26 December.) So is
+/// each folder in it that a run made or added to: with one of them gone from its place, nothing more goes into that one
+/// or below it. One that no run had got to, and that is there by then, is added to like any other.
 /// </remarks>
 /// <param name="asked">What was asked for, and what the runs before this one found.</param>
 /// <param name="browser">The Drive page's view of the Drive: what goes into an encrypted folder is encrypted on the way.</param>
@@ -30,6 +32,7 @@ namespace DADrive.Core.Backend;
 /// <param name="uploadsMoved">How many signs there have been that an upload of the service moved: one waiting its turn behind them is not stuck.</param>
 /// <param name="uploadMoved">Told when a file of this upload moved.</param>
 /// <param name="limits">How long each kind of wait may go on with nothing moving.</param>
+/// <param name="openFolder">Opens the folder of this computer by its path (<see cref="OpenFolder"/>).</param>
 internal sealed class FolderUpload(
     FolderUpload.Asked asked,
     IDriveBrowser browser,
@@ -38,7 +41,8 @@ internal sealed class FolderUpload(
     Action<string> checkName,
     Func<long> uploadsMoved,
     Action uploadMoved,
-    FolderUpload.Limits limits)
+    FolderUpload.Limits limits,
+    Func<string, SafeFd> openFolder)
 {
     /// <param name="Local">For this computer's disk, or a share, to answer.</param>
     /// <param name="Listing">For the Drive to send the next item of a folder.</param>
@@ -70,6 +74,9 @@ internal sealed class FolderUpload(
         /// that the user was told of. Null until there is one.
         /// </summary>
         internal string? Destination { get; set; }
+
+        /// <summary>The folders on the Drive that the folders in it go into, by their path below it: those made for them, and those that were there and were added to.</summary>
+        internal ConcurrentDictionary<string, string> Folders { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Something may have been put there.</summary>
         internal bool Begun { get; set; }
@@ -164,6 +171,9 @@ internal sealed class FolderUpload(
     private readonly List<(string Relative, string Why)> _foldersNotUp = [];
     private int _clashes;
 
+    /// <summary>A folder in it is not where it was on the Drive.</summary>
+    private bool _gone;
+
     private int _files;
     private int _leftOut;
     private int _uploaded;
@@ -175,6 +185,9 @@ internal sealed class FolderUpload(
     private long _listed;
     private long _checked;
     private long _said;
+
+    /// <summary>The opening of the folder of this computer, begun as the upload was asked for; null before.</summary>
+    private Task<SafeFd>? _opening;
 
     /// <summary>The folder of this computer, open for as long as this run goes on.</summary>
     private SafeFd? _root;
@@ -212,6 +225,35 @@ internal sealed class FolderUpload(
         }
     }
 
+    /// <summary>
+    /// Opens the folder on this computer, as the upload is asked for: it may wait its turn for hours, and what has the
+    /// folder's name by then, a link to another folder perhaps, is not what the user chose (second review of 26 December:
+    /// that went up). Kept open until the run is over, or <see cref="Close"/>.
+    /// </summary>
+    /// <param name="waitAtMost">How long to wait for it here: a share may not answer. The run waits for the rest of the limit there is for that.</param>
+    public void Open(TimeSpan waitAtMost)
+    {
+        _opening = OpenRootAsync();
+        Task.WaitAny([_opening], waitAtMost);
+    }
+
+    /// <summary>Lets go of the folder on this computer: the run is over, or there will be none. Closed when it opens, if it has not yet.</summary>
+    public void Close() => _opening?.ContinueWith(
+        static done =>
+        {
+            if (done.IsCompletedSuccessfully)
+            {
+                done.Result.Dispose();
+            }
+            else
+            {
+                _ = done.Exception;
+            }
+        },
+        CancellationToken.None,
+        TaskContinuationOptions.ExecuteSynchronously,
+        TaskScheduler.Default);
+
     /// <param name="doing">Told what the upload is doing now, for its line.</param>
     public async Task RunAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
     {
@@ -239,7 +281,7 @@ internal sealed class FolderUpload(
         {
             if (!_letGo)
             {
-                _root?.Dispose();
+                Close();
             }
         }
     }
@@ -255,24 +297,7 @@ internal sealed class FolderUpload(
     private async Task UploadAllAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var name = asked.Name;
-        (ulong, ulong, long) found = default;
-        _root = await HereAsync(
-            () =>
-            {
-                // The folder chosen may itself be a link to one.
-                var root = LinuxFs.Open(Libc.AT_FDCWD, asked.LocalFolder, Libc.O_PATH | Libc.O_DIRECTORY, "open");
-                var stat = LinuxFs.StatRaw(root);
-                LinuxFs.TryGetId(root.Value, out var id, out _);
-                found = (stat.Device, stat.Inode, id);
-
-                return root;
-            },
-            cancellationToken).ConfigureAwait(false);
-        if ((asked.Here ??= found) != found)
-        {
-            throw Refused("The folder at that place on this computer is not the one this upload was started with.", " Put that one back and press Resume, or upload the folder again.");
-        }
-
+        _root = await (_opening ??= OpenRootAsync()).WaitAsync(cancellationToken).ConfigureAwait(false);
         var folders = await WhileMovingAsync(
             token => Task.FromResult(Look(_root, name, doing, token)),
             () => Interlocked.Read(ref _looked),
@@ -329,19 +354,45 @@ internal sealed class FolderUpload(
 
         // Done with: there is no run after this one.
         asked.Sent.Clear();
+        asked.Folders.Clear();
     }
 
-    /// <summary>Opens the folder on this computer.</summary>
-    private async Task<SafeFd> HereAsync(Func<SafeFd> open, CancellationToken cancellationToken)
+    /// <summary>Opens a folder by its path, to look at it only. The folder chosen may itself be a link to one.</summary>
+    internal static SafeFd OpenFolder(string path) => LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_PATH | Libc.O_DIRECTORY, "open");
+
+    /// <summary>Opens the folder on this computer: the one there is at its path, the first time, and after that the same one or none.</summary>
+    private async Task<SafeFd> OpenRootAsync()
     {
         try
         {
-            return await WhileMovingAsync(
-                _ => Task.FromResult(open()),
+            var (root, found) = await WhileMovingAsync(
+                _ =>
+                {
+                    var opened = openFolder(asked.LocalFolder);
+                    try
+                    {
+                        var stat = LinuxFs.StatRaw(opened);
+                        LinuxFs.TryGetId(opened.Value, out var id, out var _);
+
+                        return Task.FromResult(new Opened(opened, (stat.Device, stat.Inode, id)));
+                    }
+                    catch
+                    {
+                        opened.Dispose();
+                        throw;
+                    }
+                },
                 static () => 0,
                 limits.Local,
                 $"The folder on this computer does not answer (a share that is gone, perhaps). {NothingUploaded}",
-                cancellationToken).ConfigureAwait(false);
+                CancellationToken.None).ConfigureAwait(false);
+            if ((asked.Here ??= found) != found)
+            {
+                root.Dispose();
+                throw Refused("The folder at that place on this computer is not the one this upload was started with.", " Put that one back and press Resume, or upload the folder again.");
+            }
+
+            return root;
         }
         catch (LinuxIoException ex) when (ex.Errno is Libc.ENOENT or Libc.ENOTDIR)
         {
@@ -351,6 +402,11 @@ internal sealed class FolderUpload(
         {
             throw Refused("The folder to upload cannot be read.");
         }
+    }
+
+    private sealed record Opened(SafeFd Root, (ulong Device, ulong Inode, long Id) Identity) : IDisposable
+    {
+        public void Dispose() => Root.Dispose();
     }
 
     /// <summary>Everything in the folder, each folder after the one it is in. No link in it is followed.</summary>
@@ -508,16 +564,27 @@ internal sealed class FolderUpload(
                 continue;
             }
 
+            // By its ID, as the folder they are all in: another of its name is another folder, which may be shared.
+            if (asked.Folders.TryGetValue(folder.Relative, out var before) && (folder.Same is not { IsFolder: true, ContentNotOurs: false } || folder.Same.Id != before))
+            {
+                _gone = true;
+                folder.NotMade = $"its folder on your Drive was renamed, moved or deleted{(folder.Same is null ? string.Empty : ", and something else has its name now")}";
+                _foldersNotUp.Add((folder.Relative, folder.NotMade));
+
+                continue;
+            }
+
             Say(doing, () => $"Making its folders: {i:N0} of {folders.Count - 1:N0}");
             try
             {
                 if (folder.Same is null)
                 {
                     ThrowIfNotToGoUp(folder.Name);
-                    folder.DriveId = await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
+                    folder.DriveId = asked.Folders[folder.Relative] = await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
                 }
                 else if (folder.Same is { IsFolder: true, ContentNotOurs: false })
                 {
+                    asked.Folders[folder.Relative] = folder.Same.Id;
                     Compare(folder, await ListAsync(folder.Same.Id, cancellationToken).ConfigureAwait(false));
                     folder.DriveId = folder.Same.Id;
                 }
@@ -949,7 +1016,9 @@ internal sealed class FolderUpload(
 
         if (_canResume)
         {
-            said.Add("Resume tries again, and does not send again what is there.");
+            said.Add(_gone
+                ? "Put back what is not where it was and press Resume, or upload the folder again."
+                : "Resume tries again, and does not send again what is there.");
         }
 
         return string.Join(' ', said);

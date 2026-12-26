@@ -399,9 +399,13 @@ how many went up. (The checks of a single file's upload apply to each; **Pause**
   with the checksum on your Drive. In an encrypted folder there is no such checksum: what this upload
   sent is remembered until it is done, and other files are read back from your Drive, which takes as
   long as downloading them.
+- What goes up is the folder that was there when you chose it, also if the upload had to wait its
+  turn and something else has its place by then.
 - **Resume** goes on with the same two folders. If the one on your Drive was renamed, moved or
   deleted since, or another folder is now in the place of the one on this computer, nothing is
-  uploaded and the line says so.
+  uploaded and the line says so. The same goes for each folder in it: if one was renamed, moved or
+  deleted on your Drive, nothing more goes into that one, or into another that has its name now, and
+  the rest goes up.
 - Symbolic links, and special files such as pipes and devices, are left out and counted, also one
   put in the place of a file or folder while the upload is going on. Hidden files go up like any
   other: what a sync folder leaves out by its rules is not left out here.
