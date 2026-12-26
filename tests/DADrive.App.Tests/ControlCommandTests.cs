@@ -131,6 +131,10 @@ public sealed class ControlCommandTests : IAsyncDisposable
             return null;
         });
 
+        // Asked once before, under the command's own limit: the first question of a run takes up to a second or more while
+        // its code is compiled, and the short limit below is for the pause, not for that.
+        Assert.Equal(0, await RunAsync("status"));
+
         Assert.Equal(1, await ControlCommand.RunAsync(["pause"], SocketPath, _output, _error, TimeSpan.FromMilliseconds(300)));
         Assert.Equal(
             $"Paused: /home/jamie/Pictures/Camera.{Environment.NewLine}Not known whether paused (DA Drive did not answer in time; see dadrive status): /home/jamie/Documents.",
