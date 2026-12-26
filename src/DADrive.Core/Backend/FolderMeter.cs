@@ -44,8 +44,10 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
 
     private readonly Lock _gate = new();
     private readonly List<File> _onTheirWay = [];
-    private readonly Queue<(long At, double Bytes)> _samples = new();
-    private long _lastSample;
+
+    /// <summary>What had been sent, and when. The first is where the speed is reckoned from.</summary>
+    private readonly List<(long At, double Bytes)> _samples = [];
+    private long _quietSince;
     private long _lastMove;
     private long _total = sizes.Aggregate(0L, Added);
     private long _largerLeft = sizes.Where(size => size >= ContentFrom).Aggregate(0L, Added);
@@ -63,6 +65,11 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
 
         internal bool Checking { get; set; }
 
+        /// <summary>It is being transferred, or waits for its turn at that, and since when; not, while it is read or compared.</summary>
+        internal bool Sending { get; set; }
+
+        internal (long At, double Bytes) SendingFrom { get; set; }
+
         internal bool Moving { get; set; }
 
         internal double Reached { get; set; }
@@ -76,6 +83,14 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
             {
                 Checking = checking;
                 Checked = 0;
+                if (checking)
+                {
+                    whole.NoLongerSends(this);
+                }
+                else
+                {
+                    whole.Sends(this);
+                }
             }
         }
 
@@ -146,29 +161,65 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
         }
     }
 
+    /// <summary>A file's sending begins. Where nothing was being sent for a while before, that while says nothing of the speed.</summary>
+    private void Sends(File file)
+    {
+        if (file.Sending)
+        {
+            return;
+        }
+
+        var now = clock.GetTimestamp();
+        if (!_onTheirWay.Any(f => f.Sending) && clock.GetElapsedTime(_quietSince, now) >= SpeedAfter)
+        {
+            _samples.Clear();
+        }
+
+        file.Sending = true;
+        file.SendingFrom = (now, _moved);
+        if (_samples.Count == 0)
+        {
+            _samples.Add(file.SendingFrom);
+        }
+    }
+
+    private void NoLongerSends(File file)
+    {
+        if (file.Sending)
+        {
+            file.Sending = false;
+            if (!_onTheirWay.Any(f => f.Sending))
+            {
+                _quietSince = clock.GetTimestamp();
+            }
+        }
+    }
+
     private void Move(File file, double bytes)
     {
         var now = clock.GetTimestamp();
-        var idle = !_onTheirWay.Any(f => f.Moving) && (_samples.Count == 0 || clock.GetElapsedTime(_lastSample, now) >= SpeedAfter);
-
-        // The first of the larger ones: how fast the small ones before it went says nothing of it.
-        var largerNow = !_largerMoved && file.Size >= ContentFrom;
-        _largerMoved |= largerNow;
         file.Moving = true;
         _moved += bytes;
         _lastMove = now;
-        if (idle || largerNow)
+
+        // Not said to have begun: this much of it says nothing, as it is not known how long it took.
+        Sends(file);
+        if (!_largerMoved && file.Size >= ContentFrom)
         {
-            // Nothing was being sent until now, while files were read or compared: that time says nothing of the speed. Nor
-            // does this first block, whose sending began before it was told of. (Between small files there is no such while.)
+            // The first of the larger ones: how fast the small ones before it went says nothing of it.
+            _largerMoved = true;
             _samples.Clear();
-            _samples.Enqueue((now, _moved));
-            _lastSample = now;
+            _samples.Add(file.SendingFrom);
         }
-        else if (clock.GetElapsedTime(_lastSample, now) >= SampleEvery)
+
+        if (_samples.Count > 1 && clock.GetElapsedTime(_samples[^1].At, now) < SampleEvery)
         {
-            _samples.Enqueue((now, _moved));
-            _lastSample = now;
+            // Several files that come to their end together are one step, and not one of them the step and the rest a sprint.
+            _samples[^1] = (_samples[^1].At, _moved);
+        }
+        else
+        {
+            _samples.Add((now, _moved));
         }
     }
 
@@ -176,14 +227,18 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
     private long Speed()
     {
         var now = clock.GetTimestamp();
-
-        // The last one from before that while is where it begins.
-        while (_samples.Count > 1 && clock.GetElapsedTime(_samples.ElementAt(1).At, now) >= (_samples.Count > SpeedFrom ? SpeedOver : SpeedOverAtMost))
+        if (!_onTheirWay.Any(f => f.Sending) && clock.GetElapsedTime(_quietSince, now) >= SpeedAfter)
         {
-            _samples.Dequeue();
+            return 0;
         }
 
-        if (!_samples.TryPeek(out var from) || clock.GetElapsedTime(from.At, now) is var over && over < SpeedAfter)
+        // The last one from before that while is where it begins.
+        while (_samples.Count > 1 && clock.GetElapsedTime(_samples[1].At, now) >= (_samples.Count > SpeedFrom ? SpeedOver : SpeedOverAtMost))
+        {
+            _samples.RemoveAt(0);
+        }
+
+        if (_samples.Count == 0 || clock.GetElapsedTime(_samples[0].At, now) is var since && since < SpeedAfter)
         {
             return 0;
         }
@@ -191,12 +246,11 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
         // What moved just after the last sample is in none, and would be a speed for ever, less by the second.
         // Longer than it has been between two steps, that is: Proton's client sends six blocks of 4 MiB at a time, which
         // on a line of 0.6 MB/s is one step in 40 seconds, and the speed went and came with each.
+        var from = _samples[0];
         var pause = TimeSpan.Zero;
-        var before = from.At;
-        foreach (var (at, _) in _samples)
+        for (var i = 1; i < _samples.Count; i++)
         {
-            pause = TimeSpan.FromTicks(Math.Max(pause.Ticks, clock.GetElapsedTime(before, at).Ticks));
-            before = at;
+            pause = TimeSpan.FromTicks(Math.Max(pause.Ticks, clock.GetElapsedTime(_samples[i - 1].At, _samples[i].At).Ticks));
         }
 
         if (clock.GetElapsedTime(_lastMove, now) >= (pause * 2 > SpeedOver ? pause * 2 : SpeedOver))
@@ -204,7 +258,11 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
             return 0;
         }
 
-        return (long)((_moved - from.Bytes) / over.TotalSeconds);
+        // Up to the last step: until it has been longer than it usually is, the next is on its way, and the time since is
+        // that one's. Reckoned up to now, the speed sank between two steps and rose with each.
+        var over = TimeSpan.FromTicks(Math.Max(clock.GetElapsedTime(from.At, _lastMove).Ticks, (since - pause).Ticks));
+
+        return over > TimeSpan.Zero ? (long)((_moved - from.Bytes) / over.TotalSeconds) : 0;
     }
 
     /// <summary>The sizes in a folder that comes down are the server's word: together they may be more than there can be.</summary>
@@ -218,6 +276,8 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
             {
                 return;
             }
+
+            NoLongerSends(file);
 
             if ((done || leftOut) && file.Size >= ContentFrom)
             {

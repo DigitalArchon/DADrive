@@ -51,7 +51,7 @@ public sealed class FolderMeterTests
         {
             _clock.Seconds += 4;
             film.Report(block * 40d / (20 * 1024));
-            Assert.InRange(meter.Now().BytesPerSecond, block == 1 ? 0 : 10 * Mega - 1, block == 1 ? 0 : 10 * Mega + 1);
+            Assert.InRange(meter.Now().BytesPerSecond, 10 * Mega - 1, 10 * Mega + 1);
             Assert.False(meter.Now().OfSmallFiles);
         }
 
@@ -141,9 +141,9 @@ public sealed class FolderMeterTests
     }
 
     [Theory]
-    [InlineData(16, 0.8)]
-    [InlineData(40, 0.6)]
-    public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump_or_go(int every, double least)
+    [InlineData(16)]
+    [InlineData(40)]
+    public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump_or_go(int every)
     {
         var meter = new FolderMeter(1, [Giga], _clock);
         var film = meter.Begin("film.mkv", Giga);
@@ -159,19 +159,120 @@ public sealed class FolderMeterTests
                 film.Report(second / 1024d);
             }
 
-            // Once there is as much behind it as it looks back over.
-            if (second >= 160)
+            if (second >= every)
             {
                 said.Add(meter.Now().BytesPerSecond);
             }
         }
 
-        Assert.InRange(said.Min(), least * Mega, Mega);
-        Assert.InRange(said.Max(), Mega, 1.2 * Mega);
+        Assert.InRange(said.Min(), Mega - 1, Mega);
+        Assert.InRange(said.Max(), Mega, Mega + 1);
 
         // And none when nothing comes any more.
         _clock.Seconds += 90;
         Assert.Equal(0, meter.Now().BytesPerSecond);
+    }
+
+    /// <summary>
+    /// Photos and music on an ordinary line: Proton counts a block when all of it is there, and a file of one block moves
+    /// once, as it ends. Between two of them nothing was seen to move, which was taken for nothing being sent: no speed was
+    /// said half of the time, and several times the line's in between (review of 26 December 2026).
+    /// </summary>
+    [Theory]
+    [InlineData(0.8, 1)]
+    [InlineData(2.5, 1)]
+    [InlineData(3.5, 1)]
+    [InlineData(3.5, 0.4)]
+    [InlineData(3.5, 4)]
+    [InlineData(7, 1)]
+    [InlineData(12, 1)]
+    [InlineData(12, 10)]
+    [InlineData(45, 1)]
+    public void Files_of_a_few_blocks_have_the_speed_of_the_line_while_they_go_up(double megaEach, double megaPerSecond)
+    {
+        const int files = 40;
+        const double block = 4;
+        const double step = 0.05;
+        var size = (long)(megaEach * Mega);
+        var meter = new FolderMeter(files, [.. Enumerable.Repeat(size, files)], _clock);
+        var begun = 0;
+        var ended = 0;
+        var waiting = new Queue<(FolderMeter.File File, double Left)>();
+        var sending = new List<(FolderMeter.File File, double Left)>();
+        var left = new Dictionary<FolderMeter.File, (double All, double Sent)>();
+        var said = new List<double>();
+        for (var steps = 1; ended < files; steps++)
+        {
+            // Three at once, each read first; six blocks of all of them at once, which share the line.
+            while (begun < files && begun - ended < 3)
+            {
+                var file = meter.Begin($"{begun++}.jpg", size);
+                file.Start(checking: true);
+                file.Report(1);
+                file.Start(checking: false);
+                left[file] = (megaEach, 0);
+                for (var at = 0d; at < megaEach; at += block)
+                {
+                    waiting.Enqueue((file, Math.Min(block, megaEach - at)));
+                }
+            }
+
+            while (sending.Count < 6 && waiting.TryDequeue(out var next))
+            {
+                sending.Add(next);
+            }
+
+            _clock.Seconds += step;
+            var each = megaPerSecond * step / sending.Count;
+            for (var i = sending.Count - 1; i >= 0; i--)
+            {
+                var (file, still) = sending[i] = (sending[i].File, sending[i].Left - each);
+                if (still > 0)
+                {
+                    continue;
+                }
+
+                sending.RemoveAt(i);
+                var (all, sent) = left[file];
+                var now = Math.Min(all, sent + (all - sent <= block ? all - sent : block));
+                left[file] = (all, now);
+                file.Report(now / all);
+                if (now >= all)
+                {
+                    file.Done();
+                    ended++;
+                }
+            }
+
+            if (steps % 20 == 0 && meter.Now() is { DoneBytes: > 0 } how)
+            {
+                said.Add(how.BytesPerSecond / (double)Mega / megaPerSecond);
+            }
+        }
+
+        // The first few steps say it roughly: what is on its way beside a block that is there is not counted yet.
+        Assert.True(said.Count(speed => speed == 0) <= 2, $"no speed {said.Count(speed => speed == 0)} times of {said.Count}");
+        var settled = said.Skip(said.Count / 4).ToList();
+        Assert.True(settled.Min() >= 0.7 && settled.Max() <= 1.3, $"from {settled.Min():0.00} to {settled.Max():0.00} of the line's");
+    }
+
+    [Fact]
+    public void While_a_file_is_read_and_nothing_is_sent_no_speed_is_said_and_the_reading_is_not_in_the_next()
+    {
+        var meter = new FolderMeter(20, [.. Enumerable.Repeat(3 * Mega, 20)], _clock);
+        for (var i = 0; i < 10; i++)
+        {
+            var photo = meter.Begin($"{i}.jpg", 3 * Mega);
+            photo.Start(checking: true);
+            _clock.Seconds += 5;
+            photo.Report(1);
+            Assert.Equal(0, meter.Now().BytesPerSecond);
+            photo.Start(checking: false);
+            _clock.Seconds += 3;
+            photo.Report(1);
+            Assert.InRange(meter.Now().BytesPerSecond, Mega - 1, Mega + 1);
+            photo.Done();
+        }
     }
 
     [Fact]
