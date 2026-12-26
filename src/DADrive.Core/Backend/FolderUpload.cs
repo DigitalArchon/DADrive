@@ -62,7 +62,7 @@ internal sealed class FolderUpload(
 
         public DateTime StartedUtc { get; init; } = DateTime.UtcNow;
 
-        /// <summary>The transfer that is its run, or was its last.</summary>
+        /// <summary>The transfer that is its run, or was its last. Resumed, the line of the run before goes just after the new one is there.</summary>
         public int Line { get; set; }
 
         /// <summary>No run of it is going on, or waits its turn.</summary>
@@ -83,8 +83,17 @@ internal sealed class FolderUpload(
         /// <summary>DA Drive ends, and wrote its record for the last time: what a run of it that is still ending has to add comes too late. Under <see cref="Saving"/>.</summary>
         public bool Closed { get; set; }
 
-        /// <summary>The archives with a code of their own that it goes into.</summary>
+        /// <summary>Resume was pressed, and its next run is not there yet: its line stays until it is, and so does its record.</summary>
+        public volatile bool Resuming;
+
+        /// <summary>An earlier run of DA Drive left it, and it was not resumed since.</summary>
+        public volatile bool FromBefore;
+
+        /// <summary>The archives with a code of their own that it goes into, for as far as they are known. Only ever added to: whether it is one cannot be told while it is closed.</summary>
         public IReadOnlyList<string> Archives { get; set; } = [];
+
+        /// <summary>What was sent is in its record: it goes where the Drive gives no checksum to know a file by. Once so, always so, as <see cref="Archives"/>.</summary>
+        public bool KeepsSent { get; set; }
 
         /// <summary>How far it is, as its record would say it: written again when this has changed.</summary>
         public (string? Destination, bool Begun, int Folders, int Unanswered, int Sent) HowFar => (Destination, Begun, Folders.Count, Unanswered.Count, Sent.Count);

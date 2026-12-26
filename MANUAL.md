@@ -425,8 +425,9 @@ files went up. (The checks of a single file's upload apply to each; **Pause** is
   deleted since, or another folder is now in the place of the one on this computer, nothing is
   uploaded and the line says so. The same goes for each folder in it: if one was renamed, moved or
   deleted on your Drive, nothing more goes into that one, or into another that has its name now, and
-  the rest goes up. After a restart of DA Drive, the folder on this computer is told from another at
-  its place on ext4, btrfs and XFS; on a USB stick or a share, the one that is there is taken for it.
+  the rest goes up. After a restart of DA Drive, the folder on this computer is surely told from
+  another at its place only on ext4 and btrfs. On a USB stick or a share, the one that is there is
+  taken for it.
 - Symbolic links, and special files such as pipes and devices, are left out and counted, also one
   put in the place of a file or folder while the upload is going on. Hidden files go up like any
   other: what a sync folder leaves out by its rules is not left out here.

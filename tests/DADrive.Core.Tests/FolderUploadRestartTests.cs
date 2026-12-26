@@ -239,6 +239,8 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
         Assert.Single(b.GetState().Transfers);
         if (!another)
         {
+            // One that is not on the list goes too.
+            File.Copy(Kept.Single(), Path.Combine(A.Paths.VaultDirectory, UnfinishedUploads.ItemPrefix + "other.bin"));
             await b.SignOutAsync(Ct);
             Assert.Empty(Kept);
         }
@@ -273,8 +275,11 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
     }
 
     /// <summary>What is in an archive with a code of its own is not told of while its key is not here.</summary>
-    [Fact]
-    public async Task One_into_an_archive_with_its_own_code_is_told_of_only_when_that_is_open_again()
+    /// <param name="byName">The archive was not the folder it was uploaded into, but the one of its name that was there.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task One_into_an_archive_with_its_own_code_is_told_of_only_when_that_is_open_again(bool byName)
     {
         var a = await A.StartServiceAsync();
         await a.CreateCodeAsync(Ct);
@@ -285,7 +290,22 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
         await A.WaitUntilAsync(() => a.GetState().Archives is [{ Archive: { DoneUtc: not null, KeyHere: false } }], "the archive done and its key forgotten");
         var archive = a.GetState().Archives![0];
         await a.UnlockArchiveAsync(archive.Id, code, passphrase: false, keep: false, Ct);
-        var (_, _, letGo) = await NearlyDoneAsync(a, archive.RemoteFolderId, new DrivePlace("Tax papers", [a.DriveRoot(), archive.RemoteFolderId]));
+        Action letGo;
+        if (byName)
+        {
+            var source = Source("Tax papers", ("one.txt", "1"), ("two.txt", "22"), ("Day 1/three.txt", "333"), ("film.mkv", new string('f', 5000)));
+            var refused = await EndedAsync(A, a, a.StartUploadFolder(source, a.DriveRoot(), new DrivePlace("", [a.DriveRoot()])));
+            Assert.Equal((ActivityStatus.Failed, true), (refused.Status, refused.CanResume));
+            var (asked, release) = HeldAfter(3);
+            letGo = release;
+            var transfer = a.ResumeTransfer(refused.Id);
+            await A.WaitUntilAsync(() => asked() == 4 && a.GetState().Transfers.Single(t => t.Id == transfer).Folder is { Done: 3 }, "three files up, and the last on its way");
+        }
+        else
+        {
+            (_, _, letGo) = await NearlyDoneAsync(a, archive.RemoteFolderId, new DrivePlace("Tax papers", [a.DriveRoot(), archive.RemoteFolderId]));
+        }
+
         await a.DisposeAsync();
         letGo();
 
@@ -294,13 +314,58 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
         Assert.Empty(b.GetState().Transfers);
         Assert.DoesNotContain(b.GetState().Activity, l => l.Transfer is not null);
 
-        // Clearing the list takes off what it shows.
+        // Clearing the list takes off what it shows. And the transfers after it, however many, take neither it off the
+        // list nor what is known of it away, which is that it is not to be shown.
+        b.ClearTransfers();
+        foreach (var i in Enumerable.Range(0, DADriveService.MaxTransferLines + 1))
+        {
+            b.StartTransfer($"small {i}", TransferDirection.Upload, (_, _) => Task.CompletedTask, activity: new(null, null));
+        }
+
+        await A.WaitUntilAsync(() => b.GetState().Transfers.All(t => t.Status == ActivityStatus.Done), "many others over");
+        Assert.DoesNotContain(b.GetState().Transfers, t => t.CanResume);
         b.ClearTransfers();
         await b.UnlockArchiveAsync(archive.Id, code, passphrase: false, keep: false, Ct);
         var line = Assert.Single(b.GetState().Transfers);
-        Assert.Single(b.GetState().Activity, l => l.Transfer is not null);
+        CountWhatIsFetched();
         var done = await EndedAsync(A, b, b.ResumeTransfer(line.Id));
         Assert.Equal((ActivityStatus.Done, "Uploaded 1 file; 3 were there already (same name and content)"), (done.Status, done.Outcome ?? done.Error));
+        Assert.Equal(0, _fetched);
+    }
+
+    /// <summary>The list cleared as Resume is starting the next run (its folder is slow to open): that run is written down all the same.</summary>
+    [Fact]
+    public async Task Cleared_as_it_is_being_resumed_it_goes_on_and_is_written_down()
+    {
+        var a = await A.StartServiceAsync();
+        var (_, transfer, letGo) = await NearlyDoneAsync(a, a.DriveRoot(), new DrivePlace("", [a.DriveRoot()]));
+        a.CancelTransfer(transfer);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single() is { Status: ActivityStatus.Cancelled, CanResume: true }, "stopped, with Resume");
+        letGo();
+        using var opening = new ManualResetEventSlim();
+        using var open = new ManualResetEventSlim();
+        a.OpensUploadFolder = path =>
+        {
+            opening.Set();
+            open.Wait(TimeSpan.FromSeconds(30), CancellationToken.None);
+
+            return FolderUpload.OpenFolder(path);
+        };
+        var (asked, letGoAgain) = HeldAfter(0);
+        var resuming = Task.Run(() => a.ResumeTransfer(transfer), Ct);
+        await A.WaitUntilAsync(() => opening.IsSet, "its folder being opened");
+        a.ClearTransfers();
+        open.Set();
+        var resumed = await resuming;
+        await A.WaitUntilAsync(() => asked() == 1, "the last file on its way again");
+        Assert.Equal(resumed, Assert.Single(a.GetState().Transfers).Id);
+        Assert.Single(Kept);
+        await a.DisposeAsync();
+        letGoAgain();
+
+        await using var b = await A.StartServiceAsync(signIn: false);
+        var line = Assert.Single(b.GetState().Transfers);
+        Assert.Equal((ActivityStatus.Cancelled, true), (line.Status, line.CanResume));
     }
 
     [Fact]
@@ -309,16 +374,20 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
         var vault = await SecretVault.OpenAsync(new MemoryKeyring(), A.Folder.Combine("vault"), NullLogger.Instance, Ct);
         var uploads = new UnfinishedUploads(vault, NullLogger.Instance);
         FolderUpload.Asked Asked(string name) => new("/home/me/" + name, name, "the top");
-        void Save(FolderUpload.Asked asked, string account) => uploads.Save(asked, () => UnfinishedUploads.Of(asked, account, null, null, withSent: true));
+        void Save(FolderUpload.Asked asked, string account) => uploads.Save(asked, () => UnfinishedUploads.Of(asked, account, null, null));
         var mine = Asked("mine");
         mine.Sent["file"] = ("revision", "sha1");
         mine.Folders["sub"] = "folder";
         mine.Unanswered["sub/other"] = "parent";
+        mine.KeepsSent = true;
         Save(mine, "user-1");
         Save(Asked("theirs"), "user-2");
         vault.Write(UnfinishedUploads.ItemPrefix + "cut", "{\"V\":1,"u8);
         vault.Write(UnfinishedUploads.ItemPrefix + "empty", "{\"V\":1,\"Account\":\"user-1\"}"u8);
         await File.WriteAllBytesAsync(A.Folder.Combine("vault", UnfinishedUploads.ItemPrefix + "scrambled.bin"), new byte[100], Ct);
+
+        // No item's name: somebody's copy. Read as one, it stopped the signing in.
+        await File.WriteAllBytesAsync(A.Folder.Combine("vault", UnfinishedUploads.ItemPrefix + "one (copy).bin"), new byte[100], Ct);
 
         var (asked, record) = Assert.Single(uploads.TakeUp("user-1"));
         Assert.Equal((mine.Key, "mine", "/home/me/mine", (ActivityStatus?)null), (asked.Key, asked.Name, asked.LocalFolder, record.Ended));
@@ -327,8 +396,8 @@ public sealed class FolderUploadRestartTests : FolderUploadTestBase
 
         // DA Drive has ended and written it down: a run that ends after that changes nothing, the next one may be reading it.
         var ending = Asked("ending");
-        uploads.Save(ending, () => UnfinishedUploads.Of(ending, "user-1", null, null, withSent: true), last: true);
-        uploads.Save(ending, () => UnfinishedUploads.Of(ending, "user-1", ActivityStatus.Failed, "too late", withSent: false));
+        uploads.Save(ending, () => UnfinishedUploads.Of(ending, "user-1", null, null), last: true);
+        uploads.Save(ending, () => UnfinishedUploads.Of(ending, "user-1", ActivityStatus.Failed, "too late"));
         uploads.Forget(ending);
         Assert.Null(uploads.TakeUp("user-1").Single(u => u.Asked.Key == ending.Key).Record.Ended);
         vault.Delete(UnfinishedUploads.ItemPrefix + ending.Key);

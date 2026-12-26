@@ -73,21 +73,34 @@ public sealed partial class DADriveService
             return;
         }
 
-        // What was sent is known again by the checksum on the Drive, but for what is encrypted here (or may be).
-        var withSent = asked.Place is not { } place || ProtonDriveBrowser.IsSharedWithMe(asked.ParentId) || place.Folders.OfType<string>().Any(IsEncryptedFolderOnDrive);
         unfinished.Save(
             asked,
             () =>
             {
                 lock (_lock)
                 {
+                    NoteWhereItGoes(asked);
                     var line = _transfers.GetValueOrDefault(asked.Line);
 
                     return _transfersOf is not { } account || line is null or { Status: ActivityStatus.Done } || _folderUploads.GetValueOrDefault(asked.Line) != asked ? null
-                        : UnfinishedUploads.Of(asked, account, IsGoingOn(line) || WasCutOff(asked, line) ? null : line.Status, line.Error, withSent);
+                        : UnfinishedUploads.Of(asked, account, IsGoingOn(line) || WasCutOff(asked, line) ? null : line.Status, line.Error);
                 }
             },
             last);
+    }
+
+    /// <summary>
+    /// What its record has to say of where an upload goes, the folder of its name that was there included: that may be an
+    /// archive, or encrypted. What is known of it already stays, as neither can be told once the archive is closed or
+    /// the session over. Called under <see cref="_lock"/>.
+    /// </summary>
+    private void NoteWhereItGoes(FolderUpload.Asked asked)
+    {
+        var place = UploadActivity(asked).Place;
+        asked.Archives = [.. asked.Archives.Union(OwnCodeArchivesIn(place), StringComparer.Ordinal)];
+
+        // What was sent is known again by the checksum on the Drive, but for what is encrypted here (or may be).
+        asked.KeepsSent |= place is null || ProtonDriveBrowser.IsSharedWithMe(asked.ParentId) || place.Folders.OfType<string>().Any(IsEncryptedFolderOnDrive);
     }
 
     private static bool IsGoingOn(TransferInfo line) => line.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
@@ -117,7 +130,8 @@ public sealed partial class DADriveService
 
     /// <summary>
     /// Writes an upload down as its line says it stands, if there is something to resume, and deletes its record if not.
-    /// One stopped by the user of which the run is still ending does not say yet whether it can be resumed: it is kept.
+    /// One stopped by the user of which the run is still ending does not say yet whether it can be resumed: it is kept,
+    /// as is one being resumed, whose line no longer says so.
     /// </summary>
     private void SettleUpload(FolderUpload.Asked asked, bool last = false)
     {
@@ -125,7 +139,7 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             keep = _folderUploads.GetValueOrDefault(asked.Line) == asked && _transfers.TryGetValue(asked.Line, out var line)
-                && (line.CanResume || IsGoingOn(line) || (line.Status == ActivityStatus.Cancelled && (!asked.Over || WasCutOff(asked, line))));
+                && (line.CanResume || asked.Resuming || IsGoingOn(line) || (line.Status == ActivityStatus.Cancelled && (!asked.Over || WasCutOff(asked, line))));
         }
 
         if (keep)
@@ -217,5 +231,9 @@ public sealed partial class DADriveService
     /// archive whose own code is not here now, which nothing is said of. Called under <see cref="_lock"/>.
     /// </summary>
     private bool IsListed(TransferInfo transfer) =>
-        !_transferLines.TryGetValue(transfer.Id, out var line) || !line.FromBefore || line.Archives.All(IsArchiveOpenHere);
+        !_folderUploads.TryGetValue(transfer.Id, out var upload) || !upload.FromBefore || upload.Archives.All(IsArchiveOpenHere);
+
+    /// <summary>Whether an upload that is over, or ending, may still be resumed: its line is not taken off the list by those after it. Called under <see cref="_lock"/>.</summary>
+    private bool MayBeResumed(TransferInfo transfer) =>
+        _folderUploads.TryGetValue(transfer.Id, out var upload) && (transfer.CanResume || upload.Resuming || !upload.Over);
 }

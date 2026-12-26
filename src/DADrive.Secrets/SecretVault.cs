@@ -391,9 +391,9 @@ public sealed class SecretVault
         File.Delete(PathOf(name));
     }
 
-    /// <summary>The names of the items stored whose name starts with <paramref name="prefix"/>: all of one kind.</summary>
+    /// <summary>The names of the items stored whose name starts with <paramref name="prefix"/>: all of one kind. A file no item can have the name of (a copy made by hand, say) is none.</summary>
     public IReadOnlyList<string> Names(string prefix) => !Directory.Exists(_directory) ? [] :
-        [.. Directory.GetFiles(_directory, "*.bin").Select(file => Path.GetFileNameWithoutExtension(file)).Where(name => name.StartsWith(prefix, StringComparison.Ordinal))];
+        [.. Directory.GetFiles(_directory, "*.bin").Select(file => Path.GetFileNameWithoutExtension(file)).Where(name => name.StartsWith(prefix, StringComparison.Ordinal) && IsName(name))];
 
     /// <summary>
     /// Deletes every item whose name starts with <paramref name="prefix"/> (all of one kind, such as an account's), but
@@ -490,11 +490,13 @@ public sealed class SecretVault
 
     private string PathOf(string name)
     {
-        if (name.Length == 0 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        if (!IsName(name))
         {
             throw new ArgumentException("Item names are letters, digits, '-' and '_' only", nameof(name));
         }
 
         return Path.Combine(_directory, name + ".bin");
     }
+
+    private static bool IsName(string name) => name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 }

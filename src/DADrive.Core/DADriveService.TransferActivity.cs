@@ -39,9 +39,6 @@ public sealed partial class DADriveService
     {
         private DateTime _updatedUtc = leftUtc ?? DateTime.UtcNow;
 
-        /// <summary>An earlier run of DA Drive left it: a folder upload that was not done.</summary>
-        public bool FromBefore { get; } = leftUtc is not null;
-
         public TransferInfo Last { get; private set; } = transfer;
 
         /// <summary>The archives with a code of their own that it reads or writes in.</summary>

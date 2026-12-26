@@ -2519,8 +2519,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _folderUploads[transfer] = asked;
             asked.Line = transfer;
-            asked.Over = asked.Settled = asked.StoppedHere = false;
-            asked.Archives = OwnCodeArchivesIn(asked.Place);
+            asked.Over = asked.Settled = asked.StoppedHere = asked.FromBefore = asked.Resuming = false;
+            NoteWhereItGoes(asked);
         }
 
         started.SetResult(transfer);
@@ -2682,10 +2682,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     public int ResumeTransfer(int id)
     {
         Func<int>? again = null;
+        FolderUpload.Asked? upload = null;
         lock (_lock)
         {
             if (_transfers.TryGetValue(id, out var transfer) && transfer.CanResume)
             {
+                upload = _folderUploads.GetValueOrDefault(id);
                 again = _folderDownloads.TryGetValue(id, out var down) ? () => StartDownloadFolder(down.Id, down.Name, down.LocalFolder, down.Place)
                     : _folderUploads.TryGetValue(id, out var up) ? () =>
                     {
@@ -2698,6 +2700,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     // Taken: pressed again before the new line is there, it would be started twice.
                     _transfers[id] = transfer with { CanResume = false };
+                    if (upload is not null)
+                    {
+                        upload.Resuming = true;
+                    }
                 }
             }
         }
@@ -2711,6 +2717,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             // Not started (the clock is held, say): it can still be.
             UpdateTransfer(id, t => t with { CanResume = true });
+            if (upload is not null)
+            {
+                upload.Resuming = false;
+            }
+
             throw;
         }
 
@@ -3644,17 +3655,17 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>
     /// Takes every finished transfer off the list, failed ones included (they have been seen). One that is not shown now
-    /// (<see cref="IsListed"/>) has not been, and stays.
+    /// (<see cref="IsListed"/>) has not been, and stays; so does one that is being resumed, until its next run is there.
     /// </summary>
     public void ClearTransfers()
     {
         lock (_lock)
         {
-            foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting) && IsListed(t)).ToList())
+            foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting) && IsListed(t) && _folderUploads.GetValueOrDefault(t.Id) is not { Resuming: true }).ToList())
             {
                 _transfers.Remove(done.Id);
                 _folderDownloads.Remove(done.Id);
-                if (_folderUploads.Remove(done.Id, out var upload))
+                if (_folderUploads.Remove(done.Id, out var upload) && upload.Line == done.Id)
                 {
                     ForgetUploads([upload]);
                 }
@@ -3686,17 +3697,18 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Of those finished, the latest few are kept, and failures until they are cleared (the most recent hundred).
             // Looked at when a transfer ends, which is when there is one more of them: it was sorted out at every
             // step of every transfer's progress. What is kept of a folder download to resume it by goes with its
-            // line: it stayed (review of the changes since 1.0.0-beta.3, performance).
+            // line: it stayed (review of the changes since 1.0.0-beta.3, performance). A folder upload that can be
+            // resumed is none of them: it stays until it is done, or cleared.
             if (ended)
             {
-                var finished = _transfers.Values.Where(IsOver).OrderByDescending(t => t.Id).ToList();
+                var finished = _transfers.Values.Where(t => IsOver(t) && !MayBeResumed(t)).OrderByDescending(t => t.Id).ToList();
                 var dropped = finished.Where(t => t.Status != ActivityStatus.Failed).Skip(20)
                     .Concat(finished.Where(t => t.Status == ActivityStatus.Failed).Skip(ServiceState.ListedAtMost));
                 foreach (var old in dropped.ToList())
                 {
                     _transfers.Remove(old.Id);
                     _folderDownloads.Remove(old.Id);
-                    if (_folderUploads.Remove(old.Id, out var upload))
+                    if (_folderUploads.Remove(old.Id, out var upload) && upload.Line == old.Id)
                     {
                         ForgetUploads([upload]);
                     }

@@ -65,6 +65,8 @@ internal sealed class UnfinishedUploads(SecretVault vault, ILogger logger)
                 Begun = Begun,
                 Over = true,
                 Settled = true,
+                FromBefore = true,
+                KeepsSent = Sent.Count > 0,
             };
             foreach (var (path, id) in Folders)
             {
@@ -89,8 +91,8 @@ internal sealed class UnfinishedUploads(SecretVault vault, ILogger logger)
     }
 
     /// <summary>The record of an upload as it is now.</summary>
-    /// <param name="withSent">Whether what was sent is kept too: only where the Drive gives no checksum to know a file by. It is by far the most of a record.</param>
-    public static Record Of(FolderUpload.Asked asked, string account, ActivityStatus? ended, string? said, bool withSent) => new(
+    /// <remarks>What was sent is in it only where it has to be (<see cref="FolderUpload.Asked.KeepsSent"/>): it is by far the most of a record.</remarks>
+    public static Record Of(FolderUpload.Asked asked, string account, ActivityStatus? ended, string? said) => new(
         Format,
         account,
         asked.LocalFolder,
@@ -107,7 +109,7 @@ internal sealed class UnfinishedUploads(SecretVault vault, ILogger logger)
         said,
         asked.Folders,
         asked.Unanswered,
-        withSent ? asked.Sent.ToDictionary(s => s.Key, s => new[] { s.Value.Revision, s.Value.Sha1 }, StringComparer.Ordinal) : new Dictionary<string, string[]>());
+        asked.KeepsSent ? asked.Sent.ToDictionary(s => s.Key, s => new[] { s.Value.Revision, s.Value.Sha1 }, StringComparer.Ordinal) : new Dictionary<string, string[]>());
 
     /// <summary>
     /// Writes an upload's record, as it is when its turn to be written comes. One that is forgotten meanwhile leaves
