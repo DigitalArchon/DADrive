@@ -40,8 +40,10 @@ public sealed partial class DADriveService
         }
 
         await Task.Yield();
-        KeepUpload(asked);
+
+        // How far it is, read before it is written: what is known meanwhile is written next.
         var kept = asked.HowFar;
+        KeepUpload(asked);
         var since = Stopwatch.GetTimestamp();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1) < KeepUploadsEvery ? TimeSpan.FromSeconds(1) : KeepUploadsEvery);
         try

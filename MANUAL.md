@@ -410,11 +410,11 @@ files went up. (The checks of a single file's upload apply to each; **Pause** is
   just ending as you pressed Stop may still arrive: DA Drive asks your Drive about it, and with
   [change records](#change-records) on records it as its own.
 - If DA Drive is closed, updated or cut off before the upload is done, its line is on the list again
-  when DA Drive next starts, also where the upload was still waiting its turn, had failed or was
-  stopped by you. Nothing goes on by itself: press **Resume**. Files that went up are not sent again;
-  one that was partly sent starts from its beginning. The line stays until the upload is done, you
-  clear the list or you sign out. One into an archive with a code of its own is shown while that
-  archive is open on this computer.
+  when DA Drive next starts, also where the upload was still waiting its turn, or had failed or been
+  stopped and could be resumed. Nothing goes on by itself: press **Resume**. Files that went up are
+  not sent again; one that was partly sent starts from its beginning. The line stays until the upload
+  is done, you clear the list, you sign out or another account signs in. After a restart, one into an
+  archive with a code of its own is listed only while that archive is open on this computer.
 - To tell what is there already, files with the same name and size are read again here and compared
   with the checksum on your Drive. In an encrypted folder there is no such checksum: what this upload
   sent is remembered until it is done, and other files are read back from your Drive, which takes as

@@ -691,8 +691,9 @@ Only your user account can open these folders.
   by name, and what was sent into a place whose checksums the Drive does not have), each in a file
   encrypted with AES-256-GCM, with the key in your desktop keyring. There is no readable fallback:
   without the keyring, DA Drive does not sign in. An upload's record is deleted when the upload is
-  done, when you clear the list on the Drive page, when you sign out and when another account signs
-  in.
+  done, when you clear the list on the Drive page with its line on it (one into an archive with a
+  code of its own is not listed after a restart until that archive is open), when you sign out and
+  when another account signs in.
 - **What is held for your answer** (`~/.local/share/dadrive/safety.json`): removals waiting for
   you, damaged files and held Drive items, with the folder and file names concerned. Not
   encrypted, as it must work without the keyring.
