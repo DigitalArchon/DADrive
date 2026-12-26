@@ -568,7 +568,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.EncryptIntoFolder:
             {
                 var request = Params<NotEncryptedRequest>();
-                return JsonValue.Create(service.StartEncryptIntoFolder(request.Id, request.Name, request.Shown));
+                return JsonValue.Create(service.StartEncryptIntoFolder(request.Id, request.Name, request.Shown, request.Place));
             }
 
             case Methods.SurveyNotEncrypted:

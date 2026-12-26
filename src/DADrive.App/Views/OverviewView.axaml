@@ -69,7 +69,8 @@
                   </Border>
                   <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" TextTrimming="CharacterEllipsis" />
+                    <!-- Whole, on as many lines as it takes: why something failed, and how long a folder still takes, are at its end. -->
+                    <TextBlock Classes="small wrap" Text="{Binding What, Converter={x:Static services:DisplayText.Converter}}" Classes.error="{Binding IsFailed}" />
                     <TextBlock Classes="small muted" Text="{Binding FileWhat, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis"
                                IsVisible="{Binding FileWhat, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                     <TextBlock Classes="small muted" Text="{Binding Route, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis"

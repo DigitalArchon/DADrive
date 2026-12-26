@@ -24,6 +24,9 @@ public sealed partial class DADriveService
     /// <summary>The lines, by their transfer. Under <see cref="_lock"/>.</summary>
     private readonly Dictionary<int, TransferLine> _transferLines = [];
 
+    /// <summary>The account the transfers listed are of. Under <see cref="_lock"/>.</summary>
+    private string? _transfersOf;
+
     /// <summary>What the activity list says of a transfer, known when it starts.</summary>
     /// <param name="Here">The folder of this computer it is from or goes into; null where there is none to name.</param>
     /// <param name="Place">Where on the Drive the other end is, as the Drive page shows it; null where that is not known.</param>
@@ -84,19 +87,23 @@ public sealed partial class DADriveService
 
     /// <summary>
     /// What the activity list shows: the sync folders' lines and those of transfers that have begun, the newest first.
-    /// Called under <see cref="_lock"/>.
+    /// Those under way are on top, in the order they were started: by when they were last heard of, two of them changed
+    /// places several times a second. Called under <see cref="_lock"/>.
     /// </summary>
     /// <param name="hidden">The sync folders whose lines are not shown: archives whose own code is not here.</param>
     private List<ActivityInfo> ActivityToShow(HashSet<int> hidden)
     {
         var lines = _activity.Where(line => !hidden.Contains(line.FolderId)).ToList();
-        var started = _transferLines.Values
-            .Where(line => line.Last.Status != ActivityStatus.Waiting && line.Archives.All(IsArchiveOpenHere))
-            .Select(line => line.ToInfo())
-            .ToList();
+        var started = _transferLines
+            .Where(line => line.Value.Last.Status != ActivityStatus.Waiting && line.Value.Archives.All(IsArchiveOpenHere))
+            .OrderByDescending(line => line.Key)
+            .Select(line => line.Value)
+            .ToLookup(line => line.IsOver, line => line.ToInfo());
 
         // The sync folders' lines are in this order already: sorted only when there is something to put between them.
-        return started.Count == 0 ? lines : [.. lines.Concat(started).OrderByDescending(line => line.UpdatedUtc)];
+        var over = started[true].Any() ? lines.Concat(started[true]).OrderByDescending(line => line.UpdatedUtc) : lines.AsEnumerable();
+
+        return [.. started[false], .. over];
     }
 
     /// <summary>
@@ -107,6 +114,23 @@ public sealed partial class DADriveService
         [.. (place?.Folders ?? []).OfType<string>().Where(id => _unlocked.ContainsKey(id) || _folders.Folders.Any(f => f.RemoteFolderId == id && f.Archive is { OwnCode: true }))];
 
     private bool IsArchiveOpenHere(string id) => _encrypted.ContainsKey(id) || _unlocked.ContainsKey(id);
+
+    /// <summary>
+    /// Nothing more goes to or comes from the account the transfers are of, and nothing is told of them. Asked to stop
+    /// without running what a stop sets off here, under the lock: a download's tidy-up on a share that no longer answers.
+    /// Called under <see cref="_lock"/>.
+    /// </summary>
+    private void ForgetTransfers()
+    {
+        _transferLines.Clear();
+        _transfers.Clear();
+        _folderDownloads.Clear();
+        _folderUploads.Clear();
+        foreach (var cancel in _transferCancels.Values)
+        {
+            StopTransfer(cancel);
+        }
+    }
 
     private void TrimTransferLines()
     {

@@ -173,5 +173,63 @@ public sealed class TransferActivityTests : FolderUploadTestBase
         Assert.Empty(Lines(a));
         await a.UnlockArchiveAsync(archive.Id, code, passphrase: false, keep: false, Ct);
         Assert.Single(Lines(a));
+
+        // The same for what is encrypted into it, asked for as the app does.
+        var dispatcher = new RequestDispatcher(a, () => { });
+        var request = Protocol.ToNode(new NotEncryptedRequest("not-there", "letter.odt", null, new DrivePlace("Tax papers", [root, archive.RemoteFolderId])));
+        await EndedAsync(A, a, Protocol.FromNode<int>(await dispatcher.HandleAsync(Methods.EncryptIntoFolder, request, Ct)));
+        Assert.Equal(("letter.odt", "Drive: Tax papers"), (Lines(a)[0].Name, Lines(a)[0].Transfer!.There));
+
+        // And for a folder of its name uploaded beside it, which on Resume goes into it: what cannot go is named in the line.
+        var source = Source("Tax papers", ("return.txt", "another return"));
+        var refused = await EndedAsync(A, a, a.StartUploadFolder(source, root, new DrivePlace(string.Empty, [root])));
+        Assert.StartsWith("There is already a folder called \"Tax papers\"", refused.Error, StringComparison.Ordinal);
+        await EndedAsync(A, a, a.ResumeTransfer(refused.Id));
+        Assert.Equal(("Tax papers", "Drive"), (Lines(a)[0].Name, Lines(a)[0].Transfer!.There));
+        Assert.Contains("\"return.txt\"", Lines(a)[0].Error, StringComparison.Ordinal);
+        a.LockArchive(archive.Id);
+        Assert.Empty(Lines(a));
+    }
+
+    /// <summary>By when they were last heard of, two under way changed places with every report of either.</summary>
+    [Fact]
+    public async Task Those_under_way_are_on_top_and_keep_their_places()
+    {
+        await using var a = await A.StartServiceAsync();
+        await EndedAsync(A, a, a.StartUpload(A.Folder.Combine("over before.txt"), a.DriveRoot()));
+        var ends = new Dictionary<string, TaskCompletionSource>();
+        var reports = new Dictionary<string, IProgress<double>>();
+        foreach (var name in new[] { "first", "second" })
+        {
+            var end = ends[name] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var begun = new TaskCompletionSource<IProgress<double>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            a.StartTransfer(
+                name,
+                TransferDirection.Upload,
+                (progress, _) =>
+                {
+                    begun.SetResult(progress);
+
+                    return end.Task;
+                },
+                activity: new(null, null));
+            reports[name] = await begun.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        }
+
+        await EndedAsync(A, a, a.StartUpload(A.Folder.Combine("over since.txt"), a.DriveRoot()));
+        for (var i = 1; i <= 6; i++)
+        {
+            var name = i % 2 == 0 ? "first" : "second";
+            var value = i / 10d;
+            reports[name].Report(value);
+            await A.WaitUntilAsync(() => Lines(a).Single(line => line.Name == name).Progress >= value, "the report taken");
+            Assert.Equal(["second", "first", "over since.txt", "over before.txt"], Lines(a).Select(line => line.Name));
+        }
+
+        // Over, they go where their time puts them: the last to end first.
+        ends["second"].SetResult();
+        await A.WaitUntilAsync(() => Lines(a).Select(line => line.Name).SequenceEqual(["first", "second", "over since.txt", "over before.txt"]), "the one over below the one under way");
+        ends["first"].SetResult();
+        await A.WaitUntilAsync(() => Lines(a) is [{ Name: "first", Status: ActivityStatus.Done }, { Name: "second" }, ..], "both over");
     }
 }

@@ -84,6 +84,12 @@ public sealed partial class DADriveService
                 throw new ServiceException("What the link gives has a name that cannot be used for a file here, so it is not downloaded.");
             }
 
+            if (!ReferenceEquals(_backend, backend))
+            {
+                // Signed out while the link was opened: nothing goes on from before that, nor is said of it after.
+                throw new ServiceException("Signed out while the link was opened, so it is not downloaded.");
+            }
+
             var link = session.Link;
             var opened = session;
             int id;
@@ -106,6 +112,7 @@ public sealed partial class DADriveService
                     asItIsNow: download.AsItIsNow,
                     neverRan: opened.Dispose,
                     activity: new(localFolder, null, There: "A public link"));
+                SayHowFar(download, id);
             }
             else
             {

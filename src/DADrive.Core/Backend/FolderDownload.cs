@@ -30,6 +30,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>Told once a second how far it is, once its files are coming, for its line.</summary>
     internal Action<DADrive.Ipc.FolderProgress>? HowFar { get; set; }
 
+    internal TimeSpan HowFarEvery { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Told after each part read of a file an earlier run brought: for the tests.</summary>
+    internal Action? KeptRead { get; init; }
+
     private int _slotsHeld;
     private bool _letGo;
 
@@ -1164,7 +1169,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private async Task<Failed> FetchAsync(Plan plan, string working, OwnFolder own, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
-        var measure = new FolderMeter(plan.Files.Count, [.. plan.Files.Select(f => f.Size)], TimeProvider.System);
         var failed = new List<(PlannedFile File, string Why)>();
         var noPlace = new List<(PlannedFile File, string Why)>();
         var files = plan.Files;
@@ -1183,6 +1187,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 }
             }
         }
+
+        // Of the bytes, only of what there is a place for: the rest are never fetched, and would be waited for to the end.
+        var measure = new FolderMeter(plan.Files.Count, [.. files.Select(f => f.Size)], TimeProvider.System);
         var next = -1;
         var inARow = 0;
         var gaveUp = false;
@@ -1201,10 +1208,14 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 try
                 {
-                    if (earlier is not null && await KeptAsync(file, working, own, earlier, stalled, cancellationToken).ConfigureAwait(false))
+                    // One the earlier run brought is read here first, which takes a while for a large one and fetches nothing.
+                    measured.Start(checking: earlier is not null);
+                    var kept = earlier is not null && await KeptAsync(file, working, own, earlier, measured, stalled).ConfigureAwait(false);
+                    measured.Start(checking: false);
+                    if (kept)
                     {
                         // Brought by the earlier run, and as it came: not fetched again.
-                        if (earlier.Files[file.Relative].OldestNote is { } note && file.OldestIfGone)
+                        if (earlier!.Files[file.Relative].OldestNote is { } note && file.OldestIfGone)
                         {
                             plan.UsedOldest?.Invoke(file, note);
                         }
@@ -1369,7 +1380,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         Failed FailuresSoFar() => new([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var saying = FolderUpload.SayEverySecondAsync(() => HowFar?.Invoke(measure.Now()), over.Token);
+        var saying = FolderUpload.SayEveryAsync(HowFarEvery, () => HowFar?.Invoke(measure.Now()), over.Token);
         try
         {
             await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
@@ -1428,18 +1439,20 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// not bring is the user's: it stays, and the file is not fetched (review of 6 December, finding 11). Reading it is
     /// held to the file's limit, which each part read puts off: a disk that stops answering fails the file, not the download.
     /// </summary>
-    private async Task<bool> KeptAsync(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, CancellationTokenSource stalled, CancellationToken cancellationToken)
+    private async Task<bool> KeptAsync(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, FolderMeter.File measured, CancellationTokenSource stalled)
     {
-        var looking = Task.Run(() => IsAsCame(file, working, own, earlier, () => Rearm(stalled), stalled.Token), CancellationToken.None);
+        var looking = Task.Run(() => IsAsCame(file, working, own, earlier, ReadTo, stalled.Token), CancellationToken.None);
         _ = looking.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
         return await looking.WaitAsync(stalled.Token).ConfigureAwait(false);
 
-        void Rearm(CancellationTokenSource limit)
+        void ReadTo(double part)
         {
+            measured.Report(part);
+            KeptRead?.Invoke();
             try
             {
-                limit.CancelAfter(_downloadStallLimit);
+                stalled.CancelAfter(_downloadStallLimit);
             }
             catch (ObjectDisposedException)
             {
@@ -1452,7 +1465,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private const string NotAFileText = "Something that is not a file is at its place in the download's folder, and DA Drive does not write over it.";
 
-    private bool IsAsCame(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, Action readSome, CancellationToken cancellationToken)
+    private bool IsAsCame(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, Action<double> readTo, CancellationToken cancellationToken)
     {
         DADrive.Sync.Linux.FileSystem.SafeFd? folder;
         string name;
@@ -1505,7 +1518,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 }
 
                 if (file.Accepts(was) && was.N == stat.Size
-                    && Sha1Of(fd, stat.Size, readSome, cancellationToken) == was.S)
+                    && Sha1Of(fd, stat.Size, readTo, cancellationToken) == was.S)
                 {
                     return true;
                 }
@@ -1525,8 +1538,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    /// <summary>The SHA-1 of an open file's content (lowercase hex), read in parts, each of which is said.</summary>
-    private static string Sha1Of(DADrive.Sync.Linux.FileSystem.SafeFd fd, long size, Action readSome, CancellationToken cancellationToken)
+    /// <summary>The SHA-1 of an open file's content (lowercase hex), read in parts, after each of which it is said how much of it that is (0 to 1).</summary>
+    private static string Sha1Of(DADrive.Sync.Linux.FileSystem.SafeFd fd, long size, Action<double> readTo, CancellationToken cancellationToken)
     {
         using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle(fd.DangerousGetHandle(), ownsHandle: false);
 #pragma warning disable CA5350 // What the record knows a file by, as the Drive does: against corruption, not tampering.
@@ -1544,7 +1557,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             hash.AppendData(buffer, 0, read);
             at += read;
-            readSome();
+            readTo(size > 0 ? (double)at / size : 1);
         }
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());
@@ -1581,7 +1594,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             cancellationToken.ThrowIfCancellationRequested();
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(_downloadStallLimit);
-            var trashing = Task.Run(() => TrashIfAsCame(working, own, relative, was, () => limit.CancelAfter(_downloadStallLimit), limit.Token), CancellationToken.None);
+            var trashing = Task.Run(() => TrashIfAsCame(working, own, relative, was, _ => limit.CancelAfter(_downloadStallLimit), limit.Token), CancellationToken.None);
             _ = trashing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             try
             {
@@ -1601,7 +1614,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <returns>Whether it went to the Trash.</returns>
-    private bool TrashIfAsCame(string working, OwnFolder own, string relative, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
+    private bool TrashIfAsCame(string working, OwnFolder own, string relative, FolderDownloadRecord.Line was, Action<double> readTo, CancellationToken cancellationToken)
     {
         DADrive.Sync.Linux.FileSystem.SafeFd? folder;
         string name;
@@ -1637,7 +1650,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             using (fd)
             {
                 stat = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd);
-                if (stat.Kind != DADrive.Sync.Linux.FileSystem.NodeKind.File || stat.Size != was.N || Sha1Of(fd, stat.Size, readSome, cancellationToken) != was.S)
+                if (stat.Kind != DADrive.Sync.Linux.FileSystem.NodeKind.File || stat.Size != was.N || Sha1Of(fd, stat.Size, readTo, cancellationToken) != was.S)
                 {
                     return false;
                 }

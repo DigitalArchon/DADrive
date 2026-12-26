@@ -757,7 +757,7 @@ internal sealed class FolderUpload(
 
         // Said once a second too, whether or not anything moves: a speed that is no more must not stay on the line.
         using var over = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var saying = SayEverySecondAsync(SayHowFar, over.Token);
+        var saying = SayEveryAsync(TimeSpan.FromSeconds(1), SayHowFar, over.Token);
         try
         {
             await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
@@ -769,13 +769,13 @@ internal sealed class FolderUpload(
         }
     }
 
-    /// <summary>Says how far a transfer is, once a second, until it is over.</summary>
-    internal static async Task SayEverySecondAsync(Action say, CancellationToken over)
+    /// <summary>Says how far a transfer is, again after each while, until it is over.</summary>
+    internal static async Task SayEveryAsync(TimeSpan every, Action say, CancellationToken over)
     {
-        using var second = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(every);
         try
         {
-            while (await second.WaitForNextTickAsync(over).ConfigureAwait(false))
+            while (await timer.WaitForNextTickAsync(over).ConfigureAwait(false))
             {
                 say();
             }

@@ -62,6 +62,27 @@ public sealed class FolderProgressTests : FolderUploadTestBase
         Assert.Equal(film, await File.ReadAllBytesAsync(Path.Combine(down, "Holiday 2026", "Day 1", "film.mkv"), Ct));
     }
 
+    [Fact]
+    public async Task A_folder_from_a_public_link_says_so_too()
+    {
+        await using var a = await A.StartServiceAsync();
+        var source = Source("Holiday 2026", ("a.txt", "a"), ("b.txt", "b"), ("Day 1/c.txt", "c"));
+        var film = RandomNumberGenerator.GetBytes(3 * Block + 100_000);
+        await File.WriteAllBytesAsync(Path.Combine(source, "Day 1", "film.mkv"), film, Ct);
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartUploadFolder(source, a.DriveRoot()))).Status);
+        var link = await a.CreateDriveLinkAsync((await NamedAsync(a, a.DriveRoot(), "Holiday 2026")).Id, null, null, Ct);
+        a.ClearTransfers();
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocks = 0;
+        A.Proton.HoldMadeAnswer = (request, answer) => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) && answer.Content.Headers.ContentLength > Block / 2 && Interlocked.Increment(ref blocks) > 1 ? release.Task : null;
+        var download = await a.StartDownloadPublicLinkAsync(link.Url, null, Directory.CreateDirectory(A.Folder.Combine("down")).FullName, Ct);
+        await UnderWayAsync(a, download, film.Length);
+        release.SetResult();
+        var ended = await EndedAsync(A, a, download);
+        Assert.Equal((ActivityStatus.Done, null), (ended.Status, ended.Folder));
+    }
+
     /// <summary>
     /// Proton's client lets the files behind a large one in only when that one is nearly sent: whatever their names and
     /// folders, the small ones go first, so that they are there.

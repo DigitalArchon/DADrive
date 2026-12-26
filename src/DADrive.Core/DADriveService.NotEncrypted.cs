@@ -120,7 +120,8 @@ public sealed partial class DADriveService
     /// </summary>
     /// <param name="name">The item's name as the user was shown it.</param>
     /// <param name="shown">For a folder, what the user was shown it holds.</param>
-    public int StartEncryptIntoFolder(string id, string name, NotEncryptedSurvey? shown = null)
+    /// <param name="place">The folder of the Drive it is in, as the Drive page shows it, for the activity list.</param>
+    public int StartEncryptIntoFolder(string id, string name, NotEncryptedSurvey? shown = null, DrivePlace? place = null)
     {
         ThrowIfClockHeld();
         var browser = Browser();
@@ -148,7 +149,7 @@ public sealed partial class DADriveService
             }
 
             NoLongerNotOurs(item);
-        }, activity: new(null, null, Done: "Encrypted into its folder"));
+        }, activity: new(null, place, Done: "Encrypted into its folder"));
     }
 
     /// <summary>An item was dealt with from here: it is off its folder's count at once, not when the Drive's change feed says so.</summary>

@@ -119,7 +119,7 @@ public sealed class DriveSelectionScreenTests
         var right = button.TranslatePoint(new Point(button.Bounds.Width, 0), window)!.Value.X;
         Assert.True(right <= window.Bounds.Width, $"the button ends at {right} in a window of {window.Bounds.Width}");
 
-        await drive.UploadFolderAsync("/home/jamie/Holiday 2026", "root");
+        await drive.UploadFolderAsync("/home/jamie/Holiday 2026", "root", drive.CurrentPlace);
         Assert.Equal([new UploadRequest("/home/jamie/Holiday 2026", "root")], Sent(service, Methods.UploadFolder));
 
         // Where the page is goes with it, for the activity list: "My files", where everything is, is left out of it.
@@ -663,7 +663,7 @@ public sealed class DriveSelectionScreenTests
         // Downloaded: each under its own name into the folder chosen, a file as a file and a folder with all that is in it.
         service.Calls.Clear();
         model.Message = null;
-        await drive.DownloadManyAsync([Item("Budget 2026.ods"), Item("Photos"), Item("notes.md")], "/home/jamie/Downloads");
+        await drive.DownloadManyAsync([Item("Budget 2026.ods"), Item("Photos"), Item("notes.md")], "/home/jamie/Downloads", drive.CurrentPlace);
         Assert.Equal(
             [new DownloadRequest("f1", "Budget 2026.ods", "/home/jamie/Downloads"), new DownloadRequest("f3", "notes.md", "/home/jamie/Downloads")],
             Sent(service, Methods.Download));
@@ -838,7 +838,7 @@ public sealed class DriveSelectionScreenTests
         Assert.True(drive.CanDownload);
         Assert.False(drive.SelectedIsDocument);
         var before = service.Calls.Count;
-        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads");
+        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads", drive.CurrentPlace);
         Assert.Equal([Methods.DownloadFolder], service.Calls.Skip(before).Select(call => call.Method));
 
         // An empty file of the user's own with the ending looks the same in the list. Selected, the Drive is asked what it
@@ -927,7 +927,7 @@ public sealed class DriveSelectionScreenTests
         Headless.Screenshot(window, "10j-drive-folder-selected");
 
         // Into the folder chosen, under its own name: one request, for the folder.
-        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads");
+        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads", drive.CurrentPlace);
         Assert.Equal((Methods.DownloadFolder, (object?)new DownloadRequest("photos", "Photos", "/home/jamie/Downloads")), service.Calls[^1]);
         Assert.Null(model.Message);
 
@@ -943,9 +943,14 @@ public sealed class DriveSelectionScreenTests
         service.Calls.Clear();
         drive.SetSelection([Item("Music"), Item("Unreadable item"), Item("notes.md")]);
         Assert.True(drive.CanDownload);
-        await drive.DownloadManyAsync([.. drive.Selection], "/mnt/usb stick");
+        await drive.DownloadManyAsync([.. drive.Selection], "/mnt/usb stick", drive.CurrentPlace);
         Assert.Equal([new DownloadRequest("music", "Music", "/mnt/usb stick")], Sent(service, Methods.DownloadFolder));
         Assert.Equal([new DownloadRequest("f3", "notes.md", "/mnt/usb stick")], Sent(service, Methods.Download));
+
+        // Each with the folders it is in, for the activity list; a folder may be an archive, and is one of them itself.
+        var top = drive.Path[0].Id;
+        Assert.Equal([(Methods.DownloadFolder, string.Empty, $"{top}/music"), (Methods.Download, string.Empty, top)],
+            service.Places.TakeLast(2).Select(said => (said.Method, said.Place!.Shown, string.Join('/', said.Place.Folders))));
         Assert.Equal("2 downloads started. 1 folder among what was selected was left out: a folder that is held, or that DA Drive did not make for its encrypted folder, is not downloaded whole.", model.Message);
 
         // In the list of transfers a folder is one line; stopped, it says where what had arrived is.

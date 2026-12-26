@@ -121,6 +121,29 @@ public sealed class OtherAccountTests : EncryptedFolderSyncBase
     }
 
     /// <summary>
+    /// What one account sent from and to the Drive page, its files' names and folders among it, was shown to the next that
+    /// signed in, where a session had ended without a sign-out and nothing was set up (review of 26 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task What_an_account_uploaded_and_downloaded_is_not_shown_to_the_next_one_signed_in()
+    {
+        await using var a = await A.StartServiceAsync();
+        a.StartUpload(A.Folder.Combine("letter to a doctor.odt"), a.DriveRoot());
+        await A.WaitUntilAsync(() => a.GetState().Activity is [{ Name: "letter to a doctor.odt", Status: ActivityStatus.Failed }], "the upload over");
+
+        // The same account again: they are its own.
+        await SignedInAgainAsync(a);
+        Assert.Single(a.GetState().Activity);
+        Assert.Single(a.GetState().Transfers);
+
+        A.Proton.AnswersAsUser = "user-2";
+        await SignedInAgainAsync(a);
+        Assert.Null(a.GetState().Account.OtherAccount);
+        Assert.Empty(a.GetState().Activity);
+        Assert.Empty(a.GetState().Transfers);
+    }
+
+    /// <summary>
     /// The other account's Drive has none of the archives set up here, and says so: that was taken for "deleted for good",
     /// and still said once signed in to the right account again (review of 26 December 2026).
     /// </summary>

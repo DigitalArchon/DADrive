@@ -383,8 +383,10 @@ delete without syncing anything. An item DA Drive cannot read or verify is shown
 and time left. **Pause** appears on a single-file transfer of more than 4 MiB once it has made
 progress; **Resume** within an hour goes on with the same transfer. A paused transfer gives its
 place to the next one waiting. **Recent activity** on the Overview page shows your uploads and
-downloads too, each as one line (a whole folder's as well) with what came of it and from where to
-where. They stay there when you clear the list on the Drive page, until DA Drive is restarted.
+downloads too once they have begun, each as one line (a whole folder's as well) with what came of it
+and from where to where; those under way are on top. They stay there when you clear the list on the
+Drive page, until you sign out or DA Drive is restarted. The page shows the 100 newest lines, those of
+your sync folders among them. **Resume** is on the Drive page only, until you clear its list.
 
 **Uploading a folder.** **Upload a folder…** copies a folder of this computer, with everything in
 it, into the folder you are looking at, as one transfer. It is copied once, not kept in sync: for
@@ -395,7 +397,8 @@ line) and the time left (not while small files go up and most of what is left is
 which go faster). A file of more than 4 MiB has a second line of its own while it goes up (the one
 being sent, if there are several): first **Checking**, its read for the checksum, during which
 nothing of it is sent (in an encrypted folder there is none), then **Uploading**. A folder you
-download shows the same. At the end the line says how many files went up. (The checks of a single
+download shows the same; resumed, it says **Checking** while it reads a large file that is here
+already. At the end the line says how many files went up. (The checks of a single
 file's upload apply to each; **Pause** is not offered.)
 
 - Nothing on your Drive is written over. If a folder of that name is there already, nothing is

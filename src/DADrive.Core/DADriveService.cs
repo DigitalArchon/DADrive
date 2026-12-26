@@ -1292,19 +1292,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     + (_folders.AccountName is { } whose ? $" to {whose}." : " to the same account.")
                     + (_folders.Folders.Any(f => f.Encrypted) ? " An encrypted folder needs your DA Drive code pasted again then (Account, DA Drive code)." : string.Empty);
                 _activity.Clear();
-                _transferLines.Clear();
                 _heldBack.Clear();
                 _failing.Forget();
-                _transfers.Clear();
-                _folderDownloads.Clear();
-                _folderUploads.Clear();
-
-                // Signed out: nothing more goes to or comes from that account. Asked to stop without running what
-                // a stop sets off here, under the lock: a download's tidy-up on a share that no longer answers.
-                foreach (var cancel in _transferCancels.Values)
-                {
-                    StopTransfer(cancel);
-                }
+                ForgetTransfers();
 
                 _heldItems = null;
                 _openFailures.Clear();
@@ -2498,6 +2488,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         // Opened now, as it is the one chosen now, and looked through by the transfer, when its turn comes. Nor is the
         // opening waited for to its end: the folder may be on a share that does not answer (see StartUpload).
         folder.Open(UploadFolderOpenWait);
+
+        // Resumed, it goes into the folder of its name that is there, which may be an archive: it is one of the folders
+        // its line is about, as a folder downloaded is.
+        var place = asked.Destination is { } into ? new DrivePlace(asked.Place?.Shown ?? string.Empty, [.. asked.Place?.Folders ?? [], into]) : asked.Place;
         var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var transfer = StartTransfer(
             asked.Name,
@@ -2515,7 +2509,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             canResume: () => folder.CanResume,
             neverRan: folder.Close,
             outcome: () => folder.Outcome,
-            activity: new(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(asked.LocalFolder)), asked.Place));
+            activity: new(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(asked.LocalFolder)), place));
         lock (_lock)
         {
             _folderUploads[transfer] = asked;
@@ -2645,7 +2639,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _folderDownloads[transfer] = (id, name, localFolder, place);
         }
 
-        download.HowFar = howFar => UpdateTransfer(transfer, t => t.Status == ActivityStatus.InProgress ? t with { Folder = howFar } : t);
+        SayHowFar(download, transfer);
 
         // Its folder, said to be left behind, removed after all: the line says so, and offers no Resume. Removed before
         // the line was said, the line is said so to begin with (asItIsNow, above).
@@ -2653,6 +2647,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         return transfer;
     }
+
+    private void SayHowFar(FolderDownload download, int transfer) =>
+        download.HowFar = howFar => UpdateTransfer(transfer, t => t.Status == ActivityStatus.InProgress ? t with { Folder = howFar } : t);
 
     /// <summary>The working folders of the folder downloads under way: one download at a time into each.</summary>
     private readonly HashSet<string> _folderDownloadsUnderWay = new(StringComparer.Ordinal);
@@ -3748,6 +3745,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         try
         {
+            lock (_lock)
+            {
+                // A session that ended by itself leaves its transfers listed, as stopped, and their lines in the activity
+                // list: for whoever signs in again, not for somebody else.
+                if (_transfersOf is { } whose && whose != backend.AccountId)
+                {
+                    ForgetTransfers();
+                }
+
+                _transfersOf = backend.AccountId;
+            }
+
             if (AnotherAccountThanSetUp(backend) is { } other)
             {
                 // Not the account this computer is set up for (the browser was signed in to another, most likely).

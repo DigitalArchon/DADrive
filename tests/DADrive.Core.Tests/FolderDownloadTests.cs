@@ -470,7 +470,12 @@ public sealed class FolderDownloadTests : IDisposable
             _drive.File(at, $"level {levels:00}.txt", $"level {levels}");
         }
 
-        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Long", into, null, Ct));
+        // How far it is, is said of what has a place: the rest is never fetched, and is not waited for.
+        var howFar = new TaskCompletionSource<FolderProgress>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = (_, ct) => howFar.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+        var download = new FolderDownload(_drive, _slots, TimeSpan.FromSeconds(30)) { HowFarEvery = TimeSpan.FromMilliseconds(10), HowFar = progress => howFar.TrySetResult(progress) };
+        var said = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Long", into, null, Ct));
+        Assert.Equal((21, "top".Length + Enumerable.Range(1, fittingLevels).Sum(level => $"level {level}".Length)), ((await howFar.Task).Files, (await howFar.Task).TotalBytes));
 
         // What has a place arrived; what is too deep was not asked for, and is counted.
         var arrived = Directory.EnumerateFiles(part, "*", SearchOption.AllDirectories).Count();
@@ -923,11 +928,49 @@ public sealed class FolderDownloadTests : IDisposable
     private readonly HashSet<string> _underWay = new(StringComparer.Ordinal);
 
     /// <summary>A download that keeps what it brings, so that it can be resumed (as the service makes them).</summary>
-    private FolderDownload Resumable(string account = "account") => new(
+    private FolderDownload Resumable(string account = "account", Action<FolderProgress>? howFar = null, Action? keptRead = null) => new(
         _drive,
         _slots,
         TimeSpan.FromSeconds(30),
-        records: new FolderDownloadRecords(_folder.Combine("records"), account, _underWay, new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))));
+        records: new FolderDownloadRecords(_folder.Combine("records"), account, _underWay, new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))))
+    {
+        HowFarEvery = TimeSpan.FromMilliseconds(10),
+        HowFar = howFar,
+        KeptRead = keptRead,
+    };
+
+    /// <summary>
+    /// A large file that is there already is read whole to be known, for minutes: the line said "Downloading 0 bytes of
+    /// 20 GB" all the while, as if nothing came (review of 26 December 2026).
+    /// </summary>
+    [Fact]
+    public async Task While_a_file_that_is_there_already_is_read_a_resumed_download_says_that_it_is_checked_and_how_far()
+    {
+        var top = _drive.Folder("root", "Films");
+        var film = new string('f', 5 * 1024 * 1024);
+        _drive.File(top, "film.mkv", film);
+        var missing = _drive.File(top, "notes.txt", "notes");
+        _drive.FailuresLeft[missing] = int.MaxValue;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Films", into, null, Ct));
+        _drive.FailuresLeft.Clear();
+
+        // Read on only once it was said how far it is.
+        var said = new ConcurrentQueue<FolderProgress>();
+        var parts = 0;
+        var resumed = Resumable(
+            howFar: said.Enqueue,
+            keptRead: () =>
+            {
+                if (Interlocked.Increment(ref parts) == 2)
+                {
+                    SpinWait.SpinUntil(() => said.Any(p => p.File is { DoneBytes: > 0 }), TimeSpan.FromSeconds(20));
+                }
+            });
+        await resumed.RunAsync(top, "Films", into, null, Ct);
+        Assert.Equal(new FileOnItsWay("film.mkv", 2 * 1024 * 1024, film.Length, Checking: true), said.First(p => p.File is { DoneBytes: > 0 }).File);
+        Assert.Equal((1, film), (resumed.Kept, await File.ReadAllTextAsync(Path.Combine(into, "Films", "film.mkv"), Ct)));
+    }
 
     /// <summary>What is in the Trash, by name, with its text.</summary>
     private SortedDictionary<string, string?> Trashed() =>

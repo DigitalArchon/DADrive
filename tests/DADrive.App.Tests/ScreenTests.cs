@@ -589,8 +589,10 @@ public sealed class ScreenTests
     /// The owner, 2026-12-26: Overview showed nothing of a folder uploaded from the Drive page. Its line says what came of
     /// it, and from where to where; it is not counted among what is being synced.
     /// </summary>
-    [Fact]
-    public Task Overview_shows_what_was_uploaded_and_downloaded_from_the_Drive_page() => Headless.RunAsync(() =>
+    [Theory]
+    [InlineData(1040)]
+    [InlineData(760)]
+    public Task Overview_shows_what_was_uploaded_and_downloaded_from_the_Drive_page(int width) => Headless.RunAsync(() =>
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var busy = FakeService.Busy();
@@ -605,6 +607,7 @@ public sealed class ScreenTests
                     Line("Camera", TransferDirection.Upload, ActivityStatus.InProgress, new(Path.Combine(home, "Pictures"), "Drive", Folder: new(19, 20, 5_000_000_000, 21_000_000_000, 10_000_000, new("film.mkv", 4_000_000_000, 20_000_000_000, Checking: true)))),
                     Line("disk image.iso", TransferDirection.Upload, ActivityStatus.InProgress, new(home, "Drive", File: new(10_000_000_000, false, 10_000_000)), size: 10_000_000_000),
                     Line("Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, new(Path.Combine(home, "Pictures"), "Drive: Trips", "Uploaded 3,400 files")),
+                    Line("Camera", TransferDirection.Upload, ActivityStatus.Failed, new(Path.Combine(home, "Pictures"), "Drive"), "3 of 20 files did not go up; the first: \"photo\u202Egpj.exe\" (There is already another file of this name there, and nothing is written over). What went up is on your Drive, in \"Camera\". Resume goes on from there."),
                     Line("Trip", TransferDirection.Upload, ActivityStatus.Cancelled, new(home, "Drive"), "What went up is on your Drive, in \"Trip\". Resume goes on from there."),
                     Line("plan.odt", TransferDirection.Download, ActivityStatus.Done, new("/mnt/usb", "Drive: Work/2019"), size: 3_000_000),
                     Line("minutes.odt", TransferDirection.Upload, ActivityStatus.Done, new(home, "Drive: Shared with me"), newVersion: true),
@@ -614,27 +617,35 @@ public sealed class ScreenTests
             },
         };
         var (window, model) = Headless.Open(service);
+        window.Width = width;
         var overview = model.Pages.OfType<OverviewViewModel>().Single();
         model.SelectedPage = overview;
         Headless.Settle();
 
+        const string failed = "Failed: 3 of 20 files did not go up; the first: \"photo\u202Egpj.exe\" (There is already another file of this name there, and nothing is written over). What went up is on your Drive, in \"Camera\". Resume goes on from there.";
         Assert.Equal(
             [
                 ("19 of 20 files are on your Drive · 5 GB of 21 GB · 10 MB/s · ~26 min left", "~/Pictures → Drive", "UploadIcon", true),
                 ("Uploading 4 GB of 10 GB · 10 MB/s · ~10 min left", "~ → Drive", "UploadIcon", true),
                 ("Uploaded 3,400 files", "~/Pictures → Drive: Trips", "UploadIcon", false),
+                (failed, "~/Pictures → Drive", "UploadIcon", false),
                 ("Stopped. What went up is on your Drive, in \"Trip\". Resume goes on from there.", "~ → Drive", "UploadIcon", false),
                 ("Downloaded · " + Desktop.Bytes(3_000_000), "Drive: Work/2019 → /mnt/usb", "DownloadIcon", false),
                 ("Uploaded a new version", "~ → Drive: Shared with me", "UploadIcon", false),
                 ("An earlier version was made the newest again", "Drive: Work", "UploadIcon", false),
             ],
-            overview.Activity.Take(7).Select(line => (line.What, line.Route, line.Icon, line.ShowProgress)));
+            overview.Activity.Take(8).Select(line => (line.What, line.Route, line.Icon, line.ShowProgress)));
 
         Assert.Equal(["Checking 4 GB of 20 GB (20%): film.mkv", "", ""], overview.Activity.Take(3).Select(line => line.FileWhat));
 
         // Two of the sync folders' files are on their way: the folder going up from the Drive page is not a third.
         Assert.Equal("2 items are being synced right now.", overview.Detail);
-        Headless.Screenshot(window, "01t-overview-transfers");
+
+        // Why one failed is there to its end, on as many lines as it takes; and a name in it cannot turn the line around.
+        var why = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text?.StartsWith("Failed: 3 of 20 files", StringComparison.Ordinal) == true);
+        Assert.Equal(failed.Replace('\u202E', '\uFFFD'), why.Text);
+        Assert.True(why.Bounds.Height > 20 && why.TextLayout.TextLines.All(line => !line.HasCollapsed), $"cut off, at {why.Bounds}");
+        Headless.Screenshot(window, $"01t-overview-transfers-{width}");
 
         return Task.CompletedTask;
     });
@@ -996,6 +1007,7 @@ public sealed class ScreenTests
         await drive.StartEncryptCommand.ExecuteAsync(null);
         await drive.ConfirmEncryptCommand.ExecuteAsync(null);
         Assert.Equal((Methods.EncryptIntoFolder, (object?)new NotEncryptedRequest("w1", "wg0.conf")), service.Calls[^1]);
+        Assert.Equal((Methods.EncryptIntoFolder, "Vault/Papers", "papers"), (service.Places[^1].Method, service.Places[^1].Place!.Shown, service.Places[^1].Place!.Folders[^1]));
         Assert.False(drive.IsPrompting);
         var listings = service.Calls.Count(c => c.Method == Methods.StartListing);
         service.Set(service.State with { Transfers = [new TransferInfo(41, "wg0.conf", TransferDirection.Upload, ActivityStatus.InProgress, 0.4, null)] });
@@ -1007,7 +1019,7 @@ public sealed class ScreenTests
         // Downloaded, moved out and trashed by the requests made for such an item, each saying what it does to it.
         drive.Selected = drive.Items.Single(i => i.Name == "wg0.conf");
         item = drive.Selected;
-        await drive.DownloadAsync(item, "/home/jamie/Downloads/wg0 as it is.conf");
+        await drive.DownloadAsync(item, "/home/jamie/Downloads/wg0 as it is.conf", drive.CurrentPlace);
         Assert.Equal((Methods.DownloadNotEncrypted, (object?)new DownloadRequest("w1", "wg0 as it is.conf", "/home/jamie/Downloads")), service.Calls[^1]);
         await drive.StartMoveCommand.ExecuteAsync(null);
         Assert.Equal("Move \"wg0.conf\" out of the encrypted folder, as it is, to a folder that is not encrypted:", drive.MoveHeading);
@@ -1050,7 +1062,7 @@ public sealed class ScreenTests
         Assert.Equal(untouched, service.Calls.Count);
         Headless.Settle();
         Headless.Screenshot(window, "10g-drive-own-name-other-content");
-        await drive.DownloadAsync(drive.Selected, "/home/jamie/Downloads/what is there.bin");
+        await drive.DownloadAsync(drive.Selected, "/home/jamie/Downloads/what is there.bin", drive.CurrentPlace);
         Assert.Equal((Methods.DownloadNotEncrypted, (object?)new DownloadRequest("c1", "what is there.bin", "/home/jamie/Downloads")), service.Calls[^1]);
         drive.StartTrashCommand.Execute(null);
         await drive.ConfirmTrashCommand.ExecuteAsync(null);
@@ -1060,7 +1072,7 @@ public sealed class ScreenTests
         drive.Selected = drive.Items.Single(i => i.Name == "Will.odt");
         Assert.False(drive.ShowsNotEncrypted);
         Assert.True(drive.SelectedIsOwn && drive.SelectedIsOwnFile);
-        await drive.DownloadAsync(drive.Selected, "/home/jamie/Downloads/Will.odt");
+        await drive.DownloadAsync(drive.Selected, "/home/jamie/Downloads/Will.odt", drive.CurrentPlace);
         Assert.Equal(Methods.Download, service.Calls[^1].Method);
         drive.StartTrashCommand.Execute(null);
         await drive.ConfirmTrashCommand.ExecuteAsync(null);
@@ -1114,18 +1126,18 @@ public sealed class ScreenTests
 
         // Saved where the dialog said, under the name it said: the one offered, or the user's own.
         var file = drive.Target!;
-        await drive.DownloadVersionAsync(file, drive.Versions[2], "/home/jamie/Downloads/" + offered);
+        await drive.DownloadVersionAsync(file, drive.Versions[2], "/home/jamie/Downloads/" + offered, drive.TargetPlace!);
         Assert.Equal((Methods.DownloadVersion, (object?)new VersionDownloadRequest("f1", "v1", offered, "/home/jamie/Downloads")), service.Calls[^1]);
-        await drive.DownloadVersionAsync(file, drive.Versions[1], "/mnt/usb stick/予算 before the cuts.ods");
+        await drive.DownloadVersionAsync(file, drive.Versions[1], "/mnt/usb stick/予算 before the cuts.ods", drive.TargetPlace!);
         Assert.Equal((Methods.DownloadVersion, (object?)new VersionDownloadRequest("f1", "v2", "予算 before the cuts.ods", "/mnt/usb stick")), service.Calls[^1]);
 
         // The file as it is now: the same, and it is the file chosen when the dialog opened, whatever is selected since.
         var chosen = drive.Selected!;
         drive.Selected = drive.Items.Single(i => i.Name == "Documents");
-        await drive.DownloadAsync(chosen, "/home/jamie/Desktop/Budget, a copy.ods");
+        await drive.DownloadAsync(chosen, "/home/jamie/Desktop/Budget, a copy.ods", drive.CurrentPlace);
         Assert.Equal((Methods.Download, (object?)new DownloadRequest("f1", "Budget, a copy.ods", "/home/jamie/Desktop")), service.Calls[^1]);
         var asked = service.Calls.Count;
-        await drive.DownloadAsync(drive.Selected!, "/home/jamie/Desktop/Documents");
+        await drive.DownloadAsync(drive.Selected!, "/home/jamie/Desktop/Documents", drive.CurrentPlace);
         Assert.Equal(asked, service.Calls.Count);
         drive.Selected = chosen;
 
@@ -1142,10 +1154,14 @@ public sealed class ScreenTests
         Assert.False(drive.IsConfirmingRestore);
         Assert.Equal(calls, service.Calls.Count);
 
+        // The folder it was opened in, wherever the page has gone behind it.
         drive.AskToRestoreCommand.Execute(drive.Versions[2]);
+        drive.Path.Add(new Crumb("docs", "Documents"));
         await drive.ConfirmRestoreCommand.ExecuteAsync(null);
+        drive.Path.RemoveAt(drive.Path.Count - 1);
         Assert.Equal(Methods.RestoreVersion, service.Calls[^1].Method);
-        Assert.Equal(new VersionRestoreRequest("f1", "v1", "Budget 2026.ods"), Assert.IsType<VersionRestoreRequest>(service.Calls[^1].Parameters) with { Place = null });
+        Assert.Equal((object?)new VersionRestoreRequest("f1", "v1", "Budget 2026.ods"), service.Calls[^1].Parameters);
+        Assert.Equal((Methods.RestoreVersion, string.Empty), (service.Places[^1].Method, service.Places[^1].Place!.Shown));
         Assert.False(drive.IsShowingVersions);
         Assert.Empty(drive.Versions);
 

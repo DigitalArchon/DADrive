@@ -117,6 +117,41 @@ public sealed class PublicLinkDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task A_link_still_being_opened_as_the_user_signs_out_is_not_downloaded_and_leaves_no_line()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+
+        // Held at the last thing asked of the link before it is downloaded: everything before that fails by itself.
+        static bool OfTheLink(Uri uri) => uri.AbsolutePath.StartsWith("/drive/urls/", StringComparison.Ordinal) || uri.AbsolutePath.StartsWith("/drive/unauth/", StringComparison.Ordinal);
+        await service.OpenPublicLinkAsync(link.Url, null, Ct);
+        var last = _drive.Proton.Requests.Count(r => OfTheLink(r.Uri)) - 1; // It asked first whether there is a password.
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = 0;
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (!OfTheLink(request.RequestUri!) || Interlocked.Increment(ref requests) < last)
+            {
+                return null;
+            }
+
+            asked.TrySetResult();
+
+            return release.Task;
+        };
+        var opening = service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        await service.SignOutAsync(Ct);
+        release.SetResult();
+        Assert.StartsWith("Signed out while the link was opened", (await Assert.ThrowsAsync<ServiceException>(() => opening)).Message, StringComparison.Ordinal);
+        Assert.Empty(service.GetState().Transfers);
+        Assert.Empty(service.GetState().Activity);
+        Assert.Empty(Directory.GetFileSystemEntries(Downloads));
+    }
+
+    [Fact]
     public async Task A_shared_folder_with_an_incomplete_listing_is_never_named_as_a_complete_download()
     {
         await using var service = await _drive.StartServiceAsync();

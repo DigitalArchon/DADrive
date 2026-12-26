@@ -1567,7 +1567,8 @@ public sealed record DownloadRequest(string Id, string Name, string LocalFolder,
 /// <summary>An item in an encrypted folder that DA Drive did not make, to encrypt into the folder.</summary>
 /// <param name="Name">Its name as the user was shown it: taken in only if it still has that name.</param>
 /// <param name="Shown">For a folder: what the user was shown it holds. Taken in only if it still holds exactly that.</param>
-public sealed record NotEncryptedRequest(string Id, string Name, NotEncryptedSurvey? Shown = null);
+/// <param name="Place">The folder of the Drive it is in, for the activity list.</param>
+public sealed record NotEncryptedRequest(string Id, string Name, NotEncryptedSurvey? Shown = null, DrivePlace? Place = null);
 
 /// <summary>What a folder DA Drive did not make holds, counted on the Drive before the user is asked about taking it in.</summary>
 /// <param name="TooMany">More than is taken in on one yes: it is not taken in.</param>

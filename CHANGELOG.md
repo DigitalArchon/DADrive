@@ -23,7 +23,11 @@ then is listed under it.
   its own while its key is not on this computer.
 - A folder being uploaded or downloaded says how much of it is done, how fast it goes and how long it still takes, and
   how far the large file in it is, on a line of its own. It only counted files, so with one of 20 GB among them it stood
-  at "19 of 20 files" for as long as that one took. The same is shown on the Archive page and in Recent activity.
+  at "19 of 20 files" for as long as that one took. The same is shown on the Archive page and in Recent activity, and
+  for a folder downloaded from a public link.
+- The list of uploads and downloads of one Proton account was still shown on the Drive page after another account signed
+  in, where the first one's session had ended by itself (signed out elsewhere, say) and nothing was set up on the
+  computer. It is cleared when another account signs in.
 
 ## [1.3.0-beta.3] - 2026-12-26
 

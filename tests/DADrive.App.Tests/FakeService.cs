@@ -12,6 +12,31 @@ internal sealed class FakeService : IServiceClient
 
     public List<(string Method, object? Parameters)> Calls { get; } = [];
 
+    /// <summary>Where on the Drive each request that says so is about, for the activity list: left out of <see cref="Calls"/>.</summary>
+    public List<(string Method, DrivePlace? Place)> Places { get; } = [];
+
+    private object? Placeless(string method, object? parameters)
+    {
+        var (place, rest) = parameters switch
+        {
+            UploadRequest r => (r.Place, r with { Place = null }),
+            UploadSharedVersionRequest r => (r.Place, r with { Place = null }),
+            DownloadRequest r => (r.Place, r with { Place = null }),
+            VersionDownloadRequest r => (r.Place, r with { Place = null }),
+            VersionRestoreRequest r => (r.Place, r with { Place = null }),
+            NotEncryptedRequest r => (r.Place, (object)(r with { Place = null })),
+            _ => (null, null),
+        };
+        if (rest is null)
+        {
+            return parameters;
+        }
+
+        Places.Add((method, place));
+
+        return rest;
+    }
+
     /// <summary>What a save of the full list answers: whether the disk said it was written through.</summary>
     public bool ReportWrittenThrough { get; set; } = true;
 
@@ -103,7 +128,7 @@ internal sealed class FakeService : IServiceClient
 
     public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
-        Calls.Add((method, parameters));
+        Calls.Add((method, Placeless(method, parameters)));
         if (parameters is null && Refusals.TryGetValue((method, string.Empty), out var refused))
         {
             return Task.FromException<T?>(new ServiceException(refused));
@@ -395,7 +420,7 @@ internal sealed class FakeService : IServiceClient
 
     public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
-        Calls.Add((method, parameters));
+        Calls.Add((method, Placeless(method, parameters)));
         if (Held.TryGetValue(method, out var held))
         {
             return WhenLetGoAsync(method, held, cancellationToken);

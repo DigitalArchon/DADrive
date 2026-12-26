@@ -214,12 +214,11 @@ public sealed partial class DriveView : UserControl
 
     private async void DownloadVersion(object? sender, RoutedEventArgs e)
     {
-        if (Model is not { Target: { } file } model || (sender as Control)?.DataContext is not VersionItemViewModel version)
+        if (Model is not { Target: { } file, TargetPlace: { } place } model || (sender as Control)?.DataContext is not VersionItemViewModel version)
         {
             return;
         }
 
-        var place = model.CurrentPlace;
         if (await SaveAsAsync("Save this version as", version.DownloadName) is { } path)
         {
             await model.DownloadVersionAsync(file, version, path, place);
