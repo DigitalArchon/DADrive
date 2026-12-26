@@ -20,7 +20,11 @@ public sealed class TransferActivityTests : FolderUploadTestBase
         var root = a.DriveRoot();
         var work = await a.CreateDriveFolderAsync(root, "Work", Ct);
         var source = Source("Holiday 2026", ("route.gpx", "<gpx/>"), ("Day 1/beach.jpg", "a beach"));
-        await EndedAsync(A, a, a.StartUploadFolder(source + "/", work, new DrivePlace("Work", [root, work])));
+
+        // As the app asks for it: where the page is goes with the request.
+        var dispatcher = new RequestDispatcher(a, () => { });
+        var request = Protocol.ToNode(new UploadRequest(source + "/", work, new DrivePlace("Work", [root, work])));
+        await EndedAsync(A, a, Protocol.FromNode<int>(await dispatcher.HandleAsync(Methods.UploadFolder, request, Ct)));
 
         var up = Assert.Single(Lines(a));
         Assert.Equal((0, "Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, null), (up.FolderId, up.Name, up.Direction, up.Status, up.Error));

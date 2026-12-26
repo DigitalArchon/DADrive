@@ -590,7 +590,7 @@ public sealed class ScreenTests
     /// it, and from where to where; it is not counted among what is being synced.
     /// </summary>
     [Fact]
-    public Task Overview_shows_what_was_uploaded_and_downloaded_from_the_Drive_page() => Headless.RunAsync(async () =>
+    public Task Overview_shows_what_was_uploaded_and_downloaded_from_the_Drive_page() => Headless.RunAsync(() =>
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var busy = FakeService.Busy();
@@ -616,7 +616,6 @@ public sealed class ScreenTests
         var overview = model.Pages.OfType<OverviewViewModel>().Single();
         model.SelectedPage = overview;
         Headless.Settle();
-        await Task.Yield();
 
         Assert.Equal(
             [
@@ -632,6 +631,8 @@ public sealed class ScreenTests
         // Two of the sync folders' files are on their way: the folder going up from the Drive page is not a third.
         Assert.Equal("2 items are being synced right now.", overview.Detail);
         Headless.Screenshot(window, "01t-overview-transfers");
+
+        return Task.CompletedTask;
     });
 
     /// <summary>
