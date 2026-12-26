@@ -204,7 +204,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
                 ("GET", "/auth/v4/sessions/forks") => NewFork(),
                 ("GET", "/auth/v4/sessions/forks/selector-1") => Fork(),
                 ("POST", "/auth/v4/refresh") => Refresh(body),
-                ("DELETE", "/auth/v4") => LogOut(),
+                ("DELETE", "/auth/v4") => LogOut(request),
                 ("GET", "/auth/v4/scopes") => Authenticated(request, () => new JsonObject { ["Code"] = 1000, ["Scopes"] = Scopes() }),
                 ("GET", "/core/v4/users") => Authenticated(request, User),
                 ("GET", "/core/v4/addresses") => Authenticated(request, Addresses),
@@ -422,8 +422,14 @@ internal sealed partial class FakeProton : HttpMessageHandler
         });
     }
 
-    private HttpResponseMessage LogOut()
+    private HttpResponseMessage LogOut(HttpRequestMessage request)
     {
+        // Refused, as every request is, with an access token that is not valid (any more).
+        if (SessionRevoked || AccessTokenExpired || request.Headers.Authorization?.ToString() != $"Bearer {AccessToken}")
+        {
+            return Error(HttpStatusCode.Unauthorized, 401, "Invalid access token");
+        }
+
         LoggedOut = true;
 
         return Json(new JsonObject { ["Code"] = 1000 });

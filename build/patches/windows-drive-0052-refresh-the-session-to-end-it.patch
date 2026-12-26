@@ -1,0 +1,69 @@
+# Backport of part of Proton's own fix (Proton Drive for Windows 3.2.0, commit 30f7d68, 16 December 2026).
+#
+# A request that Proton answers with 401 is sent once more with a refreshed access token (AuthorizationHandler). The
+# request that ends the session (DELETE /auth/v4) was not: it was given the session's headers by its caller, and so
+# passed the handler by, and the handler leaves the sign-in addresses (/auth/v4...) out, as signing in makes tokens of its
+# own. Signing out with an access token that had expired was refused, and the session stayed valid at Proton (DA Drive
+# then says that Proton did not confirm the sign-out). It now goes through the handler, and is sent again as well.
+#
+# Not taken over: the rest of 3.2.0's change, which keeps other requests from using a session that is being ended. DA
+# Drive has stopped its engines and transfers by then.
+#
+# Check ProtonAccountTests (signing out with an expired access token). Retire with an engine of 3.2.0 or later.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthenticationService.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthenticationService.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthenticationService.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthenticationService.cs
+@@ -536,7 +536,7 @@
+             {
+                 if (_sessionEndedImplicitlyResponse is null && session is not null)
+                 {
+-                    await _authenticationApiClient.LogoutAsync(session.Id, session.AccessToken, cancellationToken).Safe().ConfigureAwait(false);
++                    await _authenticationApiClient.LogoutAsync(cancellationToken).Safe().ConfigureAwait(false);
+                 }
+             }
+             finally
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthorizationHandler.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthorizationHandler.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthorizationHandler.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/AuthorizationHandler.cs
+@@ -91,7 +91,7 @@
+         Func<CancellationToken, Task<Session?>> getRefreshedSessionAsync,
+         CancellationToken cancellationToken)
+     {
+-        if (response.StatusCode == HttpStatusCode.Unauthorized && EndpointWouldBenefitFromRefresh(request.RequestUri!.PathAndQuery))
++        if (response.StatusCode == HttpStatusCode.Unauthorized && EndpointWouldBenefitFromRefresh(request.Method, request.RequestUri!.PathAndQuery))
+         {
+             var refreshedSession = await getRefreshedSessionAsync.Invoke(cancellationToken).ConfigureAwait(false);
+             if (refreshedSession != null)
+@@ -103,8 +103,11 @@
+ 
+         return (session, response);
+ 
+-        static bool EndpointWouldBenefitFromRefresh(string pathAndQuery)
+-            => !pathAndQuery.StartsWith(AuthenticationUrlBase) || pathAndQuery is $"{AuthenticationUrlBase}/scopes";
++        // DA Drive (as Proton Drive 3.2.0): the request that ends the session is one of them.
++        static bool EndpointWouldBenefitFromRefresh(HttpMethod method, string pathAndQuery)
++            => !pathAndQuery.StartsWith(AuthenticationUrlBase)
++                || pathAndQuery is $"{AuthenticationUrlBase}/scopes"
++                || (method == HttpMethod.Delete && pathAndQuery is AuthenticationUrlBase);
+     }
+ 
+     private async Task<HttpResponseMessage> SetAuthorizationHeaderAndSendAsync(HttpRequestMessage request, Session session, CancellationToken cancellationToken)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/IAuthenticationApiClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/IAuthenticationApiClient.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/IAuthenticationApiClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Authentication/IAuthenticationApiClient.cs
+@@ -21,11 +21,10 @@
+     [BearerAuthorizationHeader]
+     Task<ScopesResponse> LoginAsync(MultiFactorAuthenticationRequest data, CancellationToken cancellationToken);
+ 
++    // DA Drive (as Proton Drive 3.2.0): with the session's own headers, set and refreshed by AuthorizationHandler.
+     [Delete("/v4")]
+-    Task<ApiResponse> LogoutAsync(
+-        [Header("x-pm-uid")] string sessionId,
+-        [Authorize] string accessToken,
+-        CancellationToken cancellationToken);
++    [BearerAuthorizationHeader]
++    Task<ApiResponse> LogoutAsync(CancellationToken cancellationToken);
+ 
+     [Post("/v4/refresh")]
+     Task<RefreshSessionResponse> RefreshSessionAsync(

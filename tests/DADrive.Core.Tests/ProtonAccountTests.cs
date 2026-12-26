@@ -598,6 +598,27 @@ public sealed class ProtonAccountTests : IDisposable
         Assert.Equal("kept", vault.ReadString("unrelated"));
     }
 
+    /// <summary>
+    /// The access token has expired since it was last used (a computer that slept, say). Proton's code refreshed the
+    /// session for any other request but not for the one that ends it: that was refused, and the session stayed valid at
+    /// Proton (engine patch 0052, Proton's own fix).
+    /// </summary>
+    [Fact]
+    public async Task Signing_out_with_an_expired_access_token_ends_the_session_at_Proton_too()
+    {
+        var vault = await OpenVaultAsync();
+        var provider = Provider();
+        await using var backend = await SignInAsync(provider, vault);
+        await backend.WaitUntilReadyAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        _proton.AccessTokenExpired = true;
+
+        Assert.True(await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken));
+
+        Assert.True(_proton.LoggedOut);
+        Assert.Null(vault.Read("proton-Session"));
+        Assert.Contains(_proton.Requests, r => r.Method == HttpMethod.Delete && r.Uri.AbsolutePath == "/auth/v4" && r.Authorization == "Bearer access-2");
+    }
+
         [Fact]
     public async Task Signing_out_while_Proton_cannot_be_reached_forgets_everything_here_and_says_Proton_did_not_confirm()
     {

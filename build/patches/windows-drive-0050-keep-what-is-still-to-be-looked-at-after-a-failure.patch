@@ -1,0 +1,46 @@
+# Backport of Proton's own fix (Proton Drive for Windows 3.2.0, commit 30f7d68, 16 December 2026).
+#
+# The engine marks a folder of its trees with what is still to be looked at in it: new items in it, changes further down,
+# its own details. When an operation or a reading failed because an item was not where, or as, the tree had it, the mark
+# for that ("look at this folder's details again") took the place of the marks already there: what they stood for was
+# then not looked at, and a change in the folder went unseen until the next reading of the whole sync folder. The new
+# mark is now added to the others, as the method's name (AppendDirtyFlags) always said.
+#
+# The adapter's internals are made visible to DA Drive's engine tests: FailureMarksTests puts the two steps before a
+# marked folder. Retire this patch with an engine of 3.2.0 or later (keep the line in the project file for the test).
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Proton.Drive.Sdk.Sync.Adapter.csproj b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Proton.Drive.Sdk.Sync.Adapter.csproj
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Proton.Drive.Sdk.Sync.Adapter.csproj
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Proton.Drive.Sdk.Sync.Adapter.csproj
+@@ -12,6 +12,7 @@
+     <InternalsVisibleTo Include="$(MSBuildProjectName).Tests" />
+     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+     <InternalsVisibleTo Include="Proton.Drive.Sdk.Sync.Tests.Shared" />
++    <InternalsVisibleTo Include="DADrive.Sync.EngineTests" />
+   </ItemGroup>
+ 
+ </Project>
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/FailureStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/FailureStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/FailureStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/OperationExecution/FailureStep.cs
+@@ -227,7 +227,7 @@
+         ExecuteOnTree(new Operation<AdapterTreeNodeModel<TId, TAltId>>(
+             OperationType.Update,
+             node.Model.Copy()
+-                .WithDirtyFlags(flags)));
++                .WithAppendedFlags(flags)));
+     }
+ 
+     private void ExecuteOnTree(Operation<AdapterTreeNodeModel<TId, TAltId>> operation)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/EnumerationFailureStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/EnumerationFailureStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/EnumerationFailureStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/EnumerationFailureStep.cs
+@@ -198,7 +198,7 @@
+         ExecuteOnTree(new Operation<AdapterTreeNodeModel<TId, TAltId>>(
+             OperationType.Update,
+             node.Model.Copy()
+-                .WithDirtyFlags(flags)));
++                .WithAppendedFlags(flags)));
+     }
+ 
+     private void ExecuteOnTree(Operation<AdapterTreeNodeModel<TId, TAltId>> operation)

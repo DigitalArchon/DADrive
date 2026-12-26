@@ -1,0 +1,83 @@
+# Backport of Proton's own fix (Proton Drive for Windows 3.2.0, commit 30f7d68, 16 December 2026).
+#
+# The first call for Proton's SDK client after a session starts makes a new one and closes the one before, with its
+# cache. Two first calls at the same moment (a sync folder starting as the Drive page is opened) could each make one, or
+# one of them close the client the other had just been given: that caller's requests then failed until its client was
+# taken anew ("no such table: Entries", as DA Drive once saw for another reason). Making, replacing and closing the
+# clients now happens one caller at a time.
+#
+# Check SdkClientFactoryTests. Retire this patch with an engine of 3.2.0 or later.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
+@@ -12,6 +12,9 @@
+     private readonly SdkFeatureFlagProvider _sdkFeatureFlagProvider;
+     private readonly ITelemetry _sdkDiagnostics;
+     private readonly Proton.Drive.Sdk.Nodes.IUnverifiedItemAcceptance? _unverifiedItemAcceptance;
++
++    // DA Drive (as Proton Drive 3.2.0): the clients and the session flag are taken, made and closed by one caller at a time.
++    private readonly Lock _lock = new();
+ 
+     private DisposableSdkClient<ProtonDriveClient>? _sdkClient;
+     private DisposableSdkClient<ProtonPhotosClient>? _sdkPhotosClient;
+@@ -33,33 +36,48 @@
+         _sdkFeatureFlagProvider = sdkSdkFeatureFlagProvider;
+         _sdkDiagnostics = sdkDiagnostics;
+ 
+-        authenticationService.SessionStarted += (_, _) => _sessionStarted = true;
++        authenticationService.SessionStarted += (_, _) =>
++        {
++            lock (_lock)
++            {
++                _sessionStarted = true;
++            }
++        };
+     }
+ 
+     public ProtonDriveClient GetOrCreateClient()
+     {
+-        if (_sessionStarted)
++        lock (_lock)
+         {
+-            InvalidateSessionClients();
++            if (_sessionStarted)
++            {
++                InvalidateSessionClients();
++            }
++
++            return (_sdkClient ??= CreateClient()).Instance;
+         }
+-
+-        return (_sdkClient ??= CreateClient()).Instance;
+     }
+ 
+     public ProtonPhotosClient GetOrCreatePhotosClient()
+     {
+-        if (_sessionStarted)
++        lock (_lock)
+         {
+-            InvalidateSessionClients();
++            if (_sessionStarted)
++            {
++                InvalidateSessionClients();
++            }
++
++            return (_sdkPhotosClient ??= CreatePhotosClient()).Instance;
+         }
+-
+-        return (_sdkPhotosClient ??= CreatePhotosClient()).Instance;
+     }
+ 
+     public void Dispose()
+     {
+-        _sdkClient?.Dispose();
+-        _sdkPhotosClient?.Dispose();
++        lock (_lock)
++        {
++            _sdkClient?.Dispose();
++            _sdkPhotosClient?.Dispose();
++        }
+     }
+ 
+     private DisposableSdkClient<ProtonDriveClient> CreateClient()
