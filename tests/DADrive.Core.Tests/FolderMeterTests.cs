@@ -275,6 +275,40 @@ public sealed class FolderMeterTests
         }
     }
 
+    /// <summary>Resumed, most files are there already: each is read and nothing of it is sent, which is no part of the speed of the next one that is.</summary>
+    [Fact]
+    public void Files_that_are_only_compared_are_no_part_of_the_speed_of_the_next_one_sent()
+    {
+        var meter = new FolderMeter(62, [.. Enumerable.Repeat(100 * Mega, 62)], _clock);
+        void Send(string name)
+        {
+            var file = meter.Begin(name, 100 * Mega);
+            file.Start(checking: false);
+            for (var second = 1; second <= 10; second++)
+            {
+                _clock.Seconds++;
+                file.Report(second / 10d);
+                Assert.InRange(meter.Now().BytesPerSecond, second < 2 ? 0 : 10 * Mega - 1, second < 2 ? 0 : 10 * Mega + 1);
+            }
+
+            file.Done();
+        }
+
+        Send("first.mkv");
+        for (var i = 0; i < 60; i++)
+        {
+            var there = meter.Begin($"{i}.mkv", 100 * Mega);
+            there.Start(checking: true);
+            _clock.Seconds++;
+            there.Report(1);
+            there.Start(checking: false);
+            there.Done();
+        }
+
+        Assert.Equal(0, meter.Now().BytesPerSecond);
+        Send("last.mkv");
+    }
+
     [Fact]
     public void Many_small_files_have_a_speed_together_and_none_of_them_is_named()
     {

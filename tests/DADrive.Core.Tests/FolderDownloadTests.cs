@@ -962,13 +962,13 @@ public sealed class FolderDownloadTests : IDisposable
             howFar: said.Enqueue,
             keptRead: () =>
             {
-                if (Interlocked.Increment(ref parts) == 2)
+                if (Interlocked.Increment(ref parts) == 1)
                 {
                     SpinWait.SpinUntil(() => said.Any(p => p.File is { DoneBytes: > 0 }), TimeSpan.FromSeconds(20));
                 }
             });
         await resumed.RunAsync(top, "Films", into, null, Ct);
-        Assert.Equal(new FileOnItsWay("film.mkv", 2 * 1024 * 1024, film.Length, Checking: true), said.First(p => p.File is { DoneBytes: > 0 }).File);
+        Assert.Equal(new FileOnItsWay("film.mkv", 1024 * 1024, film.Length, Checking: true), said.First(p => p.File is { DoneBytes: > 0 }).File);
         Assert.Equal((1, film), (resumed.Kept, await File.ReadAllTextAsync(Path.Combine(into, "Films", "film.mkv"), Ct)));
     }
 

@@ -188,7 +188,9 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
         if (file.Sending)
         {
             file.Sending = false;
-            if (!_onTheirWay.Any(f => f.Sending))
+
+            // One of which nothing moved was only compared, or is read first: nothing was sent, and still is not.
+            if (file.Moving && !_onTheirWay.Any(f => f.Sending))
             {
                 _quietSince = clock.GetTimestamp();
             }

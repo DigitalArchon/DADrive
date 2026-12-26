@@ -83,6 +83,21 @@ public sealed class FolderProgressTests : FolderUploadTestBase
         Assert.Equal((ActivityStatus.Done, null), (ended.Status, ended.Folder));
     }
 
+    /// <summary>One below 256 KB is not said to be checked: it counts as on its way from when it is asked for, not only as it ends.</summary>
+    [Fact]
+    public async Task Small_files_have_a_speed_while_the_next_ones_are_on_their_way()
+    {
+        await using var a = await A.StartServiceAsync();
+        var source = Source("Letters", [.. Enumerable.Range(0, 4).Select(i => ($"{i}.txt", new string((char)('a' + i), 200_000)))]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocks = 0;
+        A.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath == "/storage/blocks" && request.Content?.Headers.ContentLength > 100_000 && Interlocked.Increment(ref blocks) > 3 ? release.Task : null;
+        var upload = a.StartUploadFolder(source, a.DriveRoot());
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == upload).Folder is { Done: 3, BytesPerSecond: > 0 }, "a speed, with three there and one on its way");
+        release.SetResult();
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, upload)).Status);
+    }
+
     /// <summary>
     /// Proton's client lets the files behind a large one in only when that one is nearly sent: whatever their names and
     /// folders, the small ones go first, so that they are there.

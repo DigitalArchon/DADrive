@@ -1211,7 +1211,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     // One the earlier run brought is read here first, which takes a while for a large one and fetches nothing.
                     measured.Start(checking: earlier is not null);
                     var kept = earlier is not null && await KeptAsync(file, working, own, earlier, measured, stalled).ConfigureAwait(false);
-                    measured.Start(checking: false);
+                    if (!kept)
+                    {
+                        measured.Start(checking: false);
+                    }
+
                     if (kept)
                     {
                         // Brought by the earlier run, and as it came: not fetched again.

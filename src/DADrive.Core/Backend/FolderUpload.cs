@@ -869,6 +869,9 @@ internal sealed class FolderUpload(
     {
         ThrowIfNotToGoUp(file.Name);
         var content = await OpenAsync(file, cancellationToken).ConfigureAwait(false);
+
+        // A small one is read in no time, which the browser does not say: it is on its way from here.
+        part.StartFile(file.Size);
         var sent = await WhileMovingAsync(
             async token =>
             {
