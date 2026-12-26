@@ -593,8 +593,14 @@ internal sealed class FolderUpload(
             {
                 return await running.WaitAsync(limit, cancellationToken).ConfigureAwait(false);
             }
-            catch (TimeoutException) when (!running.IsCompleted)
+            catch (TimeoutException)
             {
+                if (running.IsCompleted)
+                {
+                    // It ended as the wait did, or the timeout is its own: what became of it counts, not the wait.
+                    return await running.ConfigureAwait(false);
+                }
+
                 var now = moved();
                 if (now != seen)
                 {
