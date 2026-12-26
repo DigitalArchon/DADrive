@@ -391,9 +391,11 @@ it, into the folder you are looking at, as one transfer. It is copied once, not 
 that, add it on the Folders page. Its line says how many files are on your Drive so far, how much
 that is of the whole, the speed now (over the last 20 seconds, or more on a slow line) and the time
 left. A file of more than 4 MiB has a second line of its own while it goes up (the largest, if there
-are several): first **Checking**, its read for the checksum, during which nothing of it is sent,
-then **Uploading**. A folder you download shows the same. At the end the line says how many files
-went up. (The checks of a single file's upload apply to each; **Pause** is not offered.)
+are several): first **Checking**, its read for the checksum, during which nothing of it is sent (in
+an encrypted folder there is none), then **Uploading**. Proton's client sends the files behind a
+large one only when that one is nearly done, so the count can stand still while the size goes on. A
+folder you download shows the same. At the end the line says how many files went up. (The checks of
+a single file's upload apply to each; **Pause** is not offered.)
 
 - Nothing on your Drive is written over. If a folder of that name is there already, nothing is
   uploaded and the line says so; **Resume** then adds to it what it does not have. A file with the
