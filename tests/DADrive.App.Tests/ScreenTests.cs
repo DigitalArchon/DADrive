@@ -602,7 +602,8 @@ public sealed class ScreenTests
             {
                 Activity =
                 [
-                    Line("Camera", TransferDirection.Upload, ActivityStatus.InProgress, new(Path.Combine(home, "Pictures"), "Drive", "120 of 3,400 files are on your Drive")),
+                    Line("Camera", TransferDirection.Upload, ActivityStatus.InProgress, new(Path.Combine(home, "Pictures"), "Drive", Folder: new(19, 20, 5_000_000_000, 21_000_000_000, 10_000_000, new("film.mkv", 4_000_000_000, 20_000_000_000, Checking: true)))),
+                    Line("disk image.iso", TransferDirection.Upload, ActivityStatus.InProgress, new(home, "Drive", File: new(10_000_000_000, false, 10_000_000)), size: 10_000_000_000),
                     Line("Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, new(Path.Combine(home, "Pictures"), "Drive: Trips", "Uploaded 3,400 files")),
                     Line("Trip", TransferDirection.Upload, ActivityStatus.Cancelled, new(home, "Drive"), "What went up is on your Drive, in \"Trip\". Resume goes on from there."),
                     Line("plan.odt", TransferDirection.Download, ActivityStatus.Done, new("/mnt/usb", "Drive: Work/2019"), size: 3_000_000),
@@ -619,14 +620,17 @@ public sealed class ScreenTests
 
         Assert.Equal(
             [
-                ("120 of 3,400 files are on your Drive", "~/Pictures → Drive", "UploadIcon", true),
+                ("19 of 20 files are on your Drive · 5 GB of 21 GB · 10 MB/s · ~26 min left", "~/Pictures → Drive", "UploadIcon", true),
+                ("Uploading 4 GB of 10 GB · 10 MB/s · ~10 min left", "~ → Drive", "UploadIcon", true),
                 ("Uploaded 3,400 files", "~/Pictures → Drive: Trips", "UploadIcon", false),
                 ("Stopped. What went up is on your Drive, in \"Trip\". Resume goes on from there.", "~ → Drive", "UploadIcon", false),
                 ("Downloaded · " + Desktop.Bytes(3_000_000), "Drive: Work/2019 → /mnt/usb", "DownloadIcon", false),
                 ("Uploaded a new version", "~ → Drive: Shared with me", "UploadIcon", false),
                 ("An earlier version was made the newest again", "Drive: Work", "UploadIcon", false),
             ],
-            overview.Activity.Take(6).Select(line => (line.What, line.Route, line.Icon, line.ShowProgress)));
+            overview.Activity.Take(7).Select(line => (line.What, line.Route, line.Icon, line.ShowProgress)));
+
+        Assert.Equal(["Checking 4 GB of 20 GB (20%): film.mkv", "", ""], overview.Activity.Take(3).Select(line => line.FileWhat));
 
         // Two of the sync folders' files are on their way: the folder going up from the Drive page is not a third.
         Assert.Equal("2 items are being synced right now.", overview.Detail);

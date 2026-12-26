@@ -139,16 +139,26 @@ public sealed class DriveSelectionScreenTests
 
         Transfers(
             new TransferInfo(1, "Importing into Photos", TransferDirection.Upload, ActivityStatus.InProgress, 0, null),
-            new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.InProgress, 0.1, null, Doing: "120 of 3,400 files are on your Drive"));
+            new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.InProgress, 0.1, null, Doing: "Looking through the folder: 3,400 files so far"));
         var lines = drive.Transfers.ToList();
-        Assert.Equal("120 of 3,400 files are on your Drive", lines[0].What);
+        Assert.Equal(("Looking through the folder: 3,400 files so far", string.Empty), (lines[0].What, lines[0].FileWhat));
+
+        // Its files on their way: how far all of it is, and how far the large one is that the count waits for.
+        var film = new FileOnItsWay("a film with quite a long name, as they have, from the second day of the holiday 2026.mkv", 4_000_000_000, 20_000_000_000, Checking: false);
+        Transfers(
+            new TransferInfo(1, "Importing into Photos", TransferDirection.Upload, ActivityStatus.InProgress, 0, null),
+            new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.InProgress, 0.2, null, Folder: new FolderProgress(19, 20, 5_000_000_000, 21_000_000_000, 10_000_000, film)));
+        Assert.Equal(lines, drive.Transfers);
+        Assert.Equal("19 of 20 files are on your Drive · 5 GB of 21 GB · 10 MB/s · ~26 min left", lines[0].What);
+        Assert.Equal($"Uploading 4 GB of 20 GB (20%): {film.Name}", lines[0].FileWhat);
+        Assert.Equal(string.Empty, lines[1].FileWhat);
         Headless.Screenshot(window, $"10u-drive-upload-folder-{width}");
 
         Transfers(
             new TransferInfo(1, "Importing into Photos: 12 uploaded, 3 there already", TransferDirection.Upload, ActivityStatus.InProgress, 0.5, null),
             new TransferInfo(2, "Holiday 2026", TransferDirection.Upload, ActivityStatus.Done, 1, null, Outcome: "Uploaded 3,400 files"));
         Assert.Equal(lines, drive.Transfers);
-        Assert.Equal("Uploaded 3,400 files", lines[0].What);
+        Assert.Equal(("Uploaded 3,400 files", string.Empty), (lines[0].What, lines[0].FileWhat));
         Assert.Equal("Importing into Photos: 12 uploaded, 3 there already", lines[1].Name);
 
         // In the trash nothing goes up, a folder no more than a file.

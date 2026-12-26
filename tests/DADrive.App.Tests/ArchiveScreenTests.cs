@@ -257,9 +257,13 @@ public sealed class ArchiveScreenTests
 
         // The archive itself is what the activity list's line is about: not shown there while it is locked.
         Assert.Equal(["a20"], asked.Place!.Folders);
-        service.Set(service.State with { Transfers = [new TransferInfo(7, "Old projects", TransferDirection.Download, ActivityStatus.InProgress, 0.3, null)] });
+        service.Set(service.State with { Transfers = [new TransferInfo(7, "Old projects", TransferDirection.Download, ActivityStatus.InProgress, 0.3, null, Folder: new FolderProgress(7, 12, 6_000_000_000, 21_000_000_000, 10_000_000, new FileOnItsWay("disk image.iso", 5_000_000_000, 19_000_000_000, Checking: false)))] });
         Headless.Settle();
-        Assert.Equal(["Old projects"], page.Transfers.Select(t => t.Name));
+        var coming = Assert.Single(page.Transfers);
+        Assert.Equal(
+            ("Old projects", "7 of 12 files are here · 6 GB of 21 GB · 10 MB/s · ~25 min left", "Downloading 5 GB of 19 GB (26%): disk image.iso"),
+            (coming.Name, coming.What, coming.FileWhat));
+        Headless.Screenshot(window, "11g-archive-coming-down");
 
         // Opened with its code, it is listed open, and can be downloaded and seen on the Drive page.
         locked.StartUnlockCommand.Execute(null);

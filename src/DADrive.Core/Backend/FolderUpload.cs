@@ -265,11 +265,12 @@ internal sealed class FolderUpload(
         TaskScheduler.Default);
 
     /// <param name="doing">Told what the upload is doing now, for its line.</param>
-    public async Task RunAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    /// <param name="howFar">Told how far it is, once its files are going up.</param>
+    public async Task RunAsync(Action<string> doing, Action<FolderProgress> howFar, IProgress<double> progress, CancellationToken cancellationToken)
     {
         try
         {
-            await UploadAllAsync(doing, progress, cancellationToken).ConfigureAwait(false);
+            await UploadAllAsync(doing, howFar, progress, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -304,7 +305,7 @@ internal sealed class FolderUpload(
         return new ServiceException($"{why} {NothingUploaded}{whatNow}");
     }
 
-    private async Task UploadAllAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    private async Task UploadAllAsync(Action<string> doing, Action<FolderProgress> howFar, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var name = asked.Name;
         _root = await (_opening ??= OpenRootAsync()).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -352,7 +353,7 @@ internal sealed class FolderUpload(
         asked.Begun = true;
         _canResume = true;
         await MakeFoldersAsync(folders, doing, cancellationToken).ConfigureAwait(false);
-        await UploadFilesAsync(folders, doing, progress, cancellationToken).ConfigureAwait(false);
+        await UploadFilesAsync(folders, howFar, progress, cancellationToken).ConfigureAwait(false);
 
         if (_filesNotUp.Count > 0 || _foldersNotUp.Count > 0)
         {
@@ -655,7 +656,7 @@ internal sealed class FolderUpload(
 
     private static string PathBelow(LocalFolder folder) => folder.Parent is null ? string.Empty : folder.Relative;
 
-    private async Task UploadFilesAsync(List<LocalFolder> folders, Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    private async Task UploadFilesAsync(List<LocalFolder> folders, Action<FolderProgress> howFar, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var files = new List<LocalFile>();
         foreach (var folder in folders)
@@ -671,6 +672,7 @@ internal sealed class FolderUpload(
         }
 
         var weight = Math.Max(1, files.Aggregate(0d, (sum, f) => sum + Weight(f)));
+        var meter = new FolderMeter(_files, (long)files.Sum(f => (double)f.Size), TimeProvider.System);
         var sent = 0d;
         void Sent(double more)
         {
@@ -684,7 +686,7 @@ internal sealed class FolderUpload(
             SayHowFar();
         }
 
-        void SayHowFar() => Say(doing, () => $"{Volatile.Read(ref _uploaded) + Volatile.Read(ref _there):N0} of {_files:N0} files are on your Drive");
+        void SayHowFar() => Say(howFar, meter.Now);
 
         _inARow = 0;
         var next = -1;
@@ -694,7 +696,8 @@ internal sealed class FolderUpload(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var file = files[index];
-                var part = new Part(this, Weight(file), Sent);
+                var measured = meter.Begin(file.Name, file.Size);
+                var part = new Part(this, Weight(file), measured, Sent, SayHowFar);
                 try
                 {
                     SayHowFar();
@@ -719,10 +722,12 @@ internal sealed class FolderUpload(
                         Interlocked.Increment(ref _uploaded);
                     }
 
+                    measured.Done();
                     Volatile.Write(ref _inARow, 0);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
+                    measured.LeftOut();
                     var why = Why(ex);
                     lock (_gate)
                     {
@@ -745,7 +750,35 @@ internal sealed class FolderUpload(
             }
         }
 
-        await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
+        // Said once a second too, whether or not anything moves: a speed that is no more must not stay on the line.
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var saying = SayEverySecondAsync(SayHowFar, over.Token);
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
+        }
+        finally
+        {
+            await over.CancelAsync().ConfigureAwait(false);
+            await saying.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Says how far a transfer is, once a second, until it is over.</summary>
+    internal static async Task SayEverySecondAsync(Action say, CancellationToken over)
+    {
+        using var second = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await second.WaitForNextTickAsync(over).ConfigureAwait(false))
+            {
+                say();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Over.
+        }
     }
 
     /// <summary>A file's share of the progress: its size, and something for being a file, so that many small ones show too.</summary>
@@ -957,7 +990,7 @@ internal sealed class FolderUpload(
     }
 
     /// <summary>One file's progress: its part of the whole, and the sign that it moved. The reading for its checksum counts as moving, not as sent.</summary>
-    private sealed class Part(FolderUpload whole, double weight, Action<double> sent) : IFileProgress
+    private sealed class Part(FolderUpload whole, double weight, FolderMeter.File measured, Action<double> sent, Action said) : IFileProgress
     {
         private readonly Lock _part = new();
         private bool _checking;
@@ -969,18 +1002,25 @@ internal sealed class FolderUpload(
             {
                 _checking = checking;
             }
+
+            measured.Start(checking);
         }
 
         public void Report(double value)
         {
+            measured.Report(value);
+            bool checking;
             lock (_part)
             {
-                if (_checking)
-                {
-                    Interlocked.Increment(ref whole._checked);
+                checking = _checking;
+            }
 
-                    return;
-                }
+            if (checking)
+            {
+                Interlocked.Increment(ref whole._checked);
+                said();
+
+                return;
             }
 
             if (value > 0)
@@ -1013,7 +1053,7 @@ internal sealed class FolderUpload(
     private void UploadMovedOn() => uploadMoved();
 
     /// <summary>Says what is being done, a few times a second at most: each saying of it sends the app the state.</summary>
-    private void Say(Action<string> doing, Func<string> what)
+    private void Say<T>(Action<T> doing, Func<T> what)
     {
         var now = Environment.TickCount64;
         var said = Interlocked.Read(ref _said);

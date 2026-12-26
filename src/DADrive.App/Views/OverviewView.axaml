@@ -70,6 +70,8 @@
                   <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                     <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="small muted" Text="{Binding FileWhat, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding FileWhat, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                     <TextBlock Classes="small muted" Text="{Binding Route, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis"
                                ToolTip.Tip="{Binding Route, Converter={x:Static services:DisplayText.Converter}}"
                                IsVisible="{Binding Route, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />

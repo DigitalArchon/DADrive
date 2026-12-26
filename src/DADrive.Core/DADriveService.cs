@@ -2505,7 +2505,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             async (progress, ct) =>
             {
                 var line = await started.Task.ConfigureAwait(false);
-                await folder.RunAsync(doing => UpdateTransfer(line, t => t.Status == ActivityStatus.InProgress ? t with { Doing = doing } : t), progress, ct).ConfigureAwait(false);
+                await folder.RunAsync(
+                    doing => UpdateTransfer(line, t => t.Status == ActivityStatus.InProgress ? t with { Doing = doing } : t),
+                    howFar => UpdateTransfer(line, t => t.Status == ActivityStatus.InProgress ? t with { Doing = null, Folder = howFar } : t),
+                    progress,
+                    ct).ConfigureAwait(false);
             },
             () => folder.StoppedNote,
             canResume: () => folder.CanResume,
@@ -2640,6 +2644,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _folderDownloads[transfer] = (id, name, localFolder, place);
         }
+
+        download.HowFar = howFar => UpdateTransfer(transfer, t => t.Status == ActivityStatus.InProgress ? t with { Folder = howFar } : t);
 
         // Its folder, said to be left behind, removed after all: the line says so, and offers no Resume. Removed before
         // the line was said, the line is said so to begin with (asItIsNow, above).
@@ -3644,7 +3650,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             if ((transfer ?? line?.Last) is { } before)
             {
                 var changed = change(before);
-                if (IsOver(changed)) changed = changed with { Pause = PauseState.Unavailable, Doing = null };
+                if (IsOver(changed)) changed = changed with { Pause = PauseState.Unavailable, Doing = null, Folder = null };
                 if (listed) _transfers[id] = changed;
                 ended = IsOver(changed) && !IsOver(before);
                 line?.Update(changed);

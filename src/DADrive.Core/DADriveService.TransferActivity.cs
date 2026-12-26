@@ -64,7 +64,7 @@ public sealed partial class DADriveService
             Last.Error,
             _updatedUtc,
             NewVersion: activity.NewVersion,
-            Transfer: new ActivityTransferInfo(activity.Here, activity.There ?? PlaceText(activity.Place), Said()));
+            Transfer: new ActivityTransferInfo(activity.Here, activity.There ?? PlaceText(activity.Place), Said(), Last.Status == ActivityStatus.InProgress ? Last.File : null, Last.Folder));
 
         private string? Said() => Last.Status switch
         {

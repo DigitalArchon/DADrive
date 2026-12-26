@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.Core.Backend;
+
+/// <summary>
+/// How far the transfer of a folder is, for its line: the files done and how much of them, how fast it goes now, and how
+/// far the largest file on its way is. The line counted whole files alone, so that it stood still for as long as one of
+/// 20 GB went up (the owner, 26 December 2026).
+/// </summary>
+internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock)
+{
+    /// <summary>
+    /// How far back the speed looks. Of the whole transfer it would say little of now: hundreds of small files, or a large
+    /// one read for its checksum, come before the part that is waited for. Shorter, it would jump: content goes in blocks
+    /// of 4 MiB, one every several seconds on a slow line.
+    /// </summary>
+    internal static readonly TimeSpan SpeedOver = TimeSpan.FromSeconds(20);
+
+    /// <summary>Before this long of sending, no speed is said: the first block says nothing yet.</summary>
+    internal static readonly TimeSpan SpeedAfter = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan SampleEvery = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>A smaller file is through before its name could be read.</summary>
+    internal const long NamedFrom = 4 * 1024 * 1024;
+
+    private readonly Lock _gate = new();
+    private readonly List<File> _onTheirWay = [];
+    private readonly Queue<(long At, double Bytes)> _samples = new();
+    private long _lastSample;
+    private long _lastMove;
+    private long _total = totalBytes;
+    private long _settled;
+    private double _moved;
+    private int _done;
+
+    /// <summary>One file on its way: one of those done, or not, when it is over.</summary>
+    internal sealed class File(FolderMeter whole, string name, long size)
+    {
+        internal string Name { get; } = name;
+
+        internal long Size { get; } = size;
+
+        internal bool Checking { get; set; }
+
+        internal bool Moving { get; set; }
+
+        internal double Reached { get; set; }
+
+        internal double Checked { get; set; }
+
+        /// <summary>It is read from its start: to be known by its content, or to be transferred.</summary>
+        public void Start(bool checking)
+        {
+            lock (whole._gate)
+            {
+                Checking = checking;
+                Checked = 0;
+            }
+        }
+
+        /// <summary>How far it is, of what it does now (0 to 1).</summary>
+        public void Report(double value)
+        {
+            if (!double.IsFinite(value))
+            {
+                return;
+            }
+
+            value = Math.Clamp(value, 0, 1);
+            lock (whole._gate)
+            {
+                if (Checking)
+                {
+                    Checked = Math.Max(Checked, value);
+                }
+                else if (value > Reached)
+                {
+                    whole.Move(this, (value - Reached) * Size);
+                    Reached = value;
+                }
+            }
+        }
+
+        /// <summary>It is there.</summary>
+        public void Done() => whole.End(this, done: true, leftOut: false);
+
+        /// <summary>It is not, and will not be: what is left to do is less by all of it.</summary>
+        public void LeftOut() => whole.End(this, done: false, leftOut: true);
+
+        /// <summary>It is not, but may be tried again.</summary>
+        public void Failed() => whole.End(this, done: false, leftOut: false);
+    }
+
+    public File Begin(string name, long size)
+    {
+        var file = new File(this, name, Math.Max(0, size));
+        lock (_gate)
+        {
+            _onTheirWay.Add(file);
+        }
+
+        return file;
+    }
+
+    /// <summary>How far it is now.</summary>
+    public FolderProgress Now()
+    {
+        lock (_gate)
+        {
+            var done = _settled + (long)Math.Round(_onTheirWay.Sum(f => f.Reached * f.Size));
+            var largest = _onTheirWay.Where(f => f.Size > NamedFrom).MaxBy(f => f.Size);
+
+            return new FolderProgress(
+                _done,
+                files,
+                Math.Min(done, _total),
+                _total,
+                Speed(),
+                largest is null ? null : new FileOnItsWay(largest.Name, (long)Math.Round((largest.Checking ? largest.Checked : largest.Reached) * largest.Size), largest.Size, largest.Checking));
+        }
+    }
+
+    private void Move(File file, double bytes)
+    {
+        var now = clock.GetTimestamp();
+        var idle = !_onTheirWay.Any(f => f.Moving) && (_samples.Count == 0 || clock.GetElapsedTime(_lastSample, now) >= SpeedAfter);
+        file.Moving = true;
+        _moved += bytes;
+        _lastMove = now;
+        if (idle)
+        {
+            // Nothing was being sent until now, while files were read or compared: that time says nothing of the speed. Nor
+            // does this first block, whose sending began before it was told of. (Between small files there is no such while.)
+            _samples.Clear();
+            _samples.Enqueue((now, _moved));
+            _lastSample = now;
+        }
+        else if (clock.GetElapsedTime(_lastSample, now) >= SampleEvery)
+        {
+            _samples.Enqueue((now, _moved));
+            _lastSample = now;
+        }
+    }
+
+    /// <summary>Bytes a second over the last while; 0 where that cannot be said, or nothing moved.</summary>
+    private long Speed()
+    {
+        var now = clock.GetTimestamp();
+
+        // The last one from before that while is where it begins.
+        while (_samples.Count > 1 && clock.GetElapsedTime(_samples.ElementAt(1).At, now) >= SpeedOver)
+        {
+            _samples.Dequeue();
+        }
+
+        if (!_samples.TryPeek(out var from) || clock.GetElapsedTime(from.At, now) is var over && over < SpeedAfter)
+        {
+            return 0;
+        }
+
+        // What moved just after the last sample is in none, and would be a speed for ever, less by the second.
+        if (clock.GetElapsedTime(_lastMove, now) >= SpeedOver)
+        {
+            return 0;
+        }
+
+        return (long)((_moved - from.Bytes) / over.TotalSeconds);
+    }
+
+    private void End(File file, bool done, bool leftOut)
+    {
+        lock (_gate)
+        {
+            if (!_onTheirWay.Remove(file))
+            {
+                return;
+            }
+
+            if (done)
+            {
+                _done++;
+                _settled += file.Size;
+            }
+            else if (leftOut)
+            {
+                _total -= file.Size;
+            }
+        }
+    }
+}

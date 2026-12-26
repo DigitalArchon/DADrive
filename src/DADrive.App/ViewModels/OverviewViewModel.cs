@@ -31,7 +31,10 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
         _ => "SyncIcon",
     };
 
-    public string What { get; } = WhatOf(info) + (info is { IsFolder: false, Size: > 0 } && info.Direction is TransferDirection.Upload or TransferDirection.Download
+    /// <summary>For a folder under way from the Drive page: how far the large file in it is. Else empty.</summary>
+    public string FileWhat { get; } = info.Status == ActivityStatus.InProgress ? TransferText.FileOf(info.Direction, info.Transfer?.Folder) : string.Empty;
+
+    public string What { get; } = WhatOf(info) + (info is { IsFolder: false, Size: > 0 } && info.Transfer?.File is null && info.Direction is TransferDirection.Upload or TransferDirection.Download
         ? " · " + Desktop.Bytes(info.Size)
         : string.Empty);
 
@@ -78,6 +81,8 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
         (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
         (_, ActivityStatus.Cancelled) when info.Transfer is not null => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
         _ when info.Transfer?.Said is { Length: > 0 } said => said,
+        (_, ActivityStatus.InProgress) when info.Transfer?.File is { TotalBytes: >= TransferText.SaidFrom } file => TransferText.File(info.Direction, info.Progress, file),
+        (_, ActivityStatus.InProgress) when info.Transfer?.Folder is { } folder => TransferText.Folder(info.Direction, folder),
         (TransferDirection.Upload, ActivityStatus.Done) when info is { Transfer: not null, NewVersion: false } => "Uploaded",
         (TransferDirection.Download, ActivityStatus.Done) when info is { Transfer: not null, NewVersion: false } => "Downloaded",
         (TransferDirection.Matched, _) => "Already on the Drive and the same: nothing sent",

@@ -80,6 +80,7 @@ public sealed class FolderUploadTests : FolderUploadTestBase
             (ActivityStatus.Done, "Holiday 2026", TransferDirection.Upload, 1d, null, "Uploaded 4 files. 3 links or special files were left out"),
             (done.Status, done.Name, done.Direction, done.Progress, done.Error, done.Outcome));
         Assert.Null(done.Doing);
+        Assert.Null(done.Folder);
 
         var up = await NamedAsync(a, a.DriveRoot(), "Holiday 2026");
         Assert.True(up.IsFolder);
@@ -145,7 +146,7 @@ public sealed class FolderUploadTests : FolderUploadTestBase
         A.Proton.HoldAnswer = request => MakesAFile(request) && Interlocked.Increment(ref made) > 3 ? release.Task : null;
         var upload = a.StartUploadFolder(source, a.DriveRoot());
         await A.WaitUntilAsync(async () => (await a.ListDriveAsync(a.DriveRoot(), Ct)).FirstOrDefault(i => i.Name == "Films") is { } films && (await a.ListDriveAsync(films.Id, Ct)).Count == 3 && Volatile.Read(ref made) > 3, "three files up, and more on their way");
-        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == upload).Doing is not null, "the line saying how far it is");
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == upload).Folder is { Done: 3, Files: 8 }, "the line saying how far it is");
 
         a.CancelTransfer(upload);
         Assert.Equal(ActivityStatus.Cancelled, a.GetState().Transfers.Single(t => t.Id == upload).Status);

@@ -26,6 +26,10 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>How long a file whose content has all come is given to reach the disk: twelve times the stall limit (an hour).</summary>
     private TimeSpan FinishLimit => _downloadStallLimit * 12;
     private readonly Lock _slotsGate = new();
+
+    /// <summary>Told once a second how far it is, once its files are coming, for its line.</summary>
+    internal Action<DADrive.Ipc.FolderProgress>? HowFar { get; set; }
+
     private int _slotsHeld;
     private bool _letGo;
 
@@ -1160,6 +1164,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private async Task<Failed> FetchAsync(Plan plan, string working, OwnFolder own, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
+        var measure = new FolderMeter(plan.Files.Count, plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(0, f.Size))), TimeProvider.System);
         var failed = new List<(PlannedFile File, string Why)>();
         var noPlace = new List<(PlannedFile File, string Why)>();
         var files = plan.Files;
@@ -1191,6 +1196,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             stalled.CancelAfter(_downloadStallLimit);
             var countedByDownload = false;
+            var measured = measure.Begin(Path.GetFileName(file.Relative), file.Size);
             try
             {
                 try
@@ -1232,7 +1238,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                             Interlocked.Increment(ref _arrived);
                         }
 
-                        var watch = new StallWatch(part, stalled, _downloadStallLimit, FinishLimit);
+                        var watch = new StallWatch(new Both(part, measured), stalled, _downloadStallLimit, FinishLimit);
                         var (folder, local) = PlaceToWrite(own, file);
                         Task running;
                         try
@@ -1267,6 +1273,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 }
 
                 part.Report(1);
+                measured.Done();
                 if (!countedByDownload)
                 {
                     Interlocked.Increment(ref _arrived);
@@ -1282,6 +1289,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 // written through is missing, which is said once the whole download is there. Taken for a failure, it
                 // was asked for again, and failed on its own name.
                 part.Report(1);
+                measured.Done();
                 Interlocked.Increment(ref _notWrittenThrough);
                 Volatile.Write(ref inARow, 0);
 
@@ -1291,6 +1299,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 // Done with, as far as there is anything to fetch: the Drive answered.
                 part.Report(1);
+                measured.LeftOut();
                 lock (_notToBeHad)
                 {
                     _notToBeHad.Add((file.Relative, ex.Message));
@@ -1320,6 +1329,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
             finally
             {
+                // Not there, and not left out for good: it may be tried once more.
+                measured.Failed();
                 GiveSlotBack();
             }
         }
@@ -1357,6 +1368,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         Failed FailuresSoFar() => new([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var saying = FolderUpload.SayEverySecondAsync(() => HowFar?.Invoke(measure.Now()), over.Token);
         try
         {
             await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
@@ -1379,6 +1392,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // Stop interrupts this pass, but completed failures still belong in the report.
             Volatile.Write(ref _notFetched, FailuresSoFar().Files);
             throw;
+        }
+        finally
+        {
+            await over.CancelAsync().ConfigureAwait(false);
+            await saying.ConfigureAwait(false);
         }
 
         var result = FailuresSoFar();
@@ -1842,6 +1860,16 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
 
             inner.Report(value);
+        }
+    }
+
+    /// <summary>A file's progress, for the whole's bar and for what its line says.</summary>
+    private sealed class Both(IProgress<double> part, FolderMeter.File measured) : IProgress<double>
+    {
+        public void Report(double value)
+        {
+            measured.Report(value);
+            part.Report(value);
         }
     }
 

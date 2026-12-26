@@ -271,7 +271,9 @@ public sealed record ActivityInfo(
 /// <param name="Here">The folder of this computer it is from or goes into, in full; null where there is none to name.</param>
 /// <param name="There">Where on the Drive, or elsewhere, the other end is, in words for the user.</param>
 /// <param name="Said">What it is doing, or what came of it, where it says so itself: said in place of "Uploading" or "Uploaded".</param>
-public sealed record ActivityTransferInfo(string? Here, string There, string? Said = null);
+/// <param name="File">How far it is, for one file under way.</param>
+/// <param name="Folder">How far it is, for a folder under way.</param>
+public sealed record ActivityTransferInfo(string? Here, string There, string? Said = null, FileProgress? File = null, FolderProgress? Folder = null);
 
 /// <param name="FolderId">The sync folder it is in; 0 where not known (held before this was kept).</param>
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc, int FolderId = 0);
@@ -395,7 +397,18 @@ public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, 
 /// <param name="CanResume">A folder download that did not all arrive, and kept what it brought, or a folder upload that did not all go up: it can be started again from there.</param>
 /// <param name="Outcome">What a transfer that ended well found, where it was started to find something out (a comparison of originals): said in place of "Downloaded".</param>
 /// <param name="Doing">What a transfer under way is doing, or how far it is, where it says so itself (a folder upload): said in place of "Uploading…".</param>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable, string? Outcome = null, string? Doing = null);
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false, FileProgress? File = null, PauseState Pause = PauseState.Unavailable, string? Outcome = null, string? Doing = null, FolderProgress? Folder = null);
+
+/// <summary>How far the transfer of a folder is, once its files are on their way.</summary>
+/// <param name="Done">How many of its files are where they go, those found to be there already included.</param>
+/// <param name="DoneBytes">How much of them is, what there is of those on their way included.</param>
+/// <param name="TotalBytes">How much there is of all of them, but for those left out by now.</param>
+/// <param name="BytesPerSecond">How fast it goes now (over the last seconds, not since it began); 0 where that cannot be said.</param>
+/// <param name="File">The largest of the files on their way, if it is large enough to be waited for.</param>
+public sealed record FolderProgress(int Done, int Files, long DoneBytes, long TotalBytes, long BytesPerSecond, FileOnItsWay? File = null);
+
+/// <param name="Checking">It is being read, to be known by its content, and not transferred yet.</param>
+public sealed record FileOnItsWay(string Name, long DoneBytes, long TotalBytes, bool Checking);
 
 /// <summary>
 /// Where a transfer that can be paused stands. <see cref="Resuming"/>: the user resumed it, and it waits for one of the

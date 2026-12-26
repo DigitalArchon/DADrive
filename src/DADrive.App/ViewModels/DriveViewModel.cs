@@ -195,6 +195,10 @@ public sealed partial class TransferItemViewModel : ObservableObject
     [ObservableProperty]
     public partial string What { get; private set; } = string.Empty;
 
+    /// <summary>For a folder: how far the large file on its way is, which the count of its files does not say. Else empty.</summary>
+    [ObservableProperty]
+    public partial string FileWhat { get; private set; } = string.Empty;
+
     [ObservableProperty]
     public partial double Progress { get; private set; }
 
@@ -244,19 +248,6 @@ public sealed partial class TransferItemViewModel : ObservableObject
         _ => null,
     };
 
-    private static string DescribeFile(TransferInfo info, FileProgress file)
-    {
-        var uploading = info.Direction == TransferDirection.Upload;
-        if (info.Progress >= 1 && !file.Checking) return uploading ? "Finishing upload…" : "Saving to disk…";
-        var action = file.Checking ? "Checking" : uploading ? "Uploading" : "Downloading";
-        var done = (long)(info.Progress * file.TotalBytes);
-        var status = $"{action} {Desktop.Bytes(done)} of {Desktop.Bytes(file.TotalBytes)}";
-        if (file.BytesPerSecond <= 0) return status;
-        var seconds = (file.TotalBytes - done) / file.BytesPerSecond;
-        var left = seconds >= 3600 ? $"{seconds / 3600} h {seconds / 60 % 60} min" : seconds >= 60 ? $"{seconds / 60} min" : $"{seconds} s";
-        return $"{status} · {Desktop.Bytes(file.BytesPerSecond)}/s" + (seconds > 0 ? $" · ~{left} left" : "");
-    }
-
     /// <summary>Takes in what the service says of the transfer now.</summary>
     internal void Update(TransferInfo info)
     {
@@ -276,10 +267,12 @@ public sealed partial class TransferItemViewModel : ObservableObject
             _ when info.Pause == PauseState.Pausing => "Pausing…",
             _ when info.Pause == PauseState.Paused => $"Paused at {info.Progress:P0}",
             _ when info.Pause == PauseState.Resuming => $"Paused at {info.Progress:P0}: goes on as soon as another transfer ends",
-            _ when info.File is { TotalBytes: >= 262144 } file => DescribeFile(info, file),
+            _ when info.File is { TotalBytes: >= TransferText.SaidFrom } file => TransferText.File(info.Direction, info.Progress, file),
+            _ when info.Folder is { } folder => TransferText.Folder(info.Direction, folder),
             _ when info.Doing is { Length: > 0 } doing => doing,
             _ => info.Direction switch { TransferDirection.Upload => "Uploading…", TransferDirection.Other => "Reading…", _ => "Downloading…" },
         };
+        FileWhat = info.Status == ActivityStatus.InProgress ? TransferText.FileOf(info.Direction, info.Folder) : string.Empty;
         Progress = info.Progress * 100;
         InProgress = info.Status == ActivityStatus.InProgress;
         UpdatePauseButton();

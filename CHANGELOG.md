@@ -15,6 +15,9 @@ then is listed under it.
   what sync folders did, so a folder uploaded from the Drive page left no trace there. The lines stay when the Drive page's
   own list is cleared. Saving a copy of a private photo is still not shown, nor is anything from an archive with a code of
   its own while its key is not on this computer.
+- A folder being uploaded or downloaded says how much of it is done, how fast it goes and how long it still takes, and
+  how far the large file in it is, on a line of its own. It only counted files, so with one of 20 GB among them it stood
+  at "19 of 20 files" for as long as that one took. The same is shown on the Archive page and in Recent activity.
 
 ## [1.3.0-beta.3] - 2026-12-26
 
