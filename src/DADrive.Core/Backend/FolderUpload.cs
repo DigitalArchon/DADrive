@@ -1006,7 +1006,9 @@ internal sealed class FolderUpload(
         if (missing > 0)
         {
             var first = _filesNotUp.Count > 0 ? $"{(missing == 1 ? string.Empty : "; the first")}: \"{_filesNotUp[0].Relative}\" ({Lower(_filesNotUp[0].Why)})" : string.Empty;
-            said.Add($"{missing:N0} of {Counted(_files, "file")} did not go up{first}.");
+
+            // What went into a folder before that one was renamed or moved is there, and this run has not looked.
+            said.Add($"{missing:N0} of {Counted(_files, "file")} did not go up{(_gone ? ", or went into a folder that is no longer where it was" : string.Empty)}{first}.");
         }
 
         if (_leftOut > 0)

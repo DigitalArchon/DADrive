@@ -352,7 +352,7 @@ public sealed class FolderUploadResumeTests : FolderUploadTestBase
         var gone = await EndedAsync(A, a, a.ResumeTransfer(failed.Id));
         Assert.Equal((ActivityStatus.Failed, true), (gone.Status, gone.CanResume));
         Assert.Equal(
-            "2 folders did not go up, or not whole; the first: \"Team\" (its folder on your Drive was renamed, moved or deleted). 2 of 3 files did not go up; the first: \"Team/notes.txt\" (its folder on your Drive was renamed, moved or deleted). Put back what is not where it was and press Resume, or upload the folder again.",
+            "2 folders did not go up, or not whole; the first: \"Team\" (its folder on your Drive was renamed, moved or deleted). 2 of 3 files did not go up, or went into a folder that is no longer where it was; the first: \"Team/notes.txt\" (its folder on your Drive was renamed, moved or deleted). Put back what is not where it was and press Resume, or upload the folder again.",
             gone.Error);
         Assert.Equal(["Old team", "Other"], (await a.ListDriveAsync(reports, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
 
