@@ -189,7 +189,17 @@ internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, Ti
         }
 
         // What moved just after the last sample is in none, and would be a speed for ever, less by the second.
-        if (clock.GetElapsedTime(_lastMove, now) >= SpeedOver)
+        // Longer than it has been between two steps, that is: Proton's client sends six blocks of 4 MiB at a time, which
+        // on a line of 0.6 MB/s is one step in 40 seconds, and the speed went and came with each.
+        var pause = TimeSpan.Zero;
+        var before = from.At;
+        foreach (var (at, _) in _samples)
+        {
+            pause = TimeSpan.FromTicks(Math.Max(pause.Ticks, clock.GetElapsedTime(before, at).Ticks));
+            before = at;
+        }
+
+        if (clock.GetElapsedTime(_lastMove, now) >= (pause * 2 > SpeedOver ? pause * 2 : SpeedOver))
         {
             return 0;
         }

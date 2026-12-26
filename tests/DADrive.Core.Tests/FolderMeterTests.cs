@@ -131,40 +131,47 @@ public sealed class FolderMeterTests
         _clock.Seconds += 30;
         Assert.Equal((0, 325 * Mega), (meter.Now().BytesPerSecond, meter.Now().DoneBytes));
 
-        // The same where the last of it came right behind the one before.
+        // The same where the last of it came right behind the one before (and twice as long after it as the pause there was).
         Send(3, 10);
         _clock.Seconds += 0.1;
         film.Report((sent + 4) / 1024);
         Assert.NotEqual(0, meter.Now().BytesPerSecond);
-        _clock.Seconds += 30;
+        _clock.Seconds += 70;
         Assert.Equal((0, 359 * Mega), (meter.Now().BytesPerSecond, meter.Now().DoneBytes));
     }
 
-    [Fact]
-    public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump()
+    [Theory]
+    [InlineData(16, 0.8)]
+    [InlineData(40, 0.6)]
+    public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump_or_go(int every, double least)
     {
         var meter = new FolderMeter(1, [Giga], _clock);
         var film = meter.Begin("film.mkv", Giga);
         film.Start(checking: false);
 
-        // 16 MiB every 16 seconds, as real Proton counted them: 1 MiB/s, whenever it is asked for.
+        // Many MiB at once and then none for as many seconds, as real Proton counted them: 1 MiB/s, whenever it is asked for.
         var said = new List<long>();
         for (var second = 1; second <= 300; second++)
         {
             _clock.Seconds++;
-            if (second % 16 == 0)
+            if (second % every == 0)
             {
                 film.Report(second / 1024d);
             }
 
-            if (second > 100)
+            // Once there is as much behind it as it looks back over.
+            if (second >= 160)
             {
                 said.Add(meter.Now().BytesPerSecond);
             }
         }
 
-        Assert.InRange(said.Min(), 0.8 * Mega, Mega);
+        Assert.InRange(said.Min(), least * Mega, Mega);
         Assert.InRange(said.Max(), Mega, 1.2 * Mega);
+
+        // And none when nothing comes any more.
+        _clock.Seconds += 90;
+        Assert.Equal(0, meter.Now().BytesPerSecond);
     }
 
     [Fact]
