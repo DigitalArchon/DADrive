@@ -13,10 +13,18 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
 {
     /// <summary>
     /// How far back the speed looks. Of the whole transfer it would say little of now: hundreds of small files, or a large
-    /// one read for its checksum, come before the part that is waited for. Shorter, it would jump: content goes in blocks
-    /// of 4 MiB, one every several seconds on a slow line.
+    /// one read for its checksum, come before the part that is waited for.
     /// </summary>
     internal static readonly TimeSpan SpeedOver = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// How far back at most, where fewer than <see cref="SpeedFrom"/> steps were told of in <see cref="SpeedOver"/>: on a
+    /// slow line content is counted in steps of several blocks of 4 MiB at once, seconds apart, and over 20 seconds the
+    /// speed jumped between half and the whole of what it was (seen with real Proton at 1 MB/s).
+    /// </summary>
+    internal static readonly TimeSpan SpeedOverAtMost = TimeSpan.FromSeconds(90);
+
+    internal const int SpeedFrom = 12;
 
     /// <summary>Before this long of sending, no speed is said: the first block says nothing yet.</summary>
     internal static readonly TimeSpan SpeedAfter = TimeSpan.FromSeconds(2);
@@ -151,7 +159,7 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
         var now = clock.GetTimestamp();
 
         // The last one from before that while is where it begins.
-        while (_samples.Count > 1 && clock.GetElapsedTime(_samples.ElementAt(1).At, now) >= SpeedOver)
+        while (_samples.Count > 1 && clock.GetElapsedTime(_samples.ElementAt(1).At, now) >= (_samples.Count > SpeedFrom ? SpeedOver : SpeedOverAtMost))
         {
             _samples.Dequeue();
         }

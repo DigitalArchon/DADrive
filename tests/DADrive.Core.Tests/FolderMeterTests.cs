@@ -95,6 +95,33 @@ public sealed class FolderMeterTests
     }
 
     [Fact]
+    public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump()
+    {
+        var meter = new FolderMeter(1, Giga, _clock);
+        var film = meter.Begin("film.mkv", Giga);
+        film.Start(checking: false);
+
+        // 16 MiB every 16 seconds, as real Proton counted them: 1 MiB/s, whenever it is asked for.
+        var said = new List<long>();
+        for (var second = 1; second <= 300; second++)
+        {
+            _clock.Seconds++;
+            if (second % 16 == 0)
+            {
+                film.Report(second / 1024d);
+            }
+
+            if (second > 100)
+            {
+                said.Add(meter.Now().BytesPerSecond);
+            }
+        }
+
+        Assert.InRange(said.Min(), 0.8 * Mega, Mega);
+        Assert.InRange(said.Max(), Mega, 1.2 * Mega);
+    }
+
+    [Fact]
     public void Many_small_files_have_a_speed_together_and_none_of_them_is_named()
     {
         var meter = new FolderMeter(1000, 1000 * Mega, _clock);
