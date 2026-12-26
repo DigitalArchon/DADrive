@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.3.0-beta.3] - 2026-12-26
+
+A folder can be uploaded from the Drive page, and three older faults around uploads, held changes and folders that are
+gone from your Drive are fixed. It ships Microsoft's security release of .NET. Nothing about how DA Drive keeps your
+files has changed: computers on any 1.3.0 beta sync the same account side by side. Proton is told
+`external-drive-dadrive@1.3.0-beta+3`.
+
 ### Added
 
 - **Upload a folder from the Drive page.** **Upload a folder…**, beside **Upload…**, copies a folder of this computer
