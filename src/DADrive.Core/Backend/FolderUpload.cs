@@ -199,11 +199,11 @@ internal sealed class FolderUpload(
     /// <summary>The opening of the folder of this computer, begun as the upload was asked for; null before.</summary>
     private Task<SafeFd>? _opening;
 
-    /// <summary>The folder of this computer, open for as long as this run goes on.</summary>
+    /// <summary>
+    /// The folder of this computer, open for as long as this run goes on. What was let go of may still be at a step of its
+    /// own in it (<see cref="LinuxFs.OpenDirectoryBelow(SafeFd, IEnumerable{string})"/>): it closes when that is over.
+    /// </summary>
     private SafeFd? _root;
-
-    /// <summary>Something that uses <see cref="_root"/> was let go of while it still ran: the folder is not closed under it.</summary>
-    private volatile bool _letGo;
 
     /// <summary>
     /// Whether another run may get further. One resumed says so from the start: a run that fails before it has got
@@ -290,10 +290,7 @@ internal sealed class FolderUpload(
         }
         finally
         {
-            if (!_letGo)
-            {
-                Close();
-            }
+            Close();
         }
     }
 
@@ -429,6 +426,7 @@ internal sealed class FolderUpload(
         var items = 0;
         for (var at = 0; at < all.Count; at++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var folder = all[at];
             try
             {
@@ -977,11 +975,6 @@ internal sealed class FolderUpload(
 
         void LetGo()
         {
-            if (!running.IsCompleted)
-            {
-                _letGo = true;
-            }
-
             // What it opened, if it ever does, is closed again.
             _ = running.ContinueWith(
                 static done =>

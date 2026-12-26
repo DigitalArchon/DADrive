@@ -154,14 +154,15 @@ public sealed class FolderUploadQueueTests : FolderUploadTestBase
         try
         {
             var began = Stopwatch.StartNew();
-            var stopped = a.StartUploadFolder(source, a.DriveRoot());
+            var stopped = a.StartUploadFolder(Source("Stopped", ("one.txt", "one")), a.DriveRoot());
             Assert.InRange(began.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(8));
             var slow = a.StartUploadFolder(source, a.DriveRoot());
             a.CancelTransfer(stopped);
             await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == stopped).Status == ActivityStatus.Cancelled, "the upload stopped");
             Assert.Empty(opened);
 
-            // It answers after all, in time for the one that was not stopped. What was opened for the other is closed.
+            // It answers after all, in time for the one that was not stopped. What was opened for the other is closed,
+            // also where that one has only now taken notice of the stop, and got as far as looking through its folder.
             answers.Set();
             var done = await EndedAsync(A, a, slow);
             Assert.True(done.Status == ActivityStatus.Done, done.Error);
@@ -171,6 +172,52 @@ public sealed class FolderUploadQueueTests : FolderUploadTestBase
         {
             answers.Set();
         }
+    }
+
+    /// <summary>
+    /// Stopped while the folder is looked through, the look is let go of, not waited for: the folder is closed all the
+    /// same. It stayed open until the garbage collector came by, and a USB stick could not be ejected until then.
+    /// </summary>
+    [Fact]
+    public async Task One_stopped_while_its_folder_is_looked_through_lets_go_of_the_folder_too()
+    {
+        using var looks = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        SafeFd? opened = null;
+        var minute = TimeSpan.FromMinutes(1);
+        var upload = new FolderUpload(
+            new FolderUpload.Asked(Source("Trip", ("one.txt", "one")), "Trip", "the top"),
+            null!,
+            (_, _, _) => throw new InvalidOperationException("Nothing is made on the Drive."),
+            (_, _, _, _, _) => throw new InvalidOperationException("Nothing goes up."),
+            _ => { },
+            () => 0,
+            () => { },
+            new FolderUpload.Limits(minute, minute, minute),
+            path => opened = FolderUpload.OpenFolder(path));
+        upload.Open(minute);
+        using var stop = new CancellationTokenSource();
+        var running = upload.RunAsync(
+            _ =>
+            {
+                looks.Set();
+                goOn.Wait(minute);
+            },
+            _ => { },
+            new Progress<double>(),
+            stop.Token);
+        try
+        {
+            Assert.True(await Task.Run(() => looks.Wait(minute), Ct));
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(minute, Ct));
+        }
+        finally
+        {
+            goOn.Set();
+        }
+
+        await A.WaitUntilAsync(() => opened!.IsClosed, "the folder let go of");
     }
 
     [Theory]

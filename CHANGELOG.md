@@ -32,6 +32,8 @@ has changed: computers on any 1.3.0 beta sync the same account side by side. Pro
   how far the large file in it is, on a line of its own. It only counted files, so with one of 20 GB among them it stood
   at "19 of 20 files" for as long as that one took. The same is shown on the Archive page and in Recent activity, and
   for a folder downloaded from a public link.
+- A folder upload stopped while its folder was still being looked through, or that gave up on a disk that did not answer,
+  kept that folder open for some time after. A USB stick it was on could not be ejected meanwhile ("target is busy").
 - The list of uploads and downloads of one Proton account was still shown on the Drive page after another account signed
   in, where the first one's session had ended by itself (signed out elsewhere, say) and nothing was set up on the
   computer. It is cleared when another account signs in.

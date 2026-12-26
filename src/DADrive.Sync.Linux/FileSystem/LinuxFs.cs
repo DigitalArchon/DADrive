@@ -130,15 +130,19 @@ internal static unsafe class LinuxFs
 
     /// <summary>
     /// Opens a handle on a folder below one that is open, by the names on the way down, never through a symbolic link:
-    /// whatever has happened to the open folder's own path since, this goes down from that very folder.
+    /// whatever has happened to the open folder's own path since, this goes down from that very folder. That one may be
+    /// closed meanwhile, by whoever let go of this: it is held until this is done with it.
     /// </summary>
-    /// <exception cref="LinuxIoException">A link on the way, a name that is none (<see cref="Libc.EINVAL"/>), or not there.</exception>
+    /// <exception cref="LinuxIoException">A link on the way, a name that is none (<see cref="Libc.EINVAL"/>), not there, or the open folder is closed (<see cref="Libc.EBADF"/>).</exception>
     public static SafeFd OpenDirectoryBelow(SafeFd root, IEnumerable<string> names)
     {
         const int step = Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
         SafeFd? current = null;
+        var held = false;
         try
         {
+            // Not whatever has that descriptor's number by now.
+            root.DangerousAddRef(ref held);
             foreach (var name in names)
             {
                 if (name is "" or "." or ".." || name.Contains('/', StringComparison.Ordinal))
@@ -153,6 +157,10 @@ internal static unsafe class LinuxFs
 
             return current ?? Open(root.Value, ".", step, "open");
         }
+        catch (ObjectDisposedException) when (!held)
+        {
+            throw new LinuxIoException(Libc.EBADF, "open");
+        }
         catch
         {
             current?.Dispose();
@@ -160,7 +168,10 @@ internal static unsafe class LinuxFs
         }
         finally
         {
-            GC.KeepAlive(root);
+            if (held)
+            {
+                root.DangerousRelease();
+            }
         }
     }
 
