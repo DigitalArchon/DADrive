@@ -19,15 +19,21 @@ public sealed class FolderMeterTests
     [Fact]
     public void The_large_file_on_its_way_is_named_with_how_far_it_is_and_how_fast_it_goes_now()
     {
-        var meter = new FolderMeter(20, 19 * Mega + 20 * Giga, _clock);
+        const long small = 19 * 20_000;
+        var meter = new FolderMeter(20, [.. Enumerable.Repeat(20_000L, 19), 20 * Giga], _clock);
         for (var i = 0; i < 19; i++)
         {
-            var small = meter.Begin($"small {i}.txt", Mega);
-            small.Start(checking: false);
-            small.Report(1);
-            small.Done();
-            _clock.Seconds += 0.1;
+            var file = meter.Begin($"small {i}.txt", 20_000);
+            file.Start(checking: false);
+            _clock.Seconds += 0.5;
+            file.Report(1);
+            file.Done();
+
+            // Their speed is that of asking for places: with 20 GB to come it would have made some 150 hours of it.
+            Assert.True(meter.Now().OfSmallFiles);
         }
+
+        Assert.InRange(meter.Now().BytesPerSecond, 1, 100_000);
 
         // Read for its checksum first, which sends nothing: said as that, and no speed of the reading.
         var film = meter.Begin("film.mkv", 20 * Giga);
@@ -35,7 +41,7 @@ public sealed class FolderMeterTests
         film.Report(0.25);
         _clock.Seconds += 60;
         film.Report(0.5);
-        Assert.Equal(new FolderProgress(19, 20, 19 * Mega, 19 * Mega + 20 * Giga, 0, new FileOnItsWay("film.mkv", 10 * Giga, 20 * Giga, Checking: true)), meter.Now());
+        Assert.Equal(new FolderProgress(19, 20, small, small + 20 * Giga, 0, new FileOnItsWay("film.mkv", 10 * Giga, 20 * Giga, Checking: true), OfSmallFiles: true), meter.Now());
 
         // Then sent, 40 MiB every 4 seconds: 10 MiB/s, whatever the minute of reading and the small files before it took.
         _clock.Seconds += 60;
@@ -46,22 +52,62 @@ public sealed class FolderMeterTests
             _clock.Seconds += 4;
             film.Report(block * 40d / (20 * 1024));
             Assert.InRange(meter.Now().BytesPerSecond, block == 1 ? 0 : 10 * Mega - 1, block == 1 ? 0 : 10 * Mega + 1);
+            Assert.False(meter.Now().OfSmallFiles);
         }
 
         var now = meter.Now();
-        Assert.Equal((19, 20, 19 * Mega + 2560 * Mega), (now.Done, now.Files, now.DoneBytes));
+        Assert.Equal((19, 20, small + 2560 * Mega), (now.Done, now.Files, now.DoneBytes));
         Assert.Equal(new FileOnItsWay("film.mkv", 2560 * Mega, 20 * Giga, Checking: false), now.File);
 
         film.Report(1);
         film.Done();
         now = meter.Now();
-        Assert.Equal((20, 19 * Mega + 20 * Giga, null), (now.Done, now.DoneBytes, now.File));
+        Assert.Equal((20, small + 20 * Giga, null), (now.Done, now.DoneBytes, now.File));
+    }
+
+    [Fact]
+    public void The_speed_of_the_small_files_just_before_it_is_not_that_of_the_large_one()
+    {
+        var meter = new FolderMeter(101, [.. Enumerable.Repeat(20_000L, 100), Giga], _clock);
+        for (var i = 0; i < 100; i++)
+        {
+            var file = meter.Begin($"{i}.txt", 20_000);
+            _clock.Seconds += 0.5;
+            file.Report(1);
+            file.Done();
+        }
+
+        // Sent from the moment the last of them is there, 10 MiB every second.
+        var film = meter.Begin("film.mkv", Giga);
+        for (var second = 1; second <= 4; second++)
+        {
+            _clock.Seconds++;
+            film.Report(second * 10 / 1024d);
+        }
+
+        Assert.InRange(meter.Now().BytesPerSecond, 10 * Mega - 1, 10 * Mega + 1);
+    }
+
+    [Fact]
+    public void Small_files_say_the_time_left_where_most_of_what_is_left_is_small_or_the_large_one_is_left_out()
+    {
+        var meter = new FolderMeter(1001, [.. Enumerable.Repeat(20_000L, 1000), 5 * Mega], _clock);
+        Assert.False(meter.Now().OfSmallFiles);
+
+        meter = new FolderMeter(1001, [.. Enumerable.Repeat(20_000L, 1000), Giga], _clock);
+        var film = meter.Begin("film.mkv", Giga);
+        Assert.True(meter.Now().OfSmallFiles);
+        film.Failed();
+        Assert.True(meter.Now().OfSmallFiles);
+        film = meter.Begin("film.mkv", Giga);
+        film.LeftOut();
+        Assert.False(meter.Now().OfSmallFiles);
     }
 
     [Fact]
     public void The_speed_is_that_of_now_and_none_when_nothing_moves_any_more()
     {
-        var meter = new FolderMeter(1, Giga, _clock);
+        var meter = new FolderMeter(1, [Giga], _clock);
         var film = meter.Begin("film.mkv", Giga);
         film.Start(checking: false);
         var sent = 0d;
@@ -97,7 +143,7 @@ public sealed class FolderMeterTests
     [Fact]
     public void On_a_slow_line_where_content_is_counted_in_large_steps_the_speed_does_not_jump()
     {
-        var meter = new FolderMeter(1, Giga, _clock);
+        var meter = new FolderMeter(1, [Giga], _clock);
         var film = meter.Begin("film.mkv", Giga);
         film.Start(checking: false);
 
@@ -124,7 +170,7 @@ public sealed class FolderMeterTests
     [Fact]
     public void Many_small_files_have_a_speed_together_and_none_of_them_is_named()
     {
-        var meter = new FolderMeter(1000, 1000 * Mega, _clock);
+        var meter = new FolderMeter(1000, [.. Enumerable.Repeat(Mega, 1000)], _clock);
         for (var i = 0; i < 100; i++)
         {
             var photo = meter.Begin($"{i}.jpg", Mega);
@@ -144,7 +190,7 @@ public sealed class FolderMeterTests
     [Fact]
     public void A_file_left_out_is_no_longer_waited_for_and_one_tried_again_counts_once()
     {
-        var meter = new FolderMeter(3, 30 * Mega, _clock);
+        var meter = new FolderMeter(3, [10 * Mega, 10 * Mega, 10 * Mega], _clock);
         var refused = meter.Begin("refused.bin", 10 * Mega);
         refused.Start(checking: false);
         refused.Report(0.5);
@@ -166,18 +212,44 @@ public sealed class FolderMeterTests
     }
 
     [Fact]
-    public void Of_several_large_files_the_largest_is_the_one_named_and_a_report_out_of_order_takes_nothing_back()
+    public void Of_several_large_files_the_one_that_moves_is_named_and_the_largest_if_several_do()
     {
-        var meter = new FolderMeter(2, 30 * Mega, _clock);
+        var meter = new FolderMeter(3, [10 * Mega, 20 * Mega, 30 * Mega], _clock);
         var one = meter.Begin("one.bin", 10 * Mega);
         var two = meter.Begin("two.bin", 20 * Mega);
-        one.Report(0.5);
+        var three = meter.Begin("three.bin", 30 * Mega);
+
+        // Read for their checksums, one after the other done with it; those done wait for their turn.
+        one.Start(checking: true);
+        two.Start(checking: true);
+        three.Start(checking: true);
+        three.Report(1);
         two.Report(0.5);
+        Assert.Equal(new FileOnItsWay("two.bin", 10 * Mega, 20 * Mega, Checking: true), meter.Now().File);
+        one.Start(checking: false);
+        two.Start(checking: false);
+        three.Start(checking: false);
+        Assert.Equal("three.bin", meter.Now().File?.Name);
+
+        // Sent one at a time, as Proton's client does: that one is said, not the largest, which stands at nothing.
+        one.Report(0.5);
+        Assert.Equal(new FileOnItsWay("one.bin", 5 * Mega, 10 * Mega, Checking: false), meter.Now().File);
+        two.Report(0.5);
+        Assert.Equal("two.bin", meter.Now().File?.Name);
+
+        // A report out of order takes nothing back.
         two.Report(0.25);
         two.Report(double.NaN);
-        Assert.Equal(new FolderProgress(0, 2, 15 * Mega, 30 * Mega, 0, new FileOnItsWay("two.bin", 10 * Mega, 20 * Mega, Checking: false)), meter.Now());
+        Assert.Equal((15 * Mega, new FileOnItsWay("two.bin", 10 * Mega, 20 * Mega, Checking: false)), (meter.Now().DoneBytes, meter.Now().File));
         two.Done();
         Assert.Equal("one.bin", meter.Now().File?.Name);
+    }
+
+    [Fact]
+    public void Sizes_that_are_together_more_than_there_can_be_do_no_harm()
+    {
+        var meter = new FolderMeter(3, [long.MaxValue, long.MaxValue, -5], _clock);
+        Assert.Equal((0, long.MaxValue), (meter.Now().DoneBytes, meter.Now().TotalBytes));
     }
 
     private sealed class Clock : TimeProvider

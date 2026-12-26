@@ -26,6 +26,14 @@ public sealed class TransferTextTests
     }
 
     [Fact]
+    public void While_small_files_go_before_the_large_ones_no_time_left_is_made_of_their_speed()
+    {
+        var small = new FolderProgress(5, 20, 100_000, 20 * Giga, 40_000, OfSmallFiles: true);
+        Assert.Equal("5 of 20 files are on your Drive · 100 KB of 20 GB · 40 KB/s", TransferText.Folder(TransferDirection.Upload, small));
+        Assert.Contains(" left", TransferText.Folder(TransferDirection.Upload, small with { OfSmallFiles = false }), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void What_there_is_nothing_to_say_of_is_not_said()
     {
         Assert.Equal("0 of 1 file is on your Drive", TransferText.Folder(TransferDirection.Upload, new FolderProgress(0, 1, 0, 300, 0)));

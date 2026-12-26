@@ -9,7 +9,9 @@ namespace DADrive.Core.Backend;
 /// far the largest file on its way is. The line counted whole files alone, so that it stood still for as long as one of
 /// 20 GB went up (the owner, 26 December 2026).
 /// </summary>
-internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock)
+/// <param name="files">How many files there are, those that cannot go included.</param>
+/// <param name="sizes">The size of each that is to go.</param>
+internal sealed class FolderMeter(int files, IReadOnlyCollection<long> sizes, TimeProvider clock)
 {
     /// <summary>
     /// How far back the speed looks. Of the whole transfer it would say little of now: hundreds of small files, or a large
@@ -34,12 +36,20 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
     /// <summary>A smaller file is through before its name could be read.</summary>
     internal const long NamedFrom = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// From this size a file's time goes into its content. That of a smaller one goes into asking for its place, whatever
+    /// the line can do: twenty of 20 KB took as long as 20 MB of one file (real Proton, 26 December 2026).
+    /// </summary>
+    internal const long ContentFrom = 1024 * 1024;
+
     private readonly Lock _gate = new();
     private readonly List<File> _onTheirWay = [];
     private readonly Queue<(long At, double Bytes)> _samples = new();
     private long _lastSample;
     private long _lastMove;
-    private long _total = totalBytes;
+    private long _total = sizes.Aggregate(0L, Added);
+    private long _largerLeft = sizes.Where(size => size >= ContentFrom).Aggregate(0L, Added);
+    private bool _largerMoved;
     private long _settled;
     private double _moved;
     private int _done;
@@ -119,7 +129,11 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
         lock (_gate)
         {
             var done = _settled + (long)Math.Round(_onTheirWay.Sum(f => f.Reached * f.Size));
-            var largest = _onTheirWay.Where(f => f.Size > NamedFrom).MaxBy(f => f.Size);
+            var left = Math.Max(0, _total - done);
+
+            // Several large ones wait for each other in Proton's client, which sends one at a time: the one that is sent
+            // is meant, not the largest of those that wait.
+            var named = _onTheirWay.Where(f => f.Size > NamedFrom).MaxBy(f => (f.Moving && f.Reached < 1, f.Checking && f.Checked < 1, f.Size));
 
             return new FolderProgress(
                 _done,
@@ -127,7 +141,8 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
                 Math.Min(done, _total),
                 _total,
                 Speed(),
-                largest is null ? null : new FileOnItsWay(largest.Name, (long)Math.Round((largest.Checking ? largest.Checked : largest.Reached) * largest.Size), largest.Size, largest.Checking));
+                named is null ? null : new FileOnItsWay(named.Name, (long)Math.Round((named.Checking ? named.Checked : named.Reached) * named.Size), named.Size, named.Checking),
+                OfSmallFiles: !_largerMoved && _largerLeft > left / 2);
         }
     }
 
@@ -135,10 +150,14 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
     {
         var now = clock.GetTimestamp();
         var idle = !_onTheirWay.Any(f => f.Moving) && (_samples.Count == 0 || clock.GetElapsedTime(_lastSample, now) >= SpeedAfter);
+
+        // The first of the larger ones: how fast the small ones before it went says nothing of it.
+        var largerNow = !_largerMoved && file.Size >= ContentFrom;
+        _largerMoved |= largerNow;
         file.Moving = true;
         _moved += bytes;
         _lastMove = now;
-        if (idle)
+        if (idle || largerNow)
         {
             // Nothing was being sent until now, while files were read or compared: that time says nothing of the speed. Nor
             // does this first block, whose sending began before it was told of. (Between small files there is no such while.)
@@ -178,6 +197,9 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
         return (long)((_moved - from.Bytes) / over.TotalSeconds);
     }
 
+    /// <summary>The sizes in a folder that comes down are the server's word: together they may be more than there can be.</summary>
+    private static long Added(long sum, long size) => size <= 0 ? sum : sum > long.MaxValue - size ? long.MaxValue : sum + size;
+
     private void End(File file, bool done, bool leftOut)
     {
         lock (_gate)
@@ -185,6 +207,11 @@ internal sealed class FolderMeter(int files, long totalBytes, TimeProvider clock
             if (!_onTheirWay.Remove(file))
             {
                 return;
+            }
+
+            if ((done || leftOut) && file.Size >= ContentFrom)
+            {
+                _largerLeft -= file.Size;
             }
 
             if (done)

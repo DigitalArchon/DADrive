@@ -1164,7 +1164,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private async Task<Failed> FetchAsync(Plan plan, string working, OwnFolder own, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
-        var measure = new FolderMeter(plan.Files.Count, plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(0, f.Size))), TimeProvider.System);
+        var measure = new FolderMeter(plan.Files.Count, [.. plan.Files.Select(f => f.Size)], TimeProvider.System);
         var failed = new List<(PlannedFile File, string Why)>();
         var noPlace = new List<(PlannedFile File, string Why)>();
         var files = plan.Files;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
@@ -59,6 +60,26 @@ public sealed class FolderProgressTests : FolderUploadTestBase
         var ended = await EndedAsync(A, a, download);
         Assert.Equal((ActivityStatus.Done, null), (ended.Status, ended.Folder));
         Assert.Equal(film, await File.ReadAllBytesAsync(Path.Combine(down, "Holiday 2026", "Day 1", "film.mkv"), Ct));
+    }
+
+    /// <summary>
+    /// Proton's client lets the files behind a large one in only when that one is nearly sent: whatever their names and
+    /// folders, the small ones go first, so that they are there.
+    /// </summary>
+    [Fact]
+    public async Task The_smallest_files_of_a_folder_go_up_first()
+    {
+        await using var a = await A.StartServiceAsync();
+        var source = Source("Holiday 2026", [("a film.mkv", new string('f', 900_000)), ("b/another film.mkv", new string('g', 800_000)), .. Enumerable.Range(0, 10).Select(i => ($"z/{i}.txt", new string('s', 10 + i)))]);
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartUploadFolder(source, a.DriveRoot()))).Status);
+
+        var sizes = A.Proton.Requests.Where(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath.EndsWith("/files", StringComparison.Ordinal))
+            .Select(r => (long)JsonNode.Parse(r.Body!)!["IntendedUploadSize"]!).ToList();
+        Assert.Equal(12, sizes.Count);
+
+        // Three go at once, and may overtake each other: the two films are started only when at most two others are not.
+        Assert.InRange(sizes.IndexOf(800_000), 8, 11);
+        Assert.InRange(sizes.IndexOf(900_000), 9, 11);
     }
 
     /// <summary>

@@ -8,6 +8,12 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Changed
+
+- A folder uploaded from the Drive page goes up smallest files first. Proton's client sends the files behind a large one
+  only when that one is nearly done, so with a file of 20 GB at the front all the others waited for hours, and were not
+  on your Drive if the upload was stopped.
+
 ### Fixed
 
 - Recent activity on the Overview page shows what you upload and download from the Drive page, a whole folder included:

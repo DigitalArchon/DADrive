@@ -671,8 +671,13 @@ internal sealed class FolderUpload(
             }
         }
 
+        // The smallest first (the owner, 26 December): Proton's client lets the files behind a large one in only when that
+        // one is nearly sent, so that with one of 20 GB at the front the others waited for hours, and were not there if
+        // the upload was stopped. Of the same size, they go as they are in the folder.
+        files = [.. files.OrderBy(f => f.Size)];
+
         var weight = Math.Max(1, files.Aggregate(0d, (sum, f) => sum + Weight(f)));
-        var meter = new FolderMeter(_files, (long)files.Sum(f => (double)f.Size), TimeProvider.System);
+        var meter = new FolderMeter(_files, [.. files.Select(f => f.Size)], TimeProvider.System);
         var sent = 0d;
         void Sent(double more)
         {

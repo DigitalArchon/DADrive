@@ -29,7 +29,7 @@ internal static class TransferText
     /// <summary>A folder under way: "7 of 20 files are on your Drive · 5.2 GB of 21 GB · 11 MB/s · ~24 min left".</summary>
     public static string Folder(TransferDirection direction, FolderProgress folder) =>
         $"{folder.Done:N0} of {Counted(folder.Files)} {(folder.Files == 1 ? "is" : "are")} {(direction == TransferDirection.Upload ? "on your Drive" : "here")}"
-        + (folder.TotalBytes >= SaidFrom ? $" · {Desktop.Bytes(folder.DoneBytes)} of {Desktop.Bytes(folder.TotalBytes)}" + Speed(folder.TotalBytes - folder.DoneBytes, folder.BytesPerSecond) : string.Empty);
+        + (folder.TotalBytes >= SaidFrom ? $" · {Desktop.Bytes(folder.DoneBytes)} of {Desktop.Bytes(folder.TotalBytes)}" + Speed(folder.TotalBytes - folder.DoneBytes, folder.BytesPerSecond, sayLeft: !folder.OfSmallFiles) : string.Empty);
 
     /// <summary>
     /// The large file on its way in a folder: "Uploading 4.1 GB of 20 GB (20%): film.mkv". None, nothing. Its name comes
@@ -41,7 +41,7 @@ internal static class TransferText
 
     private static string Counted(int files) => files == 1 ? "1 file" : $"{files:N0} files";
 
-    private static string Speed(long left, long bytesPerSecond)
+    private static string Speed(long left, long bytesPerSecond, bool sayLeft = true)
     {
         if (bytesPerSecond <= 0)
         {
@@ -51,6 +51,6 @@ internal static class TransferText
         var seconds = left / bytesPerSecond;
         var time = seconds >= 3600 ? $"{seconds / 3600} h {seconds / 60 % 60} min" : seconds >= 60 ? $"{seconds / 60} min" : $"{seconds} s";
 
-        return $" · {Desktop.Bytes(bytesPerSecond)}/s" + (seconds > 0 ? $" · ~{time} left" : string.Empty);
+        return $" · {Desktop.Bytes(bytesPerSecond)}/s" + (sayLeft && seconds > 0 ? $" · ~{time} left" : string.Empty);
     }
 }

@@ -404,8 +404,12 @@ public sealed record TransferInfo(int Id, string Name, TransferDirection Directi
 /// <param name="DoneBytes">How much of them is, what there is of those on their way included.</param>
 /// <param name="TotalBytes">How much there is of all of them, but for those left out by now.</param>
 /// <param name="BytesPerSecond">How fast it goes now (over the last seconds, not since it began); 0 where that cannot be said.</param>
-/// <param name="File">The largest of the files on their way, if it is large enough to be waited for.</param>
-public sealed record FolderProgress(int Done, int Files, long DoneBytes, long TotalBytes, long BytesPerSecond, FileOnItsWay? File = null);
+/// <param name="File">Of the files on their way that are large enough to be waited for, the one that moves; the largest, if several do.</param>
+/// <param name="OfSmallFiles">
+/// The speed is that of small files, and most of what is left is in larger ones, which go many times as fast: it says
+/// nothing of the time left.
+/// </param>
+public sealed record FolderProgress(int Done, int Files, long DoneBytes, long TotalBytes, long BytesPerSecond, FileOnItsWay? File = null, bool OfSmallFiles = false);
 
 /// <param name="Checking">It is being read, to be known by its content, and not transferred yet.</param>
 public sealed record FileOnItsWay(string Name, long DoneBytes, long TotalBytes, bool Checking);
