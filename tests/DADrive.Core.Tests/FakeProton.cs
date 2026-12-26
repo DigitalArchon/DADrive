@@ -326,7 +326,8 @@ internal sealed partial class FakeProton : HttpMessageHandler
         return (Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor)), Encoding.ASCII.GetString(key.ToPublic().ToBytes(PgpEncoding.AsciiArmor)));
     }
 
-    private sealed class DayAgo : TimeProvider
+    /// <summary>A clock a day behind, for keys that are to be older than what is signed with them.</summary>
+    internal sealed class DayAgo : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddDays(-1);
     }

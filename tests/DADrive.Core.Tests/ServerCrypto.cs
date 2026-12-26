@@ -14,12 +14,17 @@ namespace DADrive.Core.Tests;
 internal static class ServerCrypto
 {
     /// <summary>A key the server makes, under whatever email it likes.</summary>
+    /// <remarks>
+    /// Dated a day ago, as <see cref="FakeProton"/>'s own keys are. Dated now by this computer's clock, it would be used
+    /// at the time DA Drive signs and checks at (the servers', as their latest answer gave it), which can be a little
+    /// behind: over the turn of a second the key was then made in the future, and OpenPGP refuses it.
+    /// </remarks>
     public static PgpPrivateKey NewKey(string email) =>
-        PgpPrivateKey.Generate("server", email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+        PgpPrivateKey.Generate("server", email, KeyGenerationAlgorithm.Default, timeProviderOverride: new FakeProton.DayAgo());
 
     // The SDK supplies the name and the email as separate OpenPGP user ID fields.
     public static PgpPrivateKey NewDriveKey() =>
-        PgpPrivateKey.Generate("Drive key", "no-reply@proton.me", KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+        PgpPrivateKey.Generate("Drive key", "no-reply@proton.me", KeyGenerationAlgorithm.Default, timeProviderOverride: new FakeProton.DayAgo());
 
     public static PgpPublicKey PublicKey(string armored) => PgpPublicKey.Import(Encoding.ASCII.GetBytes(armored), PgpEncoding.AsciiArmor);
 
