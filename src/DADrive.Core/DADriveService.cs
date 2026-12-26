@@ -1554,7 +1554,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     return $"That Drive folder is inside one that is already synced, with {other.LocalPath}.";
                 }
 
-                var otherAbove = await browser.AncestryAsync(other.RemoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+                // Of one that is in the trash, where it was: put back, it is there again, and syncs again. One deleted for
+                // good is nowhere.
+                var otherAbove = await browser.AncestryThroughTrashAsync(other.RemoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
                 if (otherAbove.Contains(remoteFolderId))
                 {
                     return $"That Drive folder holds one that is already synced, with {other.LocalPath}.";
@@ -5352,6 +5354,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Refuses to throw away a Drive folder that holds one of this computer's sync folders or archives: sync would go on
     /// writing into the trash, where nobody sees it, and the folder could later be deleted for good with all of it,
     /// however new (security review of 18 December). A folder whose place cannot be told is not thrown away either.
+    /// One whose Drive folder is in the trash itself is where it was: put back, it is in that folder again. One whose
+    /// Drive folder was deleted for good is in none, and stops nothing: until 26 December nothing at all could be thrown
+    /// away while it was on the list.
     /// </summary>
     private async Task ThrowIfHoldsSyncFolderAsync(string id, CancellationToken cancellationToken)
     {
@@ -5366,7 +5371,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             IReadOnlyList<string> above;
             try
             {
-                above = await Browse(browser => browser.AncestryAsync(folder.RemoteFolderId, cancellationToken), cancellationToken).ConfigureAwait(false);
+                above = await Browse(browser => browser.AncestryThroughTrashAsync(folder.RemoteFolderId, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

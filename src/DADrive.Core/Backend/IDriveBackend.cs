@@ -266,7 +266,10 @@ public interface IDriveBrowser
     /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>
     Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken);
 
-    /// <summary>As <see cref="AncestryAsync"/>, also where a folder above is in the trash (it is then followed up from there).</summary>
+    /// <summary>
+    /// As <see cref="AncestryAsync"/>, also where the item or a folder above is in the trash (it is then followed up from
+    /// there). Empty for an item that is gone for good, which is in nothing; only where the Drive says that it is.
+    /// </summary>
     Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) => AncestryAsync(id, cancellationToken);
 
     /// <summary>Whether the item, or a folder above it, is in the Drive's trash; false where this Drive does not say.</summary>

@@ -37,6 +37,12 @@ internal interface IDriveTrash
     /// False for one outside the trash or gone for good. A failed lookup propagates.
     /// </summary>
     Task<bool> HoldsFileAsync(string id, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether an item is nowhere on the Drive, in use or in the trash: deleted for good. True only by an answer that
+    /// says so. False if it is there, or if the answer says neither. A failed lookup propagates.
+    /// </summary>
+    Task<bool> GoneForGoodAsync(string id, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -371,6 +377,41 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     /// </summary>
     private async Task<(DateTime? TrashedUtc, string? ParentId, bool IsFolder)> UnreadAsync(string id, CancellationToken cancellationToken)
     {
+        if ((await LinkAsync(id, cancellationToken).ConfigureAwait(false)).Link is not { } link)
+        {
+            return default;
+        }
+
+        // Seconds since 1970, as all of Proton's times are; within the years a readable item's time is taken for one.
+        DateTime? trashed = link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
+            && seconds is > 0 and < 253_402_300_800
+            && DateTime.UnixEpoch.AddSeconds(seconds) is { Year: > 2000 and < 9999 } went
+                ? went
+                : null;
+        var parent = link.TryGetProperty("ParentLinkID", out var parentId) && parentId.ValueKind == JsonValueKind.String && parentId.GetString() is { Length: > 0 and <= 200 } above
+            ? above
+            : null;
+
+        // 1 is a folder in Proton's answers; anything else is not known to be one.
+        var isFolder = link.TryGetProperty("Type", out var type) && type.ValueKind == JsonValueKind.Number && type.TryGetInt32(out var kind) && kind == 1;
+
+        return (trashed, parent, isFolder);
+    }
+
+    /// <remarks>
+    /// Asked of the whole volume, in whatever share the item is (one in a Computer is not found through another share),
+    /// and with a request of its own: the SDK answers from what it read before, and passes over what it does not find.
+    /// </remarks>
+    public async Task<bool> GoneForGoodAsync(string id, CancellationToken cancellationToken) =>
+        id.Length is > 0 and <= LongestId && await LinkAsync(id, cancellationToken).ConfigureAwait(false) is { Answered: true, Link: null };
+
+    /// <summary>
+    /// What Proton gives in plain of an item, wherever in the volume it is, with the SDK's own request for an item's
+    /// details (<c>v2/volumes/{id}/links</c>).
+    /// </summary>
+    /// <returns>Whether Proton answered, and the item; no item with an answer is one that Proton does not have.</returns>
+    private async Task<(bool Answered, JsonElement? Link)> LinkAsync(string id, CancellationToken cancellationToken)
+    {
         try
         {
             var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
@@ -402,24 +443,12 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                     && entry.TryGetProperty("Link", out var link) && link.ValueKind == JsonValueKind.Object
                     && link.TryGetProperty("LinkID", out var linkId) && linkId.ValueKind == JsonValueKind.String && linkId.GetString() == id)
                 {
-                    // Seconds since 1970, as all of Proton's times are; within the years a readable item's time is taken for one.
-                    DateTime? trashed = link.TryGetProperty("TrashTime", out var time) && time.ValueKind == JsonValueKind.Number && time.TryGetInt64(out var seconds)
-                        && seconds is > 0 and < 253_402_300_800
-                        && DateTime.UnixEpoch.AddSeconds(seconds) is { Year: > 2000 and < 9999 } went
-                            ? went
-                            : null;
-                    var parent = link.TryGetProperty("ParentLinkID", out var parentId) && parentId.ValueKind == JsonValueKind.String && parentId.GetString() is { Length: > 0 and <= 200 } above
-                        ? above
-                        : null;
-
-                    // 1 is a folder in Proton's answers; anything else is not known to be one.
-                    var isFolder = link.TryGetProperty("Type", out var type) && type.ValueKind == JsonValueKind.Number && type.TryGetInt32(out var kind) && kind == 1;
-
-                    return (trashed, parent, isFolder);
+                    return (true, link.Clone());
                 }
             }
 
-            return default;
+            // Asked for one item: an answer with something else in it is none.
+            return (links.GetArrayLength() == 0, null);
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {

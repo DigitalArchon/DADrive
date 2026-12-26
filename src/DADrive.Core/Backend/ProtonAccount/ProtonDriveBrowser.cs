@@ -675,8 +675,21 @@ internal sealed partial class ProtonDriveBrowser(
     public Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken) =>
         ReadAncestryAsync(id, null, cancellationToken);
 
-    public Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) =>
-        ReadAncestryAsync(id, trash, cancellationToken);
+    public async Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadAncestryAsync(id, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileSystemClientException ex) when (trash is not null && IsNotFound(ex))
+        {
+            // It, or a folder above it, is not in use: the trash is asked too, about each.
+            return await ReadAncestryAsync(id, trash, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsNotFound(FileSystemClientException exception) =>
+        exception.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound;
 
     /// <remarks>
     /// Each folder is read as it is now, with the sync client's own request, which answers "not found" for one in the
@@ -704,7 +717,7 @@ internal sealed partial class ProtonDriveBrowser(
             {
                 current = (await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false)).ParentId;
             }
-            catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
+            catch (FileSystemClientException ex) when (IsNotFound(ex))
             {
                 return true;
             }
@@ -739,7 +752,22 @@ internal sealed partial class ProtonDriveBrowser(
                 continue;
             }
 
-            current = (await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false)).ParentId;
+            try
+            {
+                current = (await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false)).ParentId;
+            }
+            catch (FileSystemClientException ex) when (throughTrash is not null && chain.Count == 1 && IsNotFound(ex))
+            {
+                // The item itself: not in use, and not in the trash. Not taken for gone on that: things are thrown away
+                // and deleted for good on the strength of it. A folder above that is not found is never gone while what is
+                // in it is there: that is an answer to be asked for again.
+                if (await throughTrash.GoneForGoodAsync(id, cancellationToken).ConfigureAwait(false))
+                {
+                    return [];
+                }
+
+                throw;
+            }
         }
 
         return chain;

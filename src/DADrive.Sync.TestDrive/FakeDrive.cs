@@ -225,6 +225,21 @@ public sealed class FakeDrive
         }
     }
 
+    /// <summary>As <see cref="AncestryOf"/>, whether any of them is in the trash or not; none for an item that is gone for good.</summary>
+    public IReadOnlyList<string> AncestryThroughTrashOf(string id)
+    {
+        lock (_lock)
+        {
+            var chain = new List<string>();
+            for (var next = _nodes.GetValueOrDefault(id); next is not null && chain.Count <= _nodes.Count; next = next.ParentId is { } parent ? _nodes.GetValueOrDefault(parent) : null)
+            {
+                chain.Add(next.Id);
+            }
+
+            return chain;
+        }
+    }
+
     /// <summary>The items in a folder, without those in the trash.</summary>
     public IReadOnlyList<(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime Modified)> ListFolder(string folderId)
     {

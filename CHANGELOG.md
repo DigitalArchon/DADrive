@@ -25,6 +25,13 @@ then is listed under it.
   made here: the Drive page then asked whether such a folder is one of your encrypted folders, and an upload into it
   failed until that was answered.
 - An upload into a folder shared with you shows **Checking** while the file is first read, as other uploads do.
+- **A sync folder or archive whose folder on your Drive is gone no longer blocks the rest.** While the Drive folder of
+  one on this computer's list was in the trash, or had been deleted for good (in Proton's web app, say), nothing at all
+  could be moved to the trash from the Drive page and no other folder could be added to sync ("Try again in a moment",
+  for as long as it was on the list); where it had been deleted for good, no folder in the trash could be deleted for
+  good either. One that is gone for good, by Proton's own answer, now stops nothing. One in the trash counts as in the
+  folder it was in, since it is back there once restored. Where Proton gives no clear answer, DA Drive still refuses.
+  Moving to the trash was blocked like this since 1.3.0-beta.1, the other two since 1.0.0-beta.1.
 
 ## [1.3.0-beta.2] - 2026-12-22
 

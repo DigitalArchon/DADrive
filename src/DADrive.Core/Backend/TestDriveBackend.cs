@@ -80,6 +80,9 @@ public sealed class TestDriveBackend : IDriveBackend
         public Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken) =>
             Task.FromResult(drive.AncestryOf(id));
 
+        public Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult(drive.AncestryThroughTrashOf(id));
+
         public Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
         {
             drive.RenameItem(id, newName);

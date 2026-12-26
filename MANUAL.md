@@ -499,7 +499,8 @@ trash is in the trash with the folder, and is not listed on its own.
   trash elsewhere (Proton's web app, another computer), the sync folder stops and says its
   folder on your Drive is no longer there, at the next start or within ten minutes while it
   syncs, and syncs again by itself once that folder is put back. Nothing is removed from this
-  computer because of it.
+  computer because of it. While it is in the trash it still counts as in the folder it was in,
+  which is not thrown away either; deleted for good, it no longer stops anything.
 - An encrypted folder's header is not deleted for good while the folder has no other header in
   place (see [Encrypted folders](#encrypted-folders)).
 - An item from an encrypted folder shows its real name on a computer that has the folder's key,
