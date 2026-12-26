@@ -627,6 +627,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();
         _ = LookAboveDriveFoldersRegularlyAsync();
+        _ = LookAtArchiveCopiesRegularlyAsync();
         _ = ReadRecordsWhileHeldAsync();
 
         if (_provider.Kind != "test")
@@ -899,6 +900,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                             ? $"The files here could not all be compared with those already on your Drive: Proton could not be reached, or a folder could not be read. DA Drive goes on with it shortly, by itself. Nothing in this folder is synced until it is done, so that nothing is sent again or kept twice ({comparing.Compared:N0} compared so far)."
                             : $"Comparing the files here with those already on your Drive, so that what is the same is not sent again or kept twice: {comparing.Compared:N0} compared so far, {comparing.Same:N0} of them the same. Syncing starts when this is done."
                         : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message
+                        : f is { Paused: true, Archive: not null } && ArchiveCopyText(_archiveCopiesGone.GetValueOrDefault(f.Id)) is { } noCopy ? noCopy
                         : f is { Paused: true, Encrypted: true, Archive.Listed: false } ? "Other computers may not find this archive. Update it to retry writing its discovery file."
                         : !f.Paused && !_engines.ContainsKey(f.Id) && _backend is not null && RecordsWaitOf(f) is { } wait ? wait.Text
                         : null,
@@ -931,7 +933,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             folders = [.. folders.Select(f => f.Status == FolderStatus.Syncing && f.ItemsLeft is not > 0 && !transferring.Contains(f.Id) ? f with { Checking = true } : f)];
 
             // Archives are listed apart from the sync folders (the Archive page): stopped between runs by design, they
-            // are no reason to remind anyone of anything; a run counts as syncing does.
+            // are no reason to remind anyone of anything; a run counts as syncing does, and a copy gone from the Drive is
+            // for the user to know.
             var archives = folders.Where(f => f.Archive is not null).ToList();
             var hiddenActivity = archives.Where(f => f.Archive is { Encryption: ArchiveEncryption.OwnCode, KeyHere: false }).Select(f => f.Id).ToHashSet();
             folders = [.. folders.Where(f => f.Archive is null)];
@@ -968,7 +971,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var heldPrograms = HeldProgramsInfo();
 
             return new ServiceState(
-                OverallStatusOf([.. folders, .. archives.Where(a => !a.Paused)], heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (heldPrograms?.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
+                OverallStatusOf([.. folders, .. archives.Where(a => !a.Paused), .. archives.Where(a => a.Archive!.Copy != ArchiveCopy.There).Select(a => a with { Status = FolderStatus.Missing })], heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (heldPrograms?.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -1274,6 +1277,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 ResetTrashListing();
                 _accountNotice = null;
                 _folderProblems.Clear();
+                _archiveCopiesGone.Clear();
                 _signInError = kept == 0 ? null : (kept == 1
                     ? "Signed out. The sync folder is still set up here and is synced again when you sign in"
                     : $"Signed out. The {kept} sync folders are still set up here and are synced again when you sign in")

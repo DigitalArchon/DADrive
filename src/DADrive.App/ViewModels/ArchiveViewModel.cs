@@ -75,6 +75,8 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
             _ when Archive.DoneUtc is null => "Archiving…",
             _ => "Updating…",
         }
+        : Archive.Copy == ArchiveCopy.InTrash ? "In your Drive's trash"
+        : Archive.Copy == ArchiveCopy.Deleted ? "No longer on your Drive"
         : Archive.DoneUtc is { } done
             ? $"Archived as of {done.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}"
             : "Not all of it is on the Drive yet: Update goes on from there";
@@ -125,7 +127,7 @@ public sealed partial class ArchiveItemViewModel : ObservableObject
     public bool NeedsCode => IsOwnCode && !Archive.KeyHere;
 
     /// <summary>It can be downloaded here: what is in it can be read (an archive with its own code is unlocked first).</summary>
-    public bool CanDownload => !NeedsCode && !NeedsDriveCode;
+    public bool CanDownload => !NeedsCode && !NeedsDriveCode && Archive.Copy == ArchiveCopy.There;
 
     internal Task DownloadAsync(string localFolder) => _owner.DownloadAsync(Info.RemoteFolderId, Name, localFolder);
 

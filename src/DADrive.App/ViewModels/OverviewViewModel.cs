@@ -219,6 +219,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.NeedsAttention when state.HeldFolderRemovals.Count + state.HeldMassRemovals.Count > 0 => "Sync is holding back changes until you say so; see above.",
             OverallStatus.NeedsAttention when state.DamagedFiles is { Count: > 0 } => "A file is damaged on this computer; see above.",
             OverallStatus.NeedsAttention when incomplete > 0 && state.Problem is null => "Not everything in a sync folder is synced. See Folders: the folder says what, and why.",
+            OverallStatus.NeedsAttention when state.Problem is null && state.Archives?.Any(a => a.Archive is { Copy: not ArchiveCopy.There }) == true => "The copy of an archive is no longer where it was on your Drive. See Archive.",
             OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
             OverallStatus.Syncing when inProgress == 0 && MainWindowViewModel.IsOnlyChecking(state) => "Nothing to sync so far: DA Drive is reading your folders and the Drive's latest changes, and syncs whatever it finds.",
             OverallStatus.Syncing when inProgress > 0 => inProgress == 1 ? "1 item is being synced right now." : $"{inProgress} items are being synced right now.",

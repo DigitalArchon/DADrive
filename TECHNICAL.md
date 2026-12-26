@@ -601,8 +601,8 @@ Only the requests the work needs, to Proton, over HTTPS.
     each time), for all sync folders together, and once more as each sync folder starts; every ten
     minutes, your account's record (for how much of the Drive is used), whether a folder above a
     sync folder's Drive folder went to the trash, and (unless turned off in Settings) new
-    invitations, also at sign-in; and each encrypted folder's header every six hours and just after
-    each start. At
+    invitations, also at sign-in; each encrypted folder's header every six hours and just after
+    each start; and each archive's folder every hour, for whether it is still there. At
     start, the stored session is checked once (while that fails, again after 10 seconds, then at
     longer gaps up to five minutes).
   - **While something is waiting:** held items every hour; held change records, and other

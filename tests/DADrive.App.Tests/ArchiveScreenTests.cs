@@ -359,4 +359,41 @@ public sealed class ArchiveScreenTests
         Headless.Settle();
         Assert.False(Assert.Single(model.Archive.Archives).OffersPutBack);
     });
+
+    /// <summary>
+    /// An archive whose copy is no longer on the Drive said "Archived as of" its date all the same (found 26 December).
+    /// Checked on the models, as above.
+    /// </summary>
+    [Theory]
+    [InlineData(ArchiveCopy.InTrash, "In your Drive's trash")]
+    [InlineData(ArchiveCopy.Deleted, "No longer on your Drive")]
+    public Task An_archive_whose_copy_left_the_Drive_says_so_on_its_card_and_on_the_overview(ArchiveCopy copy, string says) => Headless.RunAsync(() =>
+    {
+        const string Why = "What became of the copy.";
+        var service = WithCode();
+        var there = new FolderInfo(12, "/home/jamie/Old projects", "a12", "Old projects", true, FolderStatus.Paused, null, Archive: new ArchiveInfo(Now, Now, ArchiveEncryption.None));
+        service.State = service.State! with { Archives = [there], Folders = [], Status = OverallStatus.NotSyncing, Problem = null, HeldFolderRemovals = [], HeldMassRemovals = [], DamagedFiles = [] };
+        var model = new MainWindowViewModel(service, () => { }, null);
+        Headless.Settle();
+        var card = Assert.Single(model.Archive.Archives);
+        Assert.StartsWith("Archived as of ", card.StatusText, StringComparison.Ordinal);
+        Assert.True(card.CanDownload);
+
+        service.Set(service.State with
+        {
+            Status = OverallStatus.NeedsAttention,
+            Archives = [there with { Problem = Why, Archive = there.Archive! with { Copy = copy } }],
+        });
+        Headless.Settle();
+
+        card = Assert.Single(model.Archive.Archives);
+        Assert.Equal((says, Why, true), (card.StatusText, card.ProblemText, card.HasProblem));
+        Assert.False(card.CanDownload);
+
+        // Asked for all the same, it says how things stand now: the copy may have been restored a moment ago.
+        Assert.True(card.CanUpdate);
+        Assert.Contains("See Archive", model.Overview.Detail, StringComparison.Ordinal);
+
+        return Task.CompletedTask;
+    });
 }

@@ -164,7 +164,21 @@ public enum ArchiveEncryption
 /// <param name="KeyHere">For one with its own code: its key is on this computer now (kept, or unlocked until DA Drive stops).</param>
 /// <param name="KeyKept">For one with its own code: its key is kept on this computer, in the keyring, beyond this session.</param>
 /// <param name="ForgetKey">For one with its own code: its key is to be forgotten here whenever a run ends.</param>
-public sealed record ArchiveInfo(DateTime CreatedUtc, DateTime? DoneUtc, ArchiveEncryption Encryption, bool KeyHere = true, bool KeyKept = true, bool ForgetKey = false);
+/// <param name="Copy">Whether its copy is still on the Drive, as last asked (while it is not being updated).</param>
+public sealed record ArchiveInfo(DateTime CreatedUtc, DateTime? DoneUtc, ArchiveEncryption Encryption, bool KeyHere = true, bool KeyKept = true, bool ForgetKey = false, ArchiveCopy Copy = ArchiveCopy.There);
+
+/// <summary>What the Drive has of an archive.</summary>
+public enum ArchiveCopy
+{
+    /// <summary>It is there, or nothing says that it is not.</summary>
+    There,
+
+    /// <summary>It, or a folder above it, is in the Drive's trash.</summary>
+    InTrash,
+
+    /// <summary>It was deleted from the Drive for good.</summary>
+    Deleted,
+}
 
 /// <summary>How the mount of a folder with files on demand stands.</summary>
 public enum MountState

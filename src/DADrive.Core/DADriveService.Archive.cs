@@ -712,6 +712,13 @@ public sealed partial class DADriveService
             throw new ServiceException(gone);
         }
 
+        // An update of a copy that is not there has nothing to end with: it stood at "Its folder is not there".
+        if (_backend is { } backend && _backendReady
+            && ArchiveCopyText(await LookAtArchiveCopyAsync(folder, backend, cancellationToken).ConfigureAwait(false)) is { } noCopy)
+        {
+            throw new ServiceException(noCopy);
+        }
+
         if (folder.Archive is { OwnCode: true } && !ArchiveKeyHere(folder))
         {
             if (code is not { Length: > 0 })
@@ -1303,6 +1310,7 @@ public sealed partial class DADriveService
         // nothing, and the archive could be neither updated nor downloaded (check of the review fixes, point 1).
         var here = !folder.Encrypted || inKeyring || _unlocked.ContainsKey(folder.RemoteFolderId) || (!archive.OwnCode && _code is not null);
 
-        return new ArchiveInfo(archive.CreatedUtc, archive.DoneUtc, encryption, here, !archive.OwnCode || (inKeyring && !archive.ForgetKey), archive.ForgetKey);
+        return new ArchiveInfo(archive.CreatedUtc, archive.DoneUtc, encryption, here, !archive.OwnCode || (inKeyring && !archive.ForgetKey), archive.ForgetKey,
+            folder.Paused ? _archiveCopiesGone.GetValueOrDefault(folder.Id) : ArchiveCopy.There);
     }
 }

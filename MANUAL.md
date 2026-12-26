@@ -646,7 +646,11 @@ an original.
 
 Each archive has a card:
 
-- **Archived as of** a date: the last time all of it was up.
+- **Archived as of** a date: the last time all of it was up. If the copy is no longer there, it says
+  **In your Drive's trash** or **No longer on your Drive** instead: DA Drive looks a few minutes after
+  it starts, then every hour, and before an update. Restore one in the trash (on the Drive page,
+  under **Trash**) while Proton still has it; the card is right again within minutes. For one deleted
+  for good, take it off the list and archive the folder again.
 - **Update…** makes the archive match the folder as it is now: new and changed files go up, and
   **what was removed from the folder since is removed from the archive too** (to your Drive's
   trash), many at once held for your answer as in a sync folder. Files are compared by content

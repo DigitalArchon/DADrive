@@ -96,6 +96,9 @@ public sealed record FolderSyncOptions
     /// <summary>How often each syncing folder's Drive folder is asked whether a folder above it is in the trash; ten minutes if not set.</summary>
     public TimeSpan? DriveFolderAboveLookEvery { get; init; }
 
+    /// <summary>How often the Drive is asked whether it still has each archive that is not being updated; an hour if not set.</summary>
+    public TimeSpan? ArchiveCopyLookEvery { get; init; }
+
     /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
     internal Func<string, Task>? BeforeEngineStart { get; init; }
 
