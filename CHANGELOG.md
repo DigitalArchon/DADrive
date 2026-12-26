@@ -8,7 +8,7 @@ then is listed under it.
 
 ## [Unreleased]
 
-## [1.3.0-beta.4] - 2026-12-26
+## [1.3.0-beta.4] - 2026-12-27
 
 A small one, about uploading and downloading from the Drive page: a folder says how far it is, its small files go up
 first, its upload can be resumed after DA Drive was closed or updated, and Recent activity on the Overview page shows
