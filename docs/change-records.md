@@ -151,6 +151,18 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   the write delay and the read delay: time for the computer that made it to have written its
   record), whether or not the change feed shows a record file written: a computer that began
   watching the feed just after that write would otherwise wait for the five-minute reading.
+- **An answer that was not heard**: a change is recorded when the Drive's answer to it is back,
+  so one stopped in between (Stop on an upload, a pause, a connection lost) was on the Drive and
+  in no record. An upload's last request names its file and version, so the Drive is asked for
+  that file's version afterwards, and exactly the one sent is recorded, unless anything of the
+  file was recorded since (`LateAnswers`). What a folder made, a move or a removal did has no such
+  name: its answer is waited for two seconds past the stop. Quitting and signing out hold back
+  the last requests not yet sent and wait up to two seconds for those that were
+  (`CommitGate.QuietAsync`), for the Drive page's uploads as for the engines'.
+- **A held change in a folder that has left** the sync folders is kept but not listed, and does
+  not count (`HasLeft`). Only the records say so: the folder, or one above it, recorded as removed
+  or as being in a folder that is in no sync folder. It counts again once the records have the
+  folder back. When the record of the removal is dropped after its 90 days, so is the held change.
 - **Accepting** names the change by a token of the state shown (place, name, version, kind).
   A held item whose state changes is a new change with a new token and a new waiting time; an
   answer for the old one is refused.
@@ -181,6 +193,10 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   A *held* change is not exposed to that window: the batch of the change feed it came in is
   told to be dealt with (which moves the feed's position past it) only once the hold has been
   saved, and a save that fails leaves the batch to come again.
+- Killed (or without power) as an upload's last request is answered, or with an answer that takes
+  longer than two seconds as it quits, DA Drive does not record that upload: it is held, and the
+  user accepts it. So is a folder made, a move or a removal whose answer came more than two
+  seconds after a stop.
 - The warning for a record file that did not check out stays until that file reads right
   again; for a computer no longer used, that means until records are turned off and on.
 - The held placeholders and dropped feed entries rely on the engine behaviour patch 0007 added;

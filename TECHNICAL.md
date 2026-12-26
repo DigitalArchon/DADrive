@@ -287,7 +287,18 @@ kept in the vault and never sent anywhere.
 or there are none, joining says so and changes nothing, so a server that hid the records cannot get
 a computer to start over. A held change is shown only after two minutes, as another of your
 computers may not have written its records yet, and an answer counts only for the change as listed.
-The name shown is the Drive's, which a server with your password can choose.
+The name shown is the Drive's, which a server with your password can choose. A held change is left
+out of the list only while your DA Drives' own records say its folder is in the trash or outside the
+sync folders; nothing the server says of a place hides a change to an item that is here.
+
+**An upload stopped as it ends.** An upload's last request makes the version. If DA Drive stops
+waiting for the answer (**Stop**, a pause), Proton may have taken it all the same. DA Drive then asks
+which version that file has: four times within a minute and a half, and while Proton does not answer
+at longer gaps up to 15 minutes, for a day at most. Only if it is exactly the version DA Drive had
+sent is it recorded, with the SHA-256 of what was read here, so nothing the server puts in its place
+is vouched for. Before quitting or signing out, DA Drive sends no more last requests and waits up to
+two seconds for the answers still out. If it is killed at that moment, or the answer takes longer,
+the file is held for your answer.
 
 **How they are kept.** In `DADrive-Records` at the top of your Drive, two files per computer,
 compressed and locked with AES-256-GCM under a key derived from the code. A record file altered,
@@ -609,11 +620,12 @@ Only the requests the work needs, to Proton, over HTTPS.
     computers' record files with them, every five minutes; your account's record every minute
     while the clocks differ, for Proton's time; the change feed every 30 seconds while Proton
     cannot be reached, and about every minute while a sync folder has changes it could not pass on
-    yet; every two minutes, a sync folder's missing Drive folder, two sync folders whose Drive
-    folders lie one inside the other, an encrypted folder moved from the top of the Drive or whose
-    place is not known, and items in an encrypted folder that DA Drive did not encrypt (every 30
-    seconds while not connected); and every minute, a file that could not yet be compared with the
-    Drive.
+    yet; the version of a file whose upload was stopped as it ended (see
+    [Change records](#change-records)); every two minutes, a sync folder's or an archive's missing
+    Drive folder, two sync folders whose Drive folders lie one inside the other, an encrypted folder
+    moved from the top of the Drive or whose place is not known, and items in an encrypted folder
+    that DA Drive did not encrypt (every 30 seconds while not connected); and every minute, a file
+    that could not yet be compared with the Drive.
   - **After a failure, at growing gaps:** a sync folder that did not start (after 1, 5 and 15
     minutes, then every hour); a first comparison with the Drive that did not finish (from 10
     seconds up to five minutes); an encrypted folder's header (after five minutes); the change

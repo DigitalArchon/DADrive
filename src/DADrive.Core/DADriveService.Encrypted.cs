@@ -1974,7 +1974,7 @@ public sealed partial class DADriveService
     {
         if (backend.Kind != "proton")
         {
-            return new Records.RecordingFileSystemClient(client, () => _records);
+            return new Records.RecordingFileSystemClient(client, () => _records, LateAnswers(client));
         }
 
         var browsing = new BrowsingEncryptedFolders(
@@ -2004,9 +2004,10 @@ public sealed partial class DADriveService
         // DA Drive did not make is shown as the Drive has it: the user is to see what it is.
         // The Drive page spans both kinds of folder. For a separate code, record below encryption just as
         // the archive engine does. Both paths go through the same checks for encrypted and foreign items.
+        var late = LateAnswers(client);
         var normal = new EncryptedFileSystemClient(client, browsing, browsing, showsForeign: true);
-        var ciphertext = new EncryptedFileSystemClient(new Records.RecordingFileSystemClient(client, () => _records), browsing, browsing, showsForeign: true);
-        return new Records.RecordingFileSystemClient(normal, () => _records, ciphertext);
+        var ciphertext = new EncryptedFileSystemClient(new Records.RecordingFileSystemClient(client, () => _records, late), browsing, browsing, showsForeign: true);
+        return new Records.RecordingFileSystemClient(normal, () => _records, late, ciphertext);
     }
 
     /// <summary>What this computer knows for good of the folders at the top of the Drive it cannot place by itself (see <see cref="TopFolderAnswers"/>).</summary>

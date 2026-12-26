@@ -1025,12 +1025,32 @@ public sealed partial class DADriveService
     {
         var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId, SaveRecords, _logger);
         var watch = new RecordFilesWatch(() => _records?.RecordsFolderId, ScheduleRecordsRead);
+        var late = _backend is { } backend ? LateAnswers(RawClient(backend)) : null;
 
         return (
-            files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records)),
+            files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records, late)),
             events => gate.Wrap(events),
             watch.Wrap);
     }
+
+    /// <summary>For changes stopped before the Drive's answer to them was back (see <see cref="Records.LateAnswers"/>).</summary>
+    /// <param name="client">Shows the Drive as it is: only a file's version is asked of it, which needs no key of ours.</param>
+    private LateAnswers LateAnswers(IFileSystemClient<string> client) => new(
+        async (id, token) =>
+        {
+            try
+            {
+                return (await client.GetInfoAsync(NodeInfo<string>.File().WithId(id), token).ConfigureAwait(false)).RevisionId;
+            }
+            catch (FileSystemClientException<string> ex) when (ex.ErrorCode == FileSystemErrorCode.ObjectNotFound)
+            {
+                return null;
+            }
+        },
+        RecordsTiming.AnswerWait,
+        RecordsTiming.StoppedUploadAskedAfter,
+        _logger,
+        _stopping.Token);
 
     /// <summary>The records a sync folder's engine is held to now; a learning gate takes what it sees as found.</summary>
     private ChangeRecords? GateRecords(int folderId)

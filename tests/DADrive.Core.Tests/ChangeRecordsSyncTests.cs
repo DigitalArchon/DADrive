@@ -76,6 +76,7 @@ public abstract class ChangeRecordsSyncBase : IDisposable
         await a.StartRecordsAsync(Ct);
         await A.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "A's starting point read");
         await A.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "A's record files on the Drive");
+        _recordsFolder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == DADriveService.RecordsFolderName).Id;
 
         return (a, local, remote);
     }
@@ -89,6 +90,18 @@ public abstract class ChangeRecordsSyncBase : IDisposable
             ? []
             : [.. (await service.ListDriveAsync(folder.Id, Ct)).Where(i => i.Name.EndsWith(".base", StringComparison.Ordinal) || i.Name.EndsWith(".recent", StringComparison.Ordinal))];
     }
+
+    /// <summary>
+    /// Whether the request is an upload's last, and of a file of the user's: DA Drive's own record files are uploaded
+    /// too, at any moment, and a test that waited for the user's file to be at its end took one of those for it.
+    /// </summary>
+    private protected bool EndsAnUpload(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Put
+        && request.RequestUri!.AbsolutePath.Split('/') is [.., "files", var link, "revisions", _]
+        && _recordsFolder is { } records
+        && !(Server.Find(link)?.ParentId is { } parent && records.EndsWith(parent, StringComparison.Ordinal));
+
+    private string? _recordsFolder;
 
     /// <summary>B, joined with A's code, syncing the same Drive folder into a folder of its own.</summary>
     private protected async Task<(DADriveService Service, string Local)> SecondComputerAsync(DADriveService a, string remote)

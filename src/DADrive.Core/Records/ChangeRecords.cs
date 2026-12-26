@@ -712,6 +712,15 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>The version of the item's record: it goes up with everything recorded of it. 0 where no DA Drive recorded it.</summary>
+    public long VersionOf(string id)
+    {
+        lock (_lock)
+        {
+            return Current(IdKey.Of(id)).Select(e => e.Version).DefaultIfEmpty(0).Max();
+        }
+    }
+
     /// <summary>Whether the item, as last recorded, is a folder; null if no DA Drive knows of it.</summary>
     public bool? IsFolder(UInt128 item)
     {

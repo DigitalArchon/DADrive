@@ -275,6 +275,12 @@ public interface IDriveBrowser
     /// <summary>Whether the item, or a folder above it, is in the Drive's trash; false where this Drive does not say.</summary>
     Task<bool> InTrashOrBelowAsync(string id, CancellationToken cancellationToken) => Task.FromResult(false);
 
+    /// <summary>
+    /// A folder found on the Drive that this computer asked to have made, and whose making it did not hear the answer to:
+    /// noted as made by it (change records), as it would have been.
+    /// </summary>
+    Task MadeHereAsync(DriveItem folder, CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>Whether an item is a folder, as the Drive has it now; null if this Drive does not say.</summary>
     Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
 

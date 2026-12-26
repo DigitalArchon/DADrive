@@ -228,6 +228,14 @@ internal sealed partial class ProtonDriveBrowser(
         return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeRestore(f.Error)))];
     }
 
+    public async Task MadeHereAsync(DriveItem folder, CancellationToken cancellationToken)
+    {
+        if (await clientAsync(cancellationToken).ConfigureAwait(false) is IRestoredItems noting)
+        {
+            await noting.RestoredAsync(NodeInfo<string>.Directory().WithId(folder.Id).WithParentId(folder.ParentId).WithName(folder.Name), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public async Task<IReadOnlyDictionary<string, DateTime?>?> TrashedNowAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
         if (trash is null)
@@ -1148,8 +1156,9 @@ internal sealed partial class ProtonDriveBrowser(
 
 /// <summary>An item on the Drive that could not be read or verified: DA Drive leaves it as it is.</summary>
 /// <summary>
-/// Told of an item put back from the Drive's trash by this computer, as it is on the Drive now: implemented by the
-/// layer on the Drive page's client that keeps note of what this computer does (change records).
+/// Told of an item put back from the Drive's trash by this computer (or made by it, where the answer to that was not
+/// heard), as it is on the Drive now: implemented by the layer on the Drive page's client that keeps note of what this
+/// computer does (change records).
 /// </summary>
 internal interface IRestoredItems
 {

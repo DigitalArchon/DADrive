@@ -2,14 +2,15 @@
 
 using System.Security.Cryptography;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Extensions;
 using Proton.Drive.Shared.IO;
 
 namespace DADrive.Core.Records;
 
 /// <summary>Gives clients that record what they change (see <see cref="RecordingFileSystemClient"/>).</summary>
-internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFactory inner, Func<ChangeRecords?> records) : IRemoteFileSystemClientFactory
+internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFactory inner, Func<ChangeRecords?> records, LateAnswers? late) : IRemoteFileSystemClientFactory
 {
-    public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new RecordingFileSystemClient(inner.CreateClient(parameters), records);
+    public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new RecordingFileSystemClient(inner.CreateClient(parameters), records, late);
 }
 
 /// <summary>
@@ -18,7 +19,8 @@ internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFa
 /// was uploaded, as it was read), a rename or move, a removal. Nothing it does can make an operation fail.
 /// </summary>
 /// <param name="records">The records to write to, or null while change records are off (looked up at each change).</param>
-internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records, IFileSystemClient<string>? ciphertext = null) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces, Backend.ProtonAccount.IRestoredItems
+/// <param name="late">For a change stopped before the Drive's answer to it was back; null where that is not looked into (tests).</param>
+internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records, LateAnswers? late, IFileSystemClient<string>? ciphertext = null) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces, Backend.ProtonAccount.IRestoredItems
 {
     /// <summary>Put back from the Drive's trash by this computer (the Drive page): recorded as it is now, so that no computer holds it as a change nobody made.</summary>
     public async ValueTask RestoredAsync(NodeInfo<string> now, CancellationToken cancellationToken)
@@ -51,7 +53,7 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
             return await ciphertext!.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
         }
 
-        var made = await base.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
+        var made = await HearOutAsync(token => base.CreateDirectoryAsync(info, token), cancellationToken).ConfigureAwait(false);
         if (records() is { } target && made.Id is { Length: > 0 } id && (made.ParentId ?? info.ParentId) is { Length: > 0 } parent)
         {
             target.RecordPresent(id, parent, NameOf(made, info), isFolder: true, null, null);
@@ -75,13 +77,15 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
 
         var revision = await base.CreateFileAsync(info, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
 
-        return new RecordingRevision(revision, (done, sha256) =>
+        return new RecordingRevision(revision, Finished, (id, revisionId, sha256) => NotHeard(id, revisionId, before: 0, () => Finished(info.Copy().WithId(id).WithRevisionId(revisionId), sha256)));
+
+        void Finished(NodeInfo<string> done, byte[]? sha256)
         {
             if (records() is { } target && done.Id is { Length: > 0 } id && (done.ParentId ?? info.ParentId) is { Length: > 0 } parent && done.RevisionId is { Length: > 0 } revisionId)
             {
                 target.RecordPresent(id, parent, NameOf(done, info), isFolder: false, revisionId, sha256);
             }
-        });
+        }
     }
 
     public override async Task<IDestinationRevision<string>> CreateRevisionAsync(
@@ -99,18 +103,48 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
             return await ciphertext!.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
         }
 
+        var before = info.Id is { Length: > 0 } known ? records()?.VersionOf(known) ?? 0 : 0;
         var revision = await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
             .ConfigureAwait(false);
 
-        return new RecordingRevision(revision, (done, sha256) =>
+        return new RecordingRevision(revision, Finished, (id, revisionId, sha256) => NotHeard(id, revisionId, before, () => Finished(info.Copy().WithId(id).WithRevisionId(revisionId), sha256)));
+
+        void Finished(NodeInfo<string> done, byte[]? sha256)
         {
             if (records() is { } target && (done.Id ?? info.Id) is { Length: > 0 } id && done.RevisionId is { Length: > 0 } revisionId)
             {
                 var name = string.IsNullOrEmpty(done.Name) ? info.Name : done.Name;
                 target.RecordRevision(id, done.ParentId ?? info.ParentId, string.IsNullOrEmpty(name) ? null : name, revisionId, sha256);
             }
-        });
+        }
     }
+
+    /// <summary>
+    /// An upload whose last request was sent and whose answer did not get here: whether the Drive has the version is
+    /// asked, and it is recorded as it would have been. Not once anything was recorded of the file since: that is newer.
+    /// </summary>
+    /// <param name="before">The version of the file's record as the upload began (0: none).</param>
+    private void NotHeard(string id, string revisionId, long before, Action record)
+    {
+        if (late is not null && records() is { } target)
+        {
+            late.Ask(id, revisionId, () => ReferenceEquals(records(), target) && target.VersionOf(id) == before, record);
+        }
+    }
+
+    /// <summary>A short request that is to be recorded: its answer is waited for a moment longer than a stop would.</summary>
+    private Task<T> HearOutAsync<T>(Func<CancellationToken, Task<T>> request, CancellationToken cancellationToken) =>
+        late is null || records() is null ? request(cancellationToken) : late.HearOutAsync(request, cancellationToken);
+
+    private Task HearOutAsync(Func<CancellationToken, Task> request, CancellationToken cancellationToken) =>
+        HearOutAsync(
+            async token =>
+            {
+                await request(token).ConfigureAwait(false);
+
+                return true;
+            },
+            cancellationToken);
 
     public override async Task MoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
     {
@@ -120,7 +154,7 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
             return;
         }
 
-        await base.MoveAsync(info, destinationInfo, cancellationToken).ConfigureAwait(false);
+        await HearOutAsync(token => base.MoveAsync(info, destinationInfo, token), cancellationToken).ConfigureAwait(false);
         RecordMove(info, destinationInfo);
     }
 
@@ -132,7 +166,7 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
             return;
         }
 
-        await base.MoveAsync(sourceNodes, destinationInfo, cancellationToken).ConfigureAwait(false);
+        await HearOutAsync(token => base.MoveAsync(sourceNodes, destinationInfo, token), cancellationToken).ConfigureAwait(false);
         foreach (var source in sourceNodes)
         {
             RecordMove(source, NodeInfo<string>.Empty().WithParentId(destinationInfo.Id ?? destinationInfo.ParentId).WithName(source.Name));
@@ -141,13 +175,13 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
 
     public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
-        await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
+        await HearOutAsync(token => base.DeleteAsync(info, token), cancellationToken).ConfigureAwait(false);
         RecordRemoved(info);
     }
 
     public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
-        await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
+        await HearOutAsync(token => base.DeletePermanentlyAsync(info, token), cancellationToken).ConfigureAwait(false);
         RecordRemoved(info);
     }
 
@@ -173,7 +207,9 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
     }
 
     /// <summary>An upload: the SHA-256 of what it read is taken as it reads, and recorded once the Drive has the version.</summary>
-    private sealed class RecordingRevision(IDestinationRevision<string> inner, Action<NodeInfo<string>, byte[]?> finished) : IDestinationRevision<string>
+    /// <param name="finished">Told of the version the Drive has now.</param>
+    /// <param name="notHeard">Told of the file and version that the Drive may have, where the upload ended before its answer was here.</param>
+    private sealed class RecordingRevision(IDestinationRevision<string> inner, Action<NodeInfo<string>, byte[]?> finished, Action<string, string, byte[]?> notHeard) : IDestinationRevision<string>
     {
         private HashingStream? _hashing;
 
@@ -200,8 +236,18 @@ internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner,
 
         public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
-            _hashing = new HashingStream(source, writing: false);
-            await inner.WriteContentAsync(Backend.TransferPause.Through(source, _hashing), expectedChecksum, cancellationToken).ConfigureAwait(false);
+            var hashing = _hashing = new HashingStream(source, writing: false);
+            var last = LastRequest.Follow();
+            try
+            {
+                await inner.WriteContentAsync(Backend.TransferPause.Through(source, hashing), expectedChecksum, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (last.PerhapsTaken is not null)
+            {
+                var (id, revisionId) = last.PerhapsTaken!.Value;
+                notHeard(id, revisionId, hashing.Finish());
+                throw;
+            }
         }
 
         public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)

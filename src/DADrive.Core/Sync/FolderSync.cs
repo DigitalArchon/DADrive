@@ -156,6 +156,15 @@ public sealed record RecordsTimings
     /// Well within the app's own wait for an answer.
     /// </summary>
     public TimeSpan AcceptWait { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long after a stop the Drive's answer to a short request (a folder made, a move, a removal) is still waited for,
+    /// so that what it did is recorded. Within the time a stopped transfer, or a sync folder's engine, is given to end.
+    /// </summary>
+    public TimeSpan AnswerWait { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long after an upload was stopped as it ended the Drive is first asked whether it has it (then longer each time).</summary>
+    public TimeSpan StoppedUploadAskedAfter { get; init; } = TimeSpan.FromSeconds(1);
 }
 
 /// <summary>

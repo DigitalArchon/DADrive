@@ -394,7 +394,9 @@ how many went up. (The checks of a single file's upload apply to each; **Pause**
   same name and content as one there is not sent again. Any other file whose name is taken is left
   out, and the line says so.
 - If you stop it, or some files could not go up, what went up stays on your Drive. The line says
-  how many did not and why the first did not, and **Resume** sends only the rest.
+  how many did not and why the first did not, and **Resume** sends only the rest. A file that was
+  just ending as you pressed Stop may still arrive: DA Drive asks your Drive about it, and with
+  [change records](#change-records) on records it as its own.
 - To tell what is there already, files with the same name and size are read again here and compared
   with the checksum on your Drive. In an encrypted folder there is no such checksum: what this upload
   sent is remembered until it is done, and other files are read back from your Drive, which takes as

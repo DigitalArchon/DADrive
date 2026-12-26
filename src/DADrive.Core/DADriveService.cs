@@ -843,6 +843,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     public async Task StopAsync()
     {
         _signIn?.Cancel();
+
+        // An upload of the Drive page that is just ending is let end, and is recorded: cut off there, Proton had it and
+        // nothing here knew. (A sync folder's uploads have the same wait as its engine stops.) Two seconds at most, and
+        // none at all while none is ending.
+        using var ending = _backend is { } uploading ? await uploading.QuietUploadsAsync().ConfigureAwait(false) : null;
         await _stopping.CancelAsync().ConfigureAwait(false);
 
         // Unmounted first: a program waiting on a file is told at once, and nothing is left mounted to hang anyone.
@@ -1191,6 +1196,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 return;
             }
 
+            // No upload of the Drive page ends from here on, and one just ending is recorded, before the records are put
+            // away (see StopAsync).
+            using var ending = await backend.QuietUploadsAsync().ConfigureAwait(false);
             Unsubscribe(backend);
             await StopEnginesAsync().ConfigureAwait(false);
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Diagnostics;
+using System.Net;
 using System.Text.RegularExpressions;
 
 namespace DADrive.Core.Backend.ProtonAccount;
@@ -192,7 +193,24 @@ internal sealed class CommitGateHandler(CommitGate gate, CommitNotes? notes = nu
             notes?.Sending(noted.Link, noted.Revision);
         }
 
-        var response = await gate.PassAsync(() => base.SendAsync(request, cancellationToken), cancellationToken).ConfigureAwait(false);
+        // Told to who follows this upload for the change records: should its answer not get there, the Drive is asked
+        // what became of it.
+        var followed = ids is null ? null : Records.LastRequest.Current;
+        var response = await gate.PassAsync(
+            () =>
+            {
+                if (ids is { } sent)
+                {
+                    followed?.Sending(sent.Link, sent.Revision);
+                }
+
+                return base.SendAsync(request, cancellationToken);
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (IsRefusal(response.StatusCode))
+        {
+            followed?.Refused();
+        }
 
         // Answered (taken or refused): the engine has the answer. A request that ended without one (cut off, given up
         // on by a stop) keeps its note: Proton may have taken it.
@@ -203,4 +221,11 @@ internal sealed class CommitGateHandler(CommitGate gate, CommitNotes? notes = nu
 
         return response;
     }
+
+    /// <summary>
+    /// Whether the answer says for sure that Proton did not take the request. An error of the server's, or of something on
+    /// the way, does not; nor does 422, which is also what a version that was taken before is answered with.
+    /// </summary>
+    private static bool IsRefusal(HttpStatusCode status) =>
+        (int)status is >= 400 and < 500 && status is not (HttpStatusCode.RequestTimeout or HttpStatusCode.UnprocessableEntity);
 }

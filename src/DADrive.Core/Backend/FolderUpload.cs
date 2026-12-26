@@ -78,6 +78,13 @@ internal sealed class FolderUpload(
         /// <summary>The folders on the Drive that the folders in it go into, by their path below it: those made for them, and those that were there and were added to.</summary>
         internal ConcurrentDictionary<string, string> Folders { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>
+        /// The folders in it that the Drive was asked to make, and did not answer about (stopped, or the connection lost), by
+        /// their path below it: which folder of the Drive each was to be made in. One found there by the next run is this
+        /// upload's own.
+        /// </summary>
+        internal ConcurrentDictionary<string, string> Unanswered { get; } = new(StringComparer.Ordinal);
+
         /// <summary>Something may have been put there.</summary>
         internal bool Begun { get; set; }
 
@@ -355,6 +362,7 @@ internal sealed class FolderUpload(
         // Done with: there is no run after this one.
         asked.Sent.Clear();
         asked.Folders.Clear();
+        asked.Unanswered.Clear();
     }
 
     /// <summary>Opens a folder by its path, to look at it only. The folder chosen may itself be a link to one.</summary>
@@ -580,10 +588,15 @@ internal sealed class FolderUpload(
                 if (folder.Same is null)
                 {
                     ThrowIfNotToGoUp(folder.Name);
-                    folder.DriveId = asked.Folders[folder.Relative] = await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
+                    folder.DriveId = asked.Folders[folder.Relative] = await MakeAsync(folder, parentId, cancellationToken).ConfigureAwait(false);
                 }
                 else if (folder.Same is { IsFolder: true, ContentNotOurs: false })
                 {
+                    if (asked.Unanswered.TryRemove(folder.Relative, out var into) && into == parentId)
+                    {
+                        await browser.MadeHereAsync(folder.Same, cancellationToken).ConfigureAwait(false);
+                    }
+
                     asked.Folders[folder.Relative] = folder.Same.Id;
                     Compare(folder, await ListAsync(folder.Same.Id, cancellationToken).ConfigureAwait(false));
                     folder.DriveId = folder.Same.Id;
@@ -612,6 +625,20 @@ internal sealed class FolderUpload(
                     _gaveUp = folder.NotMade;
                 }
             }
+        }
+    }
+
+    /// <summary>Has a folder made, and remembers it where the Drive's answer to that was not heard: it may be there all the same.</summary>
+    private async Task<string> MakeAsync(LocalFolder folder, string parentId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await makeFolder(parentId, folder.Name, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!OfItAlone(ex))
+        {
+            asked.Unanswered[folder.Relative] = parentId;
+            throw;
         }
     }
 
