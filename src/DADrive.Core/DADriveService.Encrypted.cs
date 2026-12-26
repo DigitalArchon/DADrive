@@ -2010,7 +2010,26 @@ public sealed partial class DADriveService
     }
 
     /// <summary>What this computer knows for good of the folders at the top of the Drive it cannot place by itself (see <see cref="TopFolderAnswers"/>).</summary>
-    private TopFolderAnswers TopAnswers => _topAnswers ??= new TopFolderAnswers(_vault, TopAnswersItemName, _loggerFactory.CreateLogger<TopFolderAnswers>());
+    /// <remarks>
+    /// One for the service, whoever asks first. Folders made at the same moment each got one of their own, and all but
+    /// one were forgotten again: a folder just made here was then asked about, and nothing went into it (second review of
+    /// 26 December).
+    /// </remarks>
+    private TopFolderAnswers TopAnswers
+    {
+        get
+        {
+            if (Volatile.Read(ref _topAnswers) is { } known)
+            {
+                return known;
+            }
+
+            // Reads nothing before it is asked something: one made for nothing is just dropped.
+            var made = new TopFolderAnswers(_vault, TopAnswersItemName, _loggerFactory.CreateLogger<TopFolderAnswers>());
+
+            return Interlocked.CompareExchange(ref _topAnswers, made, null) ?? made;
+        }
+    }
 
     /// <summary>Kept with the encrypted folders' keys, and deleted with them at sign-out (not with a removed folder's key).</summary>
     private const string TopAnswersItemName = EncryptedItemPrefix + "top-folders";

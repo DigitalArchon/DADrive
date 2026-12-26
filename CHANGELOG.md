@@ -21,6 +21,9 @@ then is listed under it.
 
 - An import into Photos counts on its transfer line as it goes: the line stayed at the text it began with, so how many
   photos went up, and how many were there already, was not shown.
+- Folders made at the top of your Drive at the same moment, soon after DA Drive had started, could be forgotten again as
+  made here: the Drive page then asked whether such a folder is one of your encrypted folders, and an upload into it
+  failed until that was answered.
 - An upload into a folder shared with you shows **Checking** while the file is first read, as other uploads do.
 
 ## [1.3.0-beta.2] - 2026-12-22

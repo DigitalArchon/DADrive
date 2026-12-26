@@ -9,8 +9,9 @@ using DADrive.Sync.Linux.FileSystem;
 namespace DADrive.Core.Tests;
 
 /// <summary>
-/// Folder uploads that wait their turn: what goes up is the folder that was there as the user chose it, whatever has its
-/// path when its turn comes, and nothing waits for a share that does not answer (second review of 26 December).
+/// Folder uploads that wait their turn, and several at once: what goes up is the folder that was there as the user chose
+/// it, whatever has its path when its turn comes; nothing waits for a share that does not answer; and folders made at
+/// the top of the Drive at the same moment are each known to be plain (second review of 26 December).
 /// </summary>
 public sealed class FolderUploadQueueTests : FolderUploadTestBase
 {
@@ -170,5 +171,44 @@ public sealed class FolderUploadQueueTests : FolderUploadTestBase
         {
             answers.Set();
         }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public async Task Folders_made_at_the_top_at_the_same_moment_are_each_known_to_be_plain_and_get_their_files(int round)
+    {
+        // As the first thing a service does: what it knows of the folders at the top is first asked for by all of them.
+        await using var a = await A.StartServiceAsync();
+        var root = a.DriveRoot();
+        var together = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var made = 0;
+        A.Proton.HoldAnswer = request =>
+        {
+            if (request.Method != HttpMethod.Post || !request.RequestUri!.AbsolutePath.EndsWith("/folders", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (Interlocked.Increment(ref made) == 3)
+            {
+                together.TrySetResult();
+            }
+
+            return together.Task;
+        };
+        var uploads = Enumerable.Range(0, 3).Select(i => a.StartUploadFolder(Source($"Round {round}, {i}", ("a.txt", "a")), root)).ToArray();
+        foreach (var upload in uploads)
+        {
+            var ended = await EndedAsync(A, a, upload);
+            Assert.True(ended.Status == ActivityStatus.Done, ended.Error);
+            Assert.Null(await a.TopFolderQuestionAsync((await NamedAsync(a, root, ended.Name)).Id, Ct));
+        }
+
+        Assert.Equal(3, made);
     }
 }
