@@ -793,28 +793,37 @@ internal sealed partial class ProtonDriveBrowser(
     public async Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         if (IsSharedWithMe(parentId)) { await Sharing().UploadSharedAsync(parentId, localFilePath, name, false, progress, cancellationToken).ConfigureAwait(false); return; }
-        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
-        var file = new FileInfo(localFilePath);
 
-        // Chosen through a link (a file dialog gives the link's path): the file it leads to is what is uploaded, with
-        // that file's size and time. A link's own are the link's, and the upload then failed its check of the content.
-        if (file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+        // Chosen through a link (a file dialog gives the link's path): the file it leads to is what is opened, and its
+        // size and time are taken from there.
+        await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await UploadOpenFileAsync(content, localFilePath, name, parentId, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<UploadedFile> UploadOpenFileAsync(FileStream content, string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        if (IsSharedWithMe(parentId))
         {
-            file = target;
+            return await Sharing().UploadSharedAsync(parentId, content, localFilePath, name, false, progress, cancellationToken).ConfigureAwait(false);
         }
 
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+
         // The SHA-1 lets Proton's client check that what reached the Drive is what was read here. If the file
-        // changes in the meantime, the check fails and the upload with it, rather than storing a mix.
-        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, progress as IFileProgress, cancellationToken).ConfigureAwait(false) };
+        // changes in the meantime, the check fails and the upload with it, rather than storing a mix. The file is the
+        // one that is open from here to the end: its path may lead to another by the time it is sent.
+        var size = content.Length;
+        var modified = File.GetLastWriteTimeUtc(content.SafeFileHandle);
+        content.Position = 0;
+        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(content, progress as IFileProgress, cancellationToken).ConfigureAwait(false) };
+        content.Position = 0;
 
         var info = NodeInfo<string>.File()
             .WithParentId(parentId)
             .WithName(name)
-            .WithSize(file.Length)
-            .WithLastWriteTimeUtc(file.LastWriteTimeUtc);
-
-        await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
-        var plain = new PlainFile(file, content);
+            .WithSize(size)
+            .WithLastWriteTimeUtc(modified);
+        var plain = new PlainFile(new FileInfo(localFilePath), content);
 
         await using var revision = await client.CreateFileAsync(
             info,
@@ -826,8 +835,33 @@ internal sealed partial class ProtonDriveBrowser(
 
         await revision.WriteContentAsync(TransferPause.For(content, content.Length, progress), checksum, cancellationToken).ConfigureAwait(false);
 
-        await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
+        var made = await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
+
+        return new UploadedFile(made.Id, made.RevisionId, Convert.ToHexStringLower(checksum.Sha1.Value.Span));
+    }
+
+    public async Task<string?> ContentSha1Async(string id, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        if (ProtonPhotos.Owns(id) || IsSharedWithMe(id))
+        {
+            return null;
+        }
+
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+        await using var source = await client.OpenFileForReadingAsync(current, cancellationToken).ConfigureAwait(false);
+
+        // Held against what was signed for this version, as a download is (in an encrypted folder the layer below does).
+        var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
+        (progress as IFileProgress)?.StartFile(source.Size, checking: true);
+        using var read = new Sha1WriteStream(new ProgressStream(Stream.Null, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size));
+        await source.CopyContentToAsync(read, cancellationToken).ConfigureAwait(false);
+        var sha1 = read.Digest();
+
+        return Sha1WriteStream.Matches(sha1, signed.Sha1)
+            ? Convert.ToHexStringLower(sha1)
+            : throw new FileSystemClientException<string>("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure, id);
     }
 
     public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
@@ -943,7 +977,8 @@ internal sealed partial class ProtonDriveBrowser(
             isFolder,
             isFolder || info.Size < 0 ? null : info.Size,
             info.LastWriteTimeUtc == default ? null : info.LastWriteTimeUtc,
-            RevisionId: isFolder ? null : info.RevisionId);
+            RevisionId: isFolder ? null : info.RevisionId,
+            Sha1: isFolder ? null : info.Sha1Digest);
     }
 
     internal static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, IFileProgress? progress, CancellationToken cancellationToken)
@@ -1010,9 +1045,10 @@ internal sealed partial class ProtonDriveBrowser(
     /// <summary>A local file as the upload sees it: its times and optional desktop thumbnail.</summary>
     internal sealed class PlainFile(FileInfo file, FileStream content) : IThumbnailProvider, IFileMetadataProvider
     {
-        public DateTime CreationTimeUtc => file.CreationTimeUtc;
+        // Of the file that is open, not of what has its path now.
+        public DateTime CreationTimeUtc { get; } = File.GetCreationTimeUtc(content.SafeFileHandle);
 
-        public DateTime LastWriteTimeUtc => file.LastWriteTimeUtc;
+        public DateTime LastWriteTimeUtc { get; } = File.GetLastWriteTimeUtc(content.SafeFileHandle);
 
         public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
             DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer.Instance.FromHandleAsync(content.SafeFileHandle, file.FullName, numberOfPixelsOnLargestSide, maxNumberOfBytes, cancellationToken);

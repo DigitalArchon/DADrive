@@ -336,7 +336,7 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Contains("already a folder called \"Report\"", await DownloadedAsync(service, refused), StringComparison.Ordinal);
         var again = service.ResumeTransfer(refused);
         Assert.Equal("done", await DownloadedAsync(service, again));
-        Assert.Equal("Uploaded 0 files; 2 were there already (same name, size and time)", service.GetState().Transfers.Single(t => t.Id == again).Outcome);
+        Assert.Equal("Uploaded 0 files; 2 were there already (same name and content)", service.GetState().Transfers.Single(t => t.Id == again).Outcome);
     }
 
     [Fact]

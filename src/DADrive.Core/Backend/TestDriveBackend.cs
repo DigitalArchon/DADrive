@@ -152,6 +152,24 @@ public sealed class TestDriveBackend : IDriveBackend
             progress?.Report(1);
         }
 
+        public async Task<UploadedFile> UploadOpenFileAsync(FileStream content, string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
+        {
+            content.Position = 0;
+            var bytes = new byte[content.Length];
+            await content.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            drive.UploadInto(parentId, name, bytes, File.GetLastWriteTimeUtc(content.SafeFileHandle));
+            progress?.Report(1);
+
+            return new UploadedFile(null, null, Sha1Of(bytes));
+        }
+
+        public Task<string?> ContentSha1Async(string id, IProgress<double>? progress, CancellationToken cancellationToken) =>
+            Task.FromResult<string?>(Sha1Of(drive.ReadContent(id)));
+
+#pragma warning disable CA5350 // The checksum Proton's Drive keeps; it guards against corruption, not tampering.
+        private static string Sha1Of(byte[] content) => Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(content));
+#pragma warning restore CA5350
+
         public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
         {
             var content = drive.ReadContent(id);
@@ -178,9 +196,7 @@ public sealed class TestDriveBackend : IDriveBackend
                 }
             }
 
-#pragma warning disable CA5350 // The checksum Proton's Drive keeps; it guards against corruption, not tampering.
-            var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(content));
-#pragma warning restore CA5350
+            var digest = Sha1Of(content);
             named?.Invoke(digest);
             progress?.Report(1);
 

@@ -5,21 +5,17 @@ using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
 
-/// <summary>
-/// A folder of this computer uploaded from the Drive page with everything in it, through the service and Proton's own
-/// client code, on the stand-in Drive. Nothing on the Drive is written over, nothing goes into a folder that was there
-/// without the user saying so, and what did not go up is said.
-/// </summary>
-public sealed class FolderUploadTests : EncryptedFolderSyncBase
+/// <summary>What the tests of a folder uploaded from the Drive page share.</summary>
+public abstract class FolderUploadTestBase : EncryptedFolderSyncBase
 {
-    private static async Task<TransferInfo> EndedAsync(ProtonDriveHarness computer, DADriveService service, int transfer)
+    private protected static async Task<TransferInfo> EndedAsync(ProtonDriveHarness computer, DADriveService service, int transfer)
     {
         await computer.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the transfer over");
 
         return service.GetState().Transfers.Single(t => t.Id == transfer);
     }
 
-    private string Source(string name, params (string Path, string Content)[] files)
+    private protected string Source(string name, params (string Path, string Content)[] files)
     {
         var folder = Directory.CreateDirectory(Path.Combine(A.Folder.Combine("sources"), name)).FullName;
         foreach (var (path, content) in files)
@@ -31,14 +27,14 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
         return folder;
     }
 
-    private static void MakePipe(string path)
+    private protected static void MakePipe(string path)
     {
         using var made = Process.Start("mkfifo", [path]);
         Assert.True(made.WaitForExit(5_000) && made.ExitCode == 0);
     }
 
     /// <summary>A folder of the Drive as it comes down again: what is really there, content and all.</summary>
-    private async Task<SortedDictionary<string, string>> OnDriveAsync(DADriveService service, string id)
+    private protected async Task<SortedDictionary<string, string>> OnDriveAsync(DADriveService service, string id)
     {
         var into = Directory.CreateDirectory(A.Folder.Combine("down-" + Guid.NewGuid().ToString("N"))).FullName;
         var ended = await EndedAsync(A, service, service.StartDownloadFolder(id, "it", into));
@@ -47,9 +43,26 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
         return FolderContent.Of(Path.Combine(into, "it"));
     }
 
-    private static async Task<DriveItemInfo> NamedAsync(DADriveService service, string folderId, string name) =>
+    private protected static async Task<DriveItemInfo> NamedAsync(DADriveService service, string folderId, string name) =>
         (await service.ListDriveAsync(folderId, Ct)).Single(i => i.Name == name);
 
+    /// <summary>Uploads a folder into a place where one of its name is, and says to add to it.</summary>
+    private protected async Task<TransferInfo> AddedToAsync(DADriveService service, string source, string parentId)
+    {
+        var refused = await EndedAsync(A, service, service.StartUploadFolder(source, parentId));
+        Assert.True(refused.CanResume, refused.Error);
+
+        return await EndedAsync(A, service, service.ResumeTransfer(refused.Id));
+    }
+}
+
+/// <summary>
+/// A folder of this computer uploaded from the Drive page with everything in it, through the service and Proton's own
+/// client code, on the stand-in Drive. Nothing on the Drive is written over, nothing goes into a folder that was there
+/// without the user saying so, and what did not go up is said.
+/// </summary>
+public sealed class FolderUploadTests : FolderUploadTestBase
+{
     [Fact]
     public async Task A_folder_goes_up_with_everything_in_it_as_one_transfer_links_and_special_files_left_out_and_said()
     {
@@ -108,11 +121,10 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
             new SortedDictionary<string, string>(StringComparer.Ordinal) { ["New/note.txt"] = "a note", ["Old/letter.txt"] = "a letter", ["mine.txt"] = "mine", ["new.txt"] = "new", ["same.txt"] = "the same" },
             await OnDriveAsync(a, papers.Id));
 
-        // All of it there: a run with nothing to send says so, and is done.
+        // All of it there, whatever its times say: a run with nothing to send says so, and is done.
         await File.WriteAllTextAsync(Path.Combine(source, "mine.txt"), "mine", Ct);
-        File.SetLastWriteTimeUtc(Path.Combine(source, "mine.txt"), (await NamedAsync(a, papers.Id, "mine.txt")).ModifiedUtc!.Value);
         var again = await EndedAsync(A, a, a.ResumeTransfer((await EndedAsync(A, a, a.StartUploadFolder(source, root))).Id));
-        Assert.Equal((ActivityStatus.Done, "Uploaded 0 files; 5 were there already (same name, size and time)"), (again.Status, again.Outcome));
+        Assert.Equal((ActivityStatus.Done, "Uploaded 0 files; 5 were there already (same name and content)"), (again.Status, again.Outcome));
 
         // A file in its place is not a folder to add to.
         await File.WriteAllTextAsync(A.Folder.Combine("Plans"), "a file", Ct);
@@ -145,7 +157,7 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
         var films = await NamedAsync(a, a.DriveRoot(), "Films");
         var done = await EndedAsync(A, a, a.ResumeTransfer(upload));
         Assert.True(done.Status == ActivityStatus.Done, done.Error);
-        Assert.EndsWith("there already (same name, size and time)", done.Outcome, StringComparison.Ordinal);
+        Assert.EndsWith("there already (same name and content)", done.Outcome, StringComparison.Ordinal);
         Assert.Equal(films.Id, (await NamedAsync(a, a.DriveRoot(), "Films")).Id);
         Assert.Equal(FolderContent.Of(source), await OnDriveAsync(a, films.Id));
     }
@@ -252,7 +264,7 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
         Assert.Throws<ServiceException>(() => a.StartUploadFolder("/", a.DriveRoot()));
         Assert.Throws<ServiceException>(() => a.StartUploadFolder("relative", a.DriveRoot()));
         var gone = await EndedAsync(A, a, a.StartUploadFolder(A.Folder.Combine("no such folder"), a.DriveRoot()));
-        Assert.Equal((ActivityStatus.Failed, "The folder to upload is not there.", false), (gone.Status, gone.Error, gone.CanResume));
+        Assert.Equal((ActivityStatus.Failed, "The folder to upload is not there. Nothing was uploaded.", false), (gone.Status, gone.Error, gone.CanResume));
         Assert.Empty(await a.ListDriveAsync(a.DriveRoot(), Ct));
     }
 
@@ -294,8 +306,8 @@ public sealed class FolderUploadTests : EncryptedFolderSyncBase
 
         Assert.DoesNotContain(A.Proton.Requests, r => r.Body?.Contains("TOP SECRET", StringComparison.Ordinal) == true);
 
-        // A second time, added to: what is there is known by its plain name, size and time.
+        // A second time, added to: what is there is known by its plain name and content.
         var again = await EndedAsync(A, a, a.ResumeTransfer((await EndedAsync(A, a, a.StartUploadFolder(source, folder.RemoteFolderId))).Id));
-        Assert.Equal("Uploaded 0 files; 2 were there already (same name, size and time)", again.Outcome);
+        Assert.Equal("Uploaded 0 files; 2 were there already (same name and content)", again.Outcome);
     }
 }

@@ -780,7 +780,8 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
             if (editor) _listedViewers.TryRemove(id, out _);
             else if (_listedViewers.Count < 10000) _listedViewers[id] = 0;
             items.Add(node is FileNode file
-                ? new DriveItem(id, parent, name, false, file.ActiveRevision.ClaimedSize ?? file.ActiveRevision.StorageSize, file.ActiveRevision.ClaimedModificationTime, RevisionId: file.ActiveRevision.Uid.ToString(), SharedEditor: editor)
+                ? new DriveItem(id, parent, name, false, file.ActiveRevision.ClaimedSize ?? file.ActiveRevision.StorageSize, file.ActiveRevision.ClaimedModificationTime, RevisionId: file.ActiveRevision.Uid.ToString(), SharedEditor: editor,
+                    Sha1: file.ActiveRevision.ClaimedDigests is { Sha1: { Length: 20 } sha1 } ? Convert.ToHexStringLower(sha1.Span) : null)
                 : new DriveItem(id, parent, name, true, null, null, SharedEditor: editor));
         }
 

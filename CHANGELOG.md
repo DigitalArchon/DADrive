@@ -13,8 +13,9 @@ then is listed under it.
 - **Upload a folder from the Drive page.** **Upload a folder…**, beside **Upload…**, copies a folder of this computer
   with everything in it into the folder you are looking at, as one transfer; only files could be chosen before. Nothing
   on your Drive is written over: where a folder of that name is there already, nothing goes into it until you press
-  **Resume**, which adds what it does not have. An upload that was stopped, or did not all go up, says so and goes on
-  from there with **Resume** too. Links and special files are left out, and the line says how many.
+  **Resume**, which adds what it does not have; whether a file is there already is told by its content. An upload that
+  was stopped, or did not all go up, says so and goes on from there with **Resume** too, in the same folder on your
+  Drive or not at all. Links and special files are left out, and the line says how many.
 
 ### Fixed
 

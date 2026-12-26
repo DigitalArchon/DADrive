@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Concurrent;
 using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.Interop;
@@ -11,19 +12,29 @@ namespace DADrive.Core.Backend;
 /// A folder of this computer uploaded from the Drive page with everything below it, as one transfer. The folder is
 /// looked through to the end first (what there is, and how much), then its folders are made on the Drive, then its files
 /// go up. Nothing that is on the Drive is written over: where a folder of the same name is there already, nothing goes
-/// into it unless the user said so (<c>addTo</c>), and a file whose name is taken there is left alone, and said to be.
+/// into it unless the user said so (by Resume), and a file whose name is taken there is left alone, and said to be.
 /// </summary>
+/// <remarks>
+/// Both ends are the ones the user chose, for as long as the upload is on the list. Here: the folder is opened once for
+/// a run and everything in it opened from there, no link followed, and each file is checked and sent through one open
+/// file; a run after the first is of that very folder, or of none. On the Drive: the folder its content goes into is
+/// known by its ID, not by its name, and a run that does not find that one where it was stops and says so. (By name, a
+/// renamed encrypted folder had an ordinary one made in its place, and the files went into that one, readable by
+/// Proton's own apps: review of 26 December.)
+/// </remarks>
+/// <param name="asked">What was asked for, and what the runs before this one found.</param>
 /// <param name="browser">The Drive page's view of the Drive: what goes into an encrypted folder is encrypted on the way.</param>
 /// <param name="makeFolder">Makes a folder on the Drive (in a folder, by a name) as the Drive page does; answers with its ID, or throws what the Drive page's view of the Drive threw.</param>
-/// <param name="upload">Uploads a file (its path) into a folder of the Drive as the Drive page does.</param>
+/// <param name="upload">Uploads an open file (and the path it was opened at) into a folder of the Drive as the Drive page does.</param>
 /// <param name="checkName">Throws where a file or folder of that name may not go up.</param>
 /// <param name="uploadsMoved">How many signs there have been that an upload of the service moved: one waiting its turn behind them is not stuck.</param>
 /// <param name="uploadMoved">Told when a file of this upload moved.</param>
 /// <param name="limits">How long each kind of wait may go on with nothing moving.</param>
 internal sealed class FolderUpload(
+    FolderUpload.Asked asked,
     IDriveBrowser browser,
     Func<string, string, CancellationToken, Task<string>> makeFolder,
-    Func<string, string, IProgress<double>, CancellationToken, Task> upload,
+    Func<FileStream, string, string, IProgress<double>, CancellationToken, Task<UploadedFile>> upload,
     Action<string> checkName,
     Func<long> uploadsMoved,
     Action uploadMoved,
@@ -33,6 +44,39 @@ internal sealed class FolderUpload(
     /// <param name="Listing">For the Drive to send the next item of a folder.</param>
     /// <param name="Upload">For any upload of the service to get further.</param>
     internal sealed record Limits(TimeSpan Local, TimeSpan Listing, TimeSpan Upload);
+
+    /// <summary>
+    /// A folder upload as the user asked for it, kept with its line on the list: what it is of and goes into, once that
+    /// is known, and what the runs so far sent. Resume is another run of the same.
+    /// </summary>
+    internal sealed class Asked(string localFolder, string name, string parentId)
+    {
+        public string LocalFolder { get; } = localFolder;
+
+        /// <summary>The folder's name, here and on the Drive.</summary>
+        public string Name { get; } = name;
+
+        /// <summary>The folder on the Drive it was put into.</summary>
+        public string ParentId { get; } = parentId;
+
+        /// <summary>This run is not the first: the user pressed Resume.</summary>
+        public bool Again { get; set; }
+
+        /// <summary>Which folder of this computer it is: another one found at its path later is not sent.</summary>
+        internal (ulong Device, ulong Inode, long Id)? Here { get; set; }
+
+        /// <summary>
+        /// The folder on the Drive the content goes into: the one made for it, or the one of its name that was there and
+        /// that the user was told of. Null until there is one.
+        /// </summary>
+        internal string? Destination { get; set; }
+
+        /// <summary>Something may have been put there.</summary>
+        internal bool Begun { get; set; }
+
+        /// <summary>The files sent, by their ID on the Drive: which version that made, and the SHA-1 of what was sent. For where the Drive gives no checksum to go by.</summary>
+        internal ConcurrentDictionary<string, (string Revision, string Sha1)> Sent { get; } = new(StringComparer.Ordinal);
+    }
 
     /// <summary>The most items one upload takes: more is a folder to be synced, not sent in one go.</summary>
     internal const int MostItems = 100_000;
@@ -53,18 +97,19 @@ internal sealed class FolderUpload(
     /// <summary>How often the line says how far it is, at most.</summary>
     private const int SaidEveryMs = 250;
 
-    private sealed class LocalFolder(LocalFolder? parent, string name, string path)
+    private sealed class LocalFolder(LocalFolder? parent, string name)
     {
         public LocalFolder? Parent { get; } = parent;
 
         public string Name { get; } = name;
 
-        public string Path { get; } = path;
-
         public int Depth { get; } = parent is null ? 0 : parent.Depth + 1;
 
         /// <summary>Its path below the folder uploaded, for the user; the folder's own is its name.</summary>
         public string Relative => Parent is null ? Name : Parent.Below(Name);
+
+        /// <summary>The names on the way down to it from the folder uploaded.</summary>
+        public IEnumerable<string> Way => Parent is null ? [] : Parent.Way.Append(Name);
 
         public List<LocalFolder> Folders { get; } = [];
 
@@ -92,11 +137,18 @@ internal sealed class FolderUpload(
         public string Below(string name) => Parent is null ? name : $"{Relative}/{name}";
     }
 
-    private sealed record LocalFile(LocalFolder Folder, string Name, long Size, DateTime ModifiedUtc)
+    private sealed class LocalFile(LocalFolder folder, string name, long size)
     {
-        public string Path => System.IO.Path.Combine(Folder.Path, Name);
+        public LocalFolder Folder { get; } = folder;
+
+        public string Name { get; } = name;
+
+        public long Size { get; } = size;
 
         public string Relative => Folder.Below(Name);
+
+        /// <summary>The file of its name and size on the Drive, in the folder it goes into: whether that is the same one is still to be seen.</summary>
+        public DriveItem? There { get; set; }
     }
 
     /// <summary>Nothing moved for as long as is waited: said as that, and nothing more is tried.</summary>
@@ -124,15 +176,27 @@ internal sealed class FolderUpload(
     private long _checked;
     private long _said;
 
-    private volatile string? _on;
+    /// <summary>The folder of this computer, open for as long as this run goes on.</summary>
+    private SafeFd? _root;
 
-    /// <summary>Whether starting it again would go on from there: its folder is on the Drive, and something may still go into it.</summary>
+    /// <summary>Something that uses <see cref="_root"/> was let go of while it still ran: the folder is not closed under it.</summary>
+    private volatile bool _letGo;
+
+    /// <summary>
+    /// Whether another run may get further. One resumed says so from the start: a run that fails before it has got
+    /// anywhere, or is stopped, must not take the way back to what the runs before it did (review of 26 December).
+    /// </summary>
     public bool CanResume => _canResume;
 
-    private volatile bool _canResume;
+    private volatile bool _canResume = asked.Again;
+
+    /// <summary>Whether it can be resumed was settled by how it ended: not for just any failure.</summary>
+    private bool _settled;
 
     /// <summary>What to say of an upload that was stopped: that what went up is on the Drive. Null if nothing was put there.</summary>
-    public string? StoppedNote => _on is { } name ? $"What went up is on your Drive, in \"{name}\". Resume goes on from there." : null;
+    public string? StoppedNote => asked.Begun ? $"What went up is on your Drive, in \"{asked.Name}\". Resume goes on from there." : null;
+
+    private string NothingUploaded => asked.Begun ? "Nothing more was uploaded." : "Nothing was uploaded.";
 
     /// <summary>What to say of an upload that ended well.</summary>
     public string Outcome
@@ -142,65 +206,114 @@ internal sealed class FolderUpload(
             var there = Volatile.Read(ref _there);
             var uploaded = Volatile.Read(ref _uploaded);
             var said = there == 0 ? $"Uploaded {Counted(uploaded, "file")}"
-                : $"Uploaded {Counted(uploaded, "file")}; {there:N0} {WasOrWere(there)} there already (same name, size and time)";
+                : $"Uploaded {Counted(uploaded, "file")}; {there:N0} {WasOrWere(there)} there already (same name and content)";
 
             return _leftOut == 0 ? said : $"{said}. {Counted(_leftOut, "link or special file", "links or special files")} {WasOrWere(_leftOut)} left out";
         }
     }
 
-    /// <param name="addTo">
-    /// The user knows that a folder of that name may be there already, and wants what it does not have put into it. Not
-    /// taken for granted: that folder may be shared, or another one altogether.
-    /// </param>
     /// <param name="doing">Told what the upload is doing now, for its line.</param>
-    public async Task RunAsync(string localFolder, string name, string parentId, bool addTo, Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    public async Task RunAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
     {
         try
         {
-            await UploadAllAsync(localFolder, name, parentId, addTo, doing, progress, cancellationToken).ConfigureAwait(false);
+            await UploadAllAsync(doing, progress, cancellationToken).ConfigureAwait(false);
         }
-        catch (StalledException ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            // Before there was anything to say how far it got.
-            throw new ServiceException(ex.Message);
+            // Failed on the way (the Drive or this computer did not answer): nothing says it would again.
+            if (!_settled)
+            {
+                _canResume = true;
+            }
+
+            if (ex is StalledException)
+            {
+                // Before there was anything to say how far it got.
+                throw new ServiceException(ex.Message);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (!_letGo)
+            {
+                _root?.Dispose();
+            }
         }
     }
 
-    private async Task UploadAllAsync(string localFolder, string name, string parentId, bool addTo, Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    /// <summary>Refused for what it is: the first time, another run would be refused too. One resumed stays resumable.</summary>
+    private ServiceException Refused(string why, string whatNow = "")
     {
+        _settled = true;
+
+        return new ServiceException($"{why} {NothingUploaded}{whatNow}");
+    }
+
+    private async Task UploadAllAsync(Action<string> doing, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var name = asked.Name;
+        (ulong, ulong, long) found = default;
+        _root = await HereAsync(
+            () =>
+            {
+                // The folder chosen may itself be a link to one.
+                var root = LinuxFs.Open(Libc.AT_FDCWD, asked.LocalFolder, Libc.O_PATH | Libc.O_DIRECTORY, "open");
+                var stat = LinuxFs.StatRaw(root);
+                LinuxFs.TryGetId(root.Value, out var id, out _);
+                found = (stat.Device, stat.Inode, id);
+
+                return root;
+            },
+            cancellationToken).ConfigureAwait(false);
+        if ((asked.Here ??= found) != found)
+        {
+            throw Refused("The folder at that place on this computer is not the one this upload was started with.", " Put that one back and press Resume, or upload the folder again.");
+        }
+
         var folders = await WhileMovingAsync(
-            token => Task.FromResult(Look(localFolder, name, doing, token)),
+            token => Task.FromResult(Look(_root, name, doing, token)),
             () => Interlocked.Read(ref _looked),
             limits.Local,
-            "The folder on this computer stopped answering while it was looked through (a share that is gone, perhaps), so nothing was uploaded.",
+            $"The folder on this computer stopped answering while it was looked through (a share that is gone, perhaps). {NothingUploaded}",
             cancellationToken).ConfigureAwait(false);
         var top = folders[0];
 
-        // The folder itself: a new one, or the one there, if the user said so.
-        var there = await ListAsync(parentId, cancellationToken).ConfigureAwait(false);
-        if (there.TryGetValue(name, out var same))
+        // The folder it goes into: the one it went into before, or that the user was told of; else a new one.
+        var there = await ListAsync(asked.ParentId, cancellationToken).ConfigureAwait(false);
+        var same = there.GetValueOrDefault(name);
+        if (asked.Destination is { } destination)
+        {
+            // By its ID: another of its name is another folder, which nobody said anything about, and may be shared, or
+            // not encrypted where that one was.
+            if (same is not { IsFolder: true, ContentNotOurs: false } || same.Id != destination)
+            {
+                throw Refused($"The folder \"{name}\" that this goes into is not where it was on your Drive: it was renamed, moved or deleted{(same is null ? string.Empty : ", and something else has its name now")}.", " Put it back and press Resume, or upload the folder again.");
+            }
+
+            Compare(top, await ListAsync(destination, cancellationToken).ConfigureAwait(false));
+            top.DriveId = destination;
+        }
+        else if (same is not null)
         {
             if (!same.IsFolder || same.ContentNotOurs)
             {
-                throw new ServiceException($"There is already something else called \"{name}\" in that folder on your Drive, and nothing is written over it. Nothing was uploaded.");
+                throw Refused($"There is already something else called \"{name}\" in that folder on your Drive, and nothing is written over it.");
             }
 
-            if (!addTo)
-            {
-                _canResume = true;
+            asked.Destination = same.Id;
+            _settled = _canResume = true;
 
-                throw new ServiceException($"There is already a folder called \"{name}\" there on your Drive, so nothing was uploaded. Resume adds to it what it does not have; what is in it stays as it is.");
-            }
-
-            Compare(top, await ListAsync(same.Id, cancellationToken).ConfigureAwait(false));
-            top.DriveId = same.Id;
+            throw new ServiceException($"There is already a folder called \"{name}\" there on your Drive, so nothing was uploaded. Resume adds to it what it does not have; what is in it stays as it is.");
         }
         else
         {
-            top.DriveId = await makeFolder(parentId, name, cancellationToken).ConfigureAwait(false);
+            top.DriveId = asked.Destination = await makeFolder(asked.ParentId, name, cancellationToken).ConfigureAwait(false);
         }
 
-        _on = name;
+        asked.Begun = true;
         _canResume = true;
         await MakeFoldersAsync(folders, doing, cancellationToken).ConfigureAwait(false);
         await UploadFilesAsync(folders, doing, progress, cancellationToken).ConfigureAwait(false);
@@ -209,44 +322,67 @@ internal sealed class FolderUpload(
         {
             // Nothing but names that are taken: trying again would find them taken again.
             _canResume = _filesNotUp.Count > _clashes || _foldersNotUp.Count > 0;
+            _settled = true;
 
             throw new ServiceException(Incomplete());
         }
+
+        // Done with: there is no run after this one.
+        asked.Sent.Clear();
     }
 
-    /// <summary>Everything in the folder, each folder after the one it is in. The folder chosen may be a link to one; no link in it is followed.</summary>
-    private List<LocalFolder> Look(string localFolder, string name, Action<string> doing, CancellationToken cancellationToken)
+    /// <summary>Opens the folder on this computer.</summary>
+    private async Task<SafeFd> HereAsync(Func<SafeFd> open, CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(localFolder))
+        try
         {
-            throw new ServiceException("The folder to upload is not there.");
+            return await WhileMovingAsync(
+                _ => Task.FromResult(open()),
+                static () => 0,
+                limits.Local,
+                $"The folder on this computer does not answer (a share that is gone, perhaps). {NothingUploaded}",
+                cancellationToken).ConfigureAwait(false);
         }
+        catch (LinuxIoException ex) when (ex.Errno is Libc.ENOENT or Libc.ENOTDIR)
+        {
+            throw Refused("The folder to upload is not there.");
+        }
+        catch (IOException)
+        {
+            throw Refused("The folder to upload cannot be read.");
+        }
+    }
 
-        var all = new List<LocalFolder> { new(null, name, localFolder) };
+    /// <summary>Everything in the folder, each folder after the one it is in. No link in it is followed.</summary>
+    private List<LocalFolder> Look(SafeFd root, string name, Action<string> doing, CancellationToken cancellationToken)
+    {
+        var all = new List<LocalFolder> { new(null, name) };
         var items = 0;
         for (var at = 0; at < all.Count; at++)
         {
             var folder = all[at];
             try
             {
-                foreach (var path in Directory.EnumerateFileSystemEntries(folder.Path, "*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.None }))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    Interlocked.Increment(ref _looked);
-                    if (++items > MostItems)
+                using var opened = LinuxFs.OpenDirectoryBelow(root, folder.Way);
+                LinuxFs.VisitNames(
+                    opened,
+                    entry =>
                     {
-                        throw new ServiceException($"This folder holds more than {MostItems:N0} items: too many to upload in one go. Sync it instead (Folders page), or upload its folders one by one. Nothing was uploaded.");
-                    }
-
-                    Take(folder, path, all);
-                    Say(doing, () => $"Looking through the folder: {items:N0} items so far");
-                }
+                        Count();
+                        Take(folder, opened, entry, all);
+                    },
+                    () =>
+                    {
+                        Count();
+                        _filesNotUp.Add((folder.Below("…"), "its name is not text"));
+                    },
+                    cancellationToken);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            catch (IOException)
             {
                 if (folder.Parent is null)
                 {
-                    throw new ServiceException("The folder to upload cannot be read. Nothing was uploaded.");
+                    throw Refused("The folder to upload cannot be read.");
                 }
 
                 // Not to be read, or not to its end: what was read of it goes up, and it is said.
@@ -257,24 +393,36 @@ internal sealed class FolderUpload(
         _files = all.Sum(f => f.Files.Count) + _filesNotUp.Count;
 
         return all;
+
+        void Count()
+        {
+            Interlocked.Increment(ref _looked);
+            if (++items > MostItems)
+            {
+                throw Refused($"This folder holds more than {MostItems:N0} items: too many to upload in one go. Sync it instead (Folders page), or upload its folders one by one.");
+            }
+
+            Say(doing, () => $"Looking through the folder: {items:N0} items so far");
+        }
     }
 
-    private void Take(LocalFolder folder, string path, List<LocalFolder> all)
+    private void Take(LocalFolder folder, SafeFd opened, string name, List<LocalFolder> all)
     {
-        var name = Path.GetFileName(path);
         try
         {
-            switch (KindOf(path))
+            // Not followed, and not opened for reading. Its file ID is not asked for: not every file system gives one.
+            using var fd = LinuxFs.OpenPath(opened.Value, name);
+            var stat = LinuxFs.Describe(fd.Value, idOnlyOnDevice: ulong.MaxValue);
+            switch (stat.Kind)
             {
-                case Libc.S_IFREG:
-                    var file = new FileInfo(path);
-                    folder.Files.Add(new LocalFile(folder, name, file.Length, file.LastWriteTimeUtc));
+                case NodeKind.File:
+                    folder.Files.Add(new LocalFile(folder, name, stat.Size));
                     break;
-                case Libc.S_IFDIR when folder.Depth >= Deepest:
+                case NodeKind.Directory when folder.Depth >= Deepest:
                     _foldersNotUp.Add((folder.Below(name), $"it is more than {Deepest} folders deep"));
                     break;
-                case Libc.S_IFDIR:
-                    var inner = new LocalFolder(folder, name, path);
+                case NodeKind.Directory:
+                    var inner = new LocalFolder(folder, name);
                     folder.Folders.Add(inner);
                     all.Add(inner);
                     break;
@@ -283,19 +431,11 @@ internal sealed class FolderUpload(
                     break;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (IOException)
         {
-            // Gone since, or a name that is not text (it cannot be opened by what .NET makes of it).
+            // Gone since, or not to be looked at.
             _filesNotUp.Add((folder.Below(name), "it could not be looked at on this computer"));
         }
-    }
-
-    /// <summary>What kind of thing is at a path (S_IFREG and so on), a link not followed, and nothing opened for reading.</summary>
-    private static uint KindOf(string path)
-    {
-        using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_PATH | Libc.O_NOFOLLOW, "open");
-
-        return LinuxFs.StatRaw(fd).Mode & Libc.S_IFMT;
     }
 
     /// <summary>What a folder of the Drive holds, by name. What cannot be read, or was not made by DA Drive for its encrypted folder, has no name to go by.</summary>
@@ -320,9 +460,9 @@ internal sealed class FolderUpload(
         cancellationToken);
 
     /// <summary>
-    /// What of a folder is in its folder on the Drive already. A file of the same name, size and time (to the second, as
-    /// some keep no more) is taken for the same one, as an earlier run of this upload leaves it; any other of its name
-    /// is another file, and is not written over.
+    /// What of a folder is in its folder on the Drive already. A file of the same name and size may be the same one, as an
+    /// earlier run of this upload leaves it: its content says so, when its turn comes (<see cref="SameAsync"/>), and not
+    /// its time, which an edit can leave as good as it was. Any other of its name is another file, and is not written over.
     /// </summary>
     private void Compare(LocalFolder folder, Dictionary<string, DriveItem> there)
     {
@@ -338,16 +478,15 @@ internal sealed class FolderUpload(
                 return false;
             }
 
-            if (same is { IsFolder: false, ContentNotOurs: false, ModifiedUtc: { } modified } && same.Size == file.Size
-                && Math.Abs((modified - file.ModifiedUtc).TotalSeconds) < 1)
+            if (same is { IsFolder: false, ContentNotOurs: false } && same.Size == file.Size)
             {
-                _there++;
+                file.There = same;
+
+                return false;
             }
-            else
-            {
-                _clashes++;
-                _filesNotUp.Add((file.Relative, "something else of that name is there already, and nothing on your Drive is written over"));
-            }
+
+            _clashes++;
+            _filesNotUp.Add((file.Relative, "something else of that name is there already, and nothing on your Drive is written over"));
 
             return true;
         });
@@ -359,25 +498,12 @@ internal sealed class FolderUpload(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var folder = folders[i];
-            if (folder.Parent!.DriveId is not { } parentId)
+
+            // Not tried: with the one it is in, once it was given up, or with that one full. Counted all the same: it is not there.
+            if (folder.Parent!.DriveId is not { } parentId || _gaveUp is not null || (folder.Same is null && folder.Parent.TakesNoMore is not null))
             {
-                // It goes with the one it is in, which was said.
-                folder.NotMade = folder.Parent.NotMade;
-
-                continue;
-            }
-
-            if (_gaveUp is { } gaveUp)
-            {
-                folder.NotMade = gaveUp;
-
-                continue;
-            }
-
-            if (folder.Same is null && folder.Parent.TakesNoMore is { } full)
-            {
-                folder.NotMade = full;
-                _foldersNotUp.Add((folder.Relative, full));
+                folder.NotMade = folder.Parent.NotMade ?? _gaveUp ?? folder.Parent.TakesNoMore;
+                _foldersNotUp.Add((folder.Relative, folder.NotMade ?? "the folder it is in is not there"));
 
                 continue;
             }
@@ -465,13 +591,27 @@ internal sealed class FolderUpload(
                 try
                 {
                     SayHowFar();
-                    if (file.Folder.TakesNoMore is { } full)
+                    if (file.There is null && file.Folder.TakesNoMore is { } full)
                     {
                         throw new NotGivenException(full);
                     }
 
-                    await UploadAsync(file, part, cancellationToken).ConfigureAwait(false);
-                    Interlocked.Increment(ref _uploaded);
+                    if (file.There is { } there)
+                    {
+                        if (await SameAsync(file, there, part, cancellationToken).ConfigureAwait(false) is { } differs)
+                        {
+                            Interlocked.Increment(ref _clashes);
+                            throw new NotGivenException(differs);
+                        }
+
+                        Interlocked.Increment(ref _there);
+                    }
+                    else
+                    {
+                        await UploadAsync(file, part, cancellationToken).ConfigureAwait(false);
+                        Interlocked.Increment(ref _uploaded);
+                    }
+
                     Volatile.Write(ref _inARow, 0);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -504,46 +644,105 @@ internal sealed class FolderUpload(
     /// <summary>A file's share of the progress: its size, and something for being a file, so that many small ones show too.</summary>
     private static double Weight(LocalFile file) => file.Size + 4096d;
 
-    private async Task UploadAsync(LocalFile file, Part part, CancellationToken cancellationToken)
+    /// <summary>
+    /// Whether a file on the Drive is this one: null if it is, else what to say. By its content, read here once more and
+    /// held against the checksum its uploader signed; where the Drive gives none (an encrypted folder's is of what was
+    /// encrypted), against what this upload sent, if that made the version there is now, or else read from the Drive.
+    /// </summary>
+    private async Task<string?> SameAsync(LocalFile file, DriveItem there, Part part, CancellationToken cancellationToken)
     {
-        // Looked at again: a folder of many files takes a while, and what has the name now may be a pipe, whose opening
-        // waits for good, or a link out of the folder.
-        await WhileMovingAsync(
-            _ =>
-            {
-                try
-                {
-                    if (KindOf(file.Path) != Libc.S_IFREG)
-                    {
-                        throw new NotGivenException("it is no longer a file");
-                    }
-
-                    ThrowIfNotToGoUp(file.Name);
-                    using var readable = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    throw new NotGivenException("it could not be read on this computer");
-                }
-
-                return Task.FromResult(true);
-            },
-            static () => 0,
-            limits.Local,
-            "The folder on this computer stopped answering (a share that is gone, perhaps)",
-            cancellationToken).ConfigureAwait(false);
-
-        await WhileMovingAsync(
+        var content = await OpenAsync(file, cancellationToken).ConfigureAwait(false);
+        var here = await WhileMovingAsync(
             async token =>
             {
-                await upload(file.Path, file.Folder.DriveId!, part, token).ConfigureAwait(false);
+                await using (content.ConfigureAwait(false))
+                {
+                    try
+                    {
+                        return Convert.ToHexString((await ProtonAccount.ProtonDriveBrowser.Sha1Async(content, part, token).ConfigureAwait(false)).Span);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        throw new NotGivenException("it could not be read on this computer");
+                    }
+                }
+            },
+            () => Interlocked.Read(ref _checked),
+            limits.Upload,
+            NoProgress,
+            cancellationToken).ConfigureAwait(false);
 
-                return true;
+        var onDrive = there.Sha1 ?? (asked.Sent.TryGetValue(there.Id, out var sent) && sent.Revision == there.RevisionId ? sent.Sha1 : null);
+        onDrive ??= await WhileMovingAsync(
+            token => browser.ContentSha1Async(there.Id, part, token),
+            () => Interlocked.Read(ref _checked),
+            limits.Upload,
+            NoProgress,
+            cancellationToken).ConfigureAwait(false);
+
+        return onDrive is null ? "a file of that name and size is there already, and whether it is this one could not be checked"
+            : string.Equals(here, onDrive, StringComparison.OrdinalIgnoreCase) ? null
+            : "another file of that name is there already, and nothing on your Drive is written over";
+    }
+
+    private const string NoProgress = "It made no progress for some minutes: the Drive took nothing, or the folder on this computer stopped answering";
+
+    /// <summary>
+    /// Opens a file to be read, from the folder that is open: no link on the way is followed, and one put in the place of
+    /// a folder or a file since they were looked at leads nowhere (review of 26 December: it led out of the folder).
+    /// </summary>
+    private Task<FileStream> OpenAsync(LocalFile file, CancellationToken cancellationToken) => WhileMovingAsync(
+        _ =>
+        {
+            try
+            {
+                using var folder = LinuxFs.OpenDirectoryBelow(_root!, file.Folder.Way);
+
+                // A pipe may have its name by now, whose opening waits for good.
+                var opened = LinuxFs.OpenFileIn(folder, file.Name) ?? throw new NotGivenException("it is no longer a file");
+                try
+                {
+                    return Task.FromResult(new FileStream(opened, FileAccess.Read, 1 << 16, isAsync: false));
+                }
+                catch
+                {
+                    opened.Dispose();
+                    throw;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new NotGivenException("it could not be read on this computer");
+            }
+        },
+        static () => 0,
+        limits.Local,
+        "The folder on this computer stopped answering (a share that is gone, perhaps)",
+        cancellationToken);
+
+    private async Task UploadAsync(LocalFile file, Part part, CancellationToken cancellationToken)
+    {
+        ThrowIfNotToGoUp(file.Name);
+        var content = await OpenAsync(file, cancellationToken).ConfigureAwait(false);
+        var sent = await WhileMovingAsync(
+            async token =>
+            {
+                // Closed by what reads it, when that has ended: it may be let go of before.
+                await using (content.ConfigureAwait(false))
+                {
+                    var path = Path.Combine([asked.LocalFolder, .. file.Folder.Way, file.Name]);
+
+                    return await upload(content, path, file.Folder.DriveId!, part, token).ConfigureAwait(false);
+                }
             },
             () => uploadsMoved() + Interlocked.Read(ref _checked),
             limits.Upload,
-            "It made no progress for some minutes: the Drive took nothing, or the folder on this computer stopped answering",
+            NoProgress,
             cancellationToken).ConfigureAwait(false);
+        if (sent is { Id.Length: > 0, RevisionId.Length: > 0 })
+        {
+            asked.Sent[sent.Id] = (sent.RevisionId, sent.Sha1);
+        }
     }
 
     private void ThrowIfNotToGoUp(string name)
@@ -572,7 +771,7 @@ internal sealed class FolderUpload(
     /// Runs work for as long as something moves: with nothing for the limit, it is told to stop and let go of, whether or
     /// not it takes notice (a read from a share that is gone never returns). What it does after that is not used.
     /// </summary>
-    private static async Task<T> WhileMovingAsync<T>(Func<CancellationToken, Task<T>> work, Func<long> moved, TimeSpan limit, string stalled, CancellationToken cancellationToken)
+    private async Task<T> WhileMovingAsync<T>(Func<CancellationToken, Task<T>> work, Func<long> moved, TimeSpan limit, string stalled, CancellationToken cancellationToken)
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var running = Task.Run(() => work(stop.Token), CancellationToken.None);
@@ -592,6 +791,11 @@ internal sealed class FolderUpload(
             try
             {
                 return await running.WaitAsync(limit, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                LetGo();
+                throw;
             }
             catch (TimeoutException)
             {
@@ -618,8 +822,30 @@ internal sealed class FolderUpload(
                     // It ended just now: too late all the same.
                 }
 
+                LetGo();
                 throw new StalledException(stalled);
             }
+        }
+
+        void LetGo()
+        {
+            if (!running.IsCompleted)
+            {
+                _letGo = true;
+            }
+
+            // What it opened, if it ever does, is closed again.
+            _ = running.ContinueWith(
+                static done =>
+                {
+                    if (done.IsCompletedSuccessfully)
+                    {
+                        (done.Result as IDisposable)?.Dispose();
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default);
         }
     }
 

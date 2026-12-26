@@ -176,6 +176,16 @@ internal sealed partial class ProtonDriveSharing
 
     public async Task<string> UploadSharedAsync(string destination, string path, string name, bool replace, IProgress<double>? progress, CancellationToken ct)
     {
+        if (!DADriveService.IsRegularFile(path)) throw new ServiceException("Only a regular file can be uploaded.");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+
+        return (await UploadSharedAsync(destination, stream, path, name, replace, progress, ct).ConfigureAwait(false)).RevisionId!;
+    }
+
+    /// <param name="stream">The file, open: what is read to check it and what is sent.</param>
+    /// <param name="path">Where it was opened, for its thumbnail.</param>
+    public async Task<UploadedFile> UploadSharedAsync(string destination, FileStream stream, string path, string name, bool replace, IProgress<double>? progress, CancellationToken ct)
+    {
         using var shared = TrustedAddressKeys.ForSharedContent();
         var access = await EditorAsync(destination, ct).ConfigureAwait(false);
         var node = access.Node!;
@@ -183,11 +193,10 @@ internal sealed partial class ProtonDriveSharing
             throw new ServiceException("Choose a shared file for a new version, or a folder for a new file.");
         if (node is FileNode sharedFile && ProtonDocuments.KindOf(sharedFile.MediaType) is not null)
             throw new ServiceException("A Proton document or spreadsheet is edited in Proton's Docs, not replaced by a file.");
-        if (!DADriveService.IsRegularFile(path)) throw new ServiceException("Only a regular file can be uploaded.");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var metadata = new FileUploadMetadata { LastModificationTime = File.GetLastWriteTimeUtc(stream.SafeFileHandle) };
+        stream.Position = 0;
         var sha1 = await ProtonDriveBrowser.Sha1Async(stream, progress as IFileProgress, ct).ConfigureAwait(false);
         stream.Position = 0;
-        var metadata = new FileUploadMetadata { LastModificationTime = File.GetLastWriteTimeUtc(path) };
         var client = SharedClient();
         var type = api.Services.GetRequiredService<IFileContentTypeProvider>().GetContentType(name);
 
@@ -202,6 +211,7 @@ internal sealed partial class ProtonDriveSharing
         await using var control = uploader.UploadFromStream(stream, thumbnails, (done, total) => progress?.Report(total > 0 ? (double)done / total : 0), () => sha1, ct);
         var made = await control.Completion.ConfigureAwait(false);
         progress?.Report(1);
-        return made.RevisionUid.ToString();
+
+        return new UploadedFile(made.NodeUid.ToString(), made.RevisionUid.ToString(), Convert.ToHexStringLower(sha1.Span));
     }
 }

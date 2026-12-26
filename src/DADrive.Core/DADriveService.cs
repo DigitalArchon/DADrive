@@ -2410,8 +2410,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         }, interactive: true);
     }
 
-    /// <summary>What each folder upload on the list was asked for, by its transfer: what resuming it starts again. Under <see cref="_lock"/>.</summary>
-    private readonly Dictionary<int, (string LocalFolder, string ParentId)> _folderUploads = [];
+    /// <summary>What each folder upload on the list was asked for, and what it found, by its transfer: what resuming it goes on with. Under <see cref="_lock"/>.</summary>
+    private readonly Dictionary<int, FolderUpload.Asked> _folderUploads = [];
 
     /// <summary>
     /// Starts the upload of a folder of this computer with everything below it into a folder of the Drive, as one
@@ -2419,15 +2419,19 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// the same name that is there already: the transfer fails, saying so, and <see cref="ResumeTransfer"/> is how the
     /// user says to add to it.
     /// </summary>
-    public int StartUploadFolder(string localFolder, string parentId) => StartUploadFolder(localFolder, parentId, addTo: false);
-
-    private int StartUploadFolder(string localFolder, string parentId, bool addTo)
+    public int StartUploadFolder(string localFolder, string parentId)
     {
-        ThrowIfClockHeld();
         if (!Path.IsPathRooted(localFolder) || Path.GetFileName(Path.TrimEndingDirectorySeparator(localFolder)) is not { Length: > 0 } name)
         {
             throw new ServiceException("Choose a folder to upload.");
         }
+
+        return StartUploadFolder(new FolderUpload.Asked(localFolder, name, parentId));
+    }
+
+    private int StartUploadFolder(FolderUpload.Asked asked)
+    {
+        ThrowIfClockHeld();
 
         void CheckName(string given)
         {
@@ -2435,15 +2439,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             ThrowIfHeaderName(given);
         }
 
-        CheckName(name);
+        CheckName(asked.Name);
         var browser = Browser();
         var folder = new FolderUpload(
+            asked,
             browser,
             async (into, made, ct) =>
             {
                 // The folder itself as New folder makes it (at the top of the Drive it is then known here to be plain).
                 // Those in it too, but for the error, which the upload is to see as it is and not in words.
-                if (into == parentId)
+                if (into == asked.ParentId)
                 {
                     return await CreateDriveFolderAsync(into, made, ct).ConfigureAwait(false);
                 }
@@ -2455,12 +2460,12 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 return id;
             },
-            (path, into, progress, ct) =>
+            (content, path, into, progress, ct) =>
             {
                 // Looked at for each file: an upload of many takes long enough for the clock to be found wrong meanwhile.
                 ThrowIfClockHeld();
 
-                return browser.UploadAsync(path, into, progress, ct);
+                return browser.UploadOpenFileAsync(content, path, Path.GetFileName(path), into, progress, ct);
             },
             CheckName,
             () => UploadsMoved,
@@ -2470,19 +2475,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         // The folder is looked at by the transfer, not here, as a file is (see StartUpload).
         var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var transfer = StartTransfer(
-            name,
+            asked.Name,
             TransferDirection.Upload,
             async (progress, ct) =>
             {
                 var line = await started.Task.ConfigureAwait(false);
-                await folder.RunAsync(localFolder, name, parentId, addTo, doing => UpdateTransfer(line, t => t.Status == ActivityStatus.InProgress ? t with { Doing = doing } : t), progress, ct).ConfigureAwait(false);
+                await folder.RunAsync(doing => UpdateTransfer(line, t => t.Status == ActivityStatus.InProgress ? t with { Doing = doing } : t), progress, ct).ConfigureAwait(false);
             },
             () => folder.StoppedNote,
             canResume: () => folder.CanResume,
             outcome: () => folder.Outcome);
         lock (_lock)
         {
-            _folderUploads[transfer] = (localFolder, parentId);
+            _folderUploads[transfer] = asked;
         }
 
         started.SetResult(transfer);
@@ -2624,7 +2629,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>
     /// Starts a folder download that did not all arrive again, into the same folder: what it brought is kept where it is
     /// as it came and the Drive still has it, and the rest is fetched. Or a folder upload that did not all go up: into the
-    /// folder of its name on the Drive, which gets what it does not have. Its line on the list is taken by the new one's.
+    /// very folder on the Drive it went into, or was told is there, which gets what it does not have. Its line on the list is taken by the new one's.
     /// </summary>
     public int ResumeTransfer(int id)
     {
@@ -2634,7 +2639,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_transfers.TryGetValue(id, out var transfer) && transfer.CanResume)
             {
                 again = _folderDownloads.TryGetValue(id, out var down) ? () => StartDownloadFolder(down.Id, down.Name, down.LocalFolder)
-                    : _folderUploads.TryGetValue(id, out var up) ? () => StartUploadFolder(up.LocalFolder, up.ParentId, addTo: true)
+                    : _folderUploads.TryGetValue(id, out var up) ? () =>
+                    {
+                        up.Again = true;
+
+                        return StartUploadFolder(up);
+                    }
                     : null;
             }
         }

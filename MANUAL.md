@@ -391,12 +391,20 @@ how many went up. (The checks of a single file's upload apply to each; **Pause**
 
 - Nothing on your Drive is written over. If a folder of that name is there already, nothing is
   uploaded and the line says so; **Resume** then adds to it what it does not have. A file with the
-  same name, size and time as one there is taken for the same file and not sent again. Any other
-  file whose name is taken is left out, and the line says so.
+  same name and content as one there is not sent again. Any other file whose name is taken is left
+  out, and the line says so.
 - If you stop it, or some files could not go up, what went up stays on your Drive. The line says
   how many did not and why the first did not, and **Resume** sends only the rest.
-- Symbolic links, and special files such as pipes and devices, are left out and counted. Hidden
-  files go up like any other: what a sync folder leaves out by its rules is not left out here.
+- To tell what is there already, files with the same name and size are read again here and compared
+  with the checksum on your Drive. In an encrypted folder there is no such checksum: what this upload
+  sent is remembered until it is done, and other files are read back from your Drive, which takes as
+  long as downloading them.
+- **Resume** goes on with the same two folders. If the one on your Drive was renamed, moved or
+  deleted since, or another folder is now in the place of the one on this computer, nothing is
+  uploaded and the line says so.
+- Symbolic links, and special files such as pipes and devices, are left out and counted, also one
+  put in the place of a file or folder while the upload is going on. Hidden files go up like any
+  other: what a sync folder leaves out by its rules is not left out here.
 - A folder of more than 100,000 items is refused before anything is sent: sync it instead. Folders
   more than 100 levels deep are left out, and said to be.
 

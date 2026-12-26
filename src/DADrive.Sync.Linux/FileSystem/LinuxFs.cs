@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Proton.Drive.Shared.IO;
 using DADrive.Sync.Linux.Interop;
 
@@ -114,29 +116,73 @@ internal static unsafe class LinuxFs
             throw new LinuxIoException(Libc.EINVAL, "open");
         }
 
+        var top = Open(Libc.AT_FDCWD, root, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
+        if (below.Length == 0)
+        {
+            return top;
+        }
+
+        using (top)
+        {
+            return OpenDirectoryBelow(top, below.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        }
+    }
+
+    /// <summary>
+    /// Opens a handle on a folder below one that is open, by the names on the way down, never through a symbolic link:
+    /// whatever has happened to the open folder's own path since, this goes down from that very folder.
+    /// </summary>
+    /// <exception cref="LinuxIoException">A link on the way, a name that is none (<see cref="Libc.EINVAL"/>), or not there.</exception>
+    public static SafeFd OpenDirectoryBelow(SafeFd root, IEnumerable<string> names)
+    {
         const int step = Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
-        var current = Open(Libc.AT_FDCWD, root, step, "open");
+        SafeFd? current = null;
         try
         {
-            foreach (var name in below.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var name in names)
             {
-                if (name is "." or "..")
+                if (name is "" or "." or ".." || name.Contains('/', StringComparison.Ordinal))
                 {
                     throw new LinuxIoException(Libc.EINVAL, "open");
                 }
 
-                var next = Open(current.Value, name, step, "open");
-                current.Dispose();
+                var next = Open((current ?? root).Value, name, step, "open");
+                current?.Dispose();
                 current = next;
             }
 
-            return current;
+            return current ?? Open(root.Value, ".", step, "open");
         }
         catch
         {
-            current.Dispose();
+            current?.Dispose();
             throw;
         }
+        finally
+        {
+            GC.KeepAlive(root);
+        }
+    }
+
+    /// <summary>
+    /// Opens the file <paramref name="name"/> of an open folder for reading; null if it is not a regular file. A link is
+    /// not followed, and a pipe or a device not opened (that could wait for good, or do something): what is there is
+    /// looked at first, without opening it, and it is that very file that is then opened, whatever has its name by then.
+    /// </summary>
+    public static SafeFileHandle? OpenFileIn(SafeFd folder, string name)
+    {
+        using var there = OpenPath(folder.Value, name);
+        GC.KeepAlive(folder);
+        if ((StatRaw(there).Mode & Libc.S_IFMT) != Libc.S_IFREG)
+        {
+            return null;
+        }
+
+        using var opened = Open(Libc.AT_FDCWD, string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{there.Value}"), Libc.O_RDONLY, "open");
+        var file = new SafeFileHandle(opened.Value, ownsHandle: true);
+        opened.SetHandleAsInvalid();
+
+        return file;
     }
 
     public static SafeFd Open(int dirFd, string path, int flags, string operation, uint mode = 0)

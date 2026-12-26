@@ -15,7 +15,11 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 /// <param name="Location">For an item in the Drive's trash, where the Drive gives it with the listing: the folder it was in and goes back to, as a path from "My files". Null where it has to be asked for (by <see cref="ParentId"/>), as with Proton.</param>
 /// <param name="NameInPlain">The name is one DA Drive encrypted, shown in plain: on the Drive it is another.</param>
 /// <param name="RevisionId">A file's current version on the Drive, as the Drive names it; null if it does not say.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, bool NameInPlain = false, string? RevisionId = null, bool SharedEditor = false, bool Favourite = false, string? PhotoMatch = null);
+/// <param name="Sha1">The SHA-1 of a file's content (hex), as its uploader signed it; null where there is none to go by (an old upload, a file in an encrypted folder: there it is of the encrypted content).</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, bool NameInPlain = false, string? RevisionId = null, bool SharedEditor = false, bool Favourite = false, string? PhotoMatch = null, string? Sha1 = null);
+
+/// <summary>A file just uploaded: what it is on the Drive, and the SHA-1 (hex) of the content that was read here and sent.</summary>
+public sealed record UploadedFile(string? Id, string? RevisionId, string Sha1);
 
 /// <summary>An item in the Drive's trash that could not be restored, or deleted, and why (in words for the user).</summary>
 public sealed record TrashFailure(string Id, string Problem);
@@ -390,6 +394,20 @@ public interface IDriveBrowser
     /// <summary>Uploads a local file under a name that is not the local file's own.</summary>
     Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive takes a file only under its own name");
+
+    /// <summary>
+    /// Uploads a file that is open, from its start: what is read to check it and what is sent are that very file,
+    /// whatever has its path by then.
+    /// </summary>
+    /// <param name="localFilePath">Where it was opened, for its thumbnail: nothing else is taken from there.</param>
+    Task<UploadedFile> UploadOpenFileAsync(FileStream content, string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive takes a file only by its path");
+
+    /// <summary>
+    /// The SHA-1 (hex) of a file's content as a download would bring it: read from the Drive, checked as a download is,
+    /// and kept nowhere. Null where this Drive does not read a file so.
+    /// </summary>
+    Task<string?> ContentSha1Async(string id, IProgress<double>? progress, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 
     /// <summary>
     /// Downloads a file to a local path that does not exist yet; it appears there only once complete. Returns the
